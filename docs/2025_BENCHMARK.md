@@ -123,3 +123,35 @@ check of the geometry, not of the credit.
 One event, one camera layout. The scout check covers the 56% of cells FMS confirms, which leans
 toward alliances that are easier to scout. Differences under about one point are noise: the paired
 bootstrap range printed with `--set` says how much a change can be trusted.
+
+## Robots on the floor through the 3D camera (not yet measured)
+
+Robots' floor positions used to come from the clicked 4-landmark homography, while REEF-face credit
+went through the AprilTag camera (`camera3d`). At 2025casj the two disagree by 0.3-0.6 m (median), up
+to 1.9 m at the edges, and four clicks leave no residual to show it. `pipeline.CAM3D_FLOOR = {2025}`
+now maps 2025 robots through the event's 3D wide camera, moved to each video's picture by the tags it
+shows (`data/cam3d_shift`). A video with no tag to confirm that keeps the homography. Reanalysis
+re-maps saved positions from their boxes, and the saved calibration records which mapping
+(`floor`). Things that change: NET/PROCESSOR time, joining close-up sightings to wide-shot robots,
+and identity hand-offs at the REEF.
+
+It was built on a machine without match data, so it has not been measured. Measure it on the
+benchmark matches before trusting it (the variant is the old mapping):
+
+```
+.venv/Scripts/python.exe scripts/bench2025.py 2025casj --matches docs/2025_BENCH_MATCHES.json \
+    --set autoscout.pipeline.CAM3D_FLOOR=[]
+```
+
+If it holds up, refit the close-up homographies to the new positions (`autoscout calibrate-cams
+2025casj`) and measure again: they were fitted to the old ones. If it does not, set
+`CAM3D_FLOOR = set()`.
+
+**A moved REEF close-up is dropped for that match.** The close-ups are solved once per event. Each
+match's coral pass now records where their tags sit (`<match>_closeup.json`). Analysis compares that
+with the same camera's other matches: a shift of more than 12 px drops that close-up for the match
+(`coral_track.closeup_moved`). The tags are compared with other matches, not with the camera's own
+projection, because the refit to scored coral leaves the blue base tags 14-22 px off it. Matches
+processed before this have no tag record and are kept until `autoscout coral-pass <match>` adds one
+(8 frames of tag detection; it reuses the saved coral boxes). The 12 px is a guess, not yet checked
+against a real move.

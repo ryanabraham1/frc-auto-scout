@@ -824,7 +824,8 @@ class Reefscape2025(GamePlugin):
         # A detected coral is the better measure of the same event, so it goes first and the white-pixel
         # changes are left for the actions it doesn't explain. It can only be a level with a tip near it.
         if CORAL_PLACED:
-            coral = [p for p in getattr(ctx, "coral_changes", []) if p["elem"] == f"{a}_reef@coral"]
+            coral = [p for p in getattr(ctx, "coral_changes", []) if p["elem"] == f"{a}_reef@coral"
+                     and a not in getattr(ctx, "closeup_moved", ())]  # a moved close-up puts coral on wrong branches
             order = list(CORAL)
 
             def coral_px(p, level):
@@ -888,6 +889,8 @@ class Reefscape2025(GamePlugin):
         from ..vision import reef3d
 
         cams = reef3d.views(ctx.match.event_key, a)
+        if a in getattr(ctx, "closeup_moved", ()):
+            cams.pop("cam", None)  # the close-up moved in this match (pipeline._moved_closeups)
         cams["wide"] = wide
         idx = [i for i, A in enumerate(actions) if A["cat"] in reef3d.LEVELS]
         nodes = reef3d.node_fills(obs, cams, a, reef3d.official_nodes(bd),
@@ -1045,6 +1048,8 @@ class Reefscape2025(GamePlugin):
         from ..vision import reef3d
 
         cams = reef3d.views(ctx.match.event_key, a)
+        if a in getattr(ctx, "closeup_moved", ()):
+            cams.pop("cam", None)  # the close-up moved in this match (pipeline._moved_closeups)
         cams["wide"] = wide
         teams = list(ctx.match.teams(a))
         at = self._spot_evidence(ctx, a, cams)

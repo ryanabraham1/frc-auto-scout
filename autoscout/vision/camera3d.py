@@ -130,6 +130,12 @@ class Camera:
         return Camera(self.f, self.cx + dx, self.cy + dy, self.k1, self.rvec, self.tvec, self.size, self.rms,
                       self.n_points, self.tags)
 
+    def scaled(self, s: float) -> "Camera":
+        """The same camera for the picture resized by s (a 720p copy of a 1080p stream). k1 acts on
+        normalised coordinates, so it does not change."""
+        return Camera(self.f * s, self.cx * s, self.cy * s, self.k1, self.rvec, self.tvec,
+                      (int(round(self.size[0] * s)), int(round(self.size[1] * s))), self.rms, self.n_points, self.tags)
+
 
 def detect_tags(frame, region=None, scales=(1, 2, 3, 4)) -> dict[int, np.ndarray]:
     """{tag id: 4x2 corners, full-frame px} in one frame. Small tags only decode enlarged, so several

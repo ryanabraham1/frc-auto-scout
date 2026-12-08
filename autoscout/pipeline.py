@@ -34,6 +34,10 @@ RESULTS_DIR = config.DATA_DIR / "results"
 AUX_CONF = 0.15  # robot detection threshold in close-up views
 FUSE_CLOSEUPS = True
 FUSED_READ_YEARS = {2026}  # measured on 2026cc only
+# Seasons whose robots are mapped to the floor through the event's 3D AprilTag camera, where one is solved
+# (configs/events/<event>_cam3d.json), instead of the clicked 4-landmark homography. At 2025casj the two
+# disagree by 0.3-0.6 m (median); only 2025 has been checked with it.
+CAM3D_FLOOR = {2025}
 CALIBRATED_IDENTITY = True  # close-up bumper reads name the wide-shot robot at the read's field position  # fill wide-shot tracks with robots seen in calibrated close-up cameras
 PRE_MATCH_S = 4.0  # s tracked before AUTO starts
 TRACKER_EVIDENCE = 8.0  # the tracker labels robots by team, so its station slots are the identity
@@ -243,6 +247,14 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     mid = video.frame_at(clock.teleop_start_vt + 20)
     if ref is not None and mid is not None:
         cal = align_to_reference(cal, mid, ref)
+    floor_saved = {"video": Path(video_path).stem}
+    floor_cam = None
+    if m.year in CAM3D_FLOOR:
+        floor_cam = _floor_camera(m.event_key, m.year, _cam3d_shift(match_key, m.event_key, floor_saved, video, clock),
+                                  (video.width, video.height))
+        cal = _with_floor(cal, floor_cam)
+        log("robots mapped to the floor through the event's 3D camera" if floor_cam is not None else
+            "robots mapped to the floor through the clicked calibration (no 3D camera confirmed for this video)")
     # camera-cut detection compares against this video's own wide shot (framing varies per match)
     own_ref = mid if mid is not None else ref
 
@@ -430,7 +442,9 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
         "element_changes": ctx.element_changes,
         "coral_changes": ctx.coral_changes,
         "identity_timeline": ctx.identity_tl,
-        "calibration": _cal_dict(cal, base_cal.scaled((video.width, video.height))),
+        "calibration": {**_cal_dict(cal, base_cal.scaled((video.width, video.height))),
+                        **_floor_tag(cal, floor_saved.get("cam3d_shift")), "frame_size": [video.width, video.height],
+                        "tracked_floor": _floor_tag(cal, floor_saved.get("cam3d_shift"))},
         "detector": str(det.weights.name),
         "detector_settings": {"weights": str(det.weights), "imgsz": getattr(det, "imgsz", None),
                               "scales": list(getattr(det, "sizes", [])), "device": config.device(),
@@ -457,31 +471,100 @@ def _attach_3d(ctx, match_key: str, saved: dict, video=None) -> None:
     cam = camera3d.load_event_camera(ctx.match.event_key)
     if cam is None:
         return
+    shift = _cam3d_shift(match_key, ctx.match.event_key, saved, video, ctx.clock)
+    ctx.cam3d = cam.shifted(shift[0], shift[1]) if shift and shift[2] else cam
+    side = RESULTS_DIR / f"{match_key}_coral.json"
+    if side.exists():
+        ctx.coral_obs = json.loads(side.read_text())
+    ctx.closeup_moved = _moved_closeups(match_key)
+
+
+def _cam3d_shift(match_key: str, event_key: str, saved: dict, video=None, clock=None) -> list | None:
+    """[dx, dy, tags used]: where this video's picture sits against the one the event's 3D wide camera
+    was solved on, from the tags both show. Measured once per video (data/cam3d_shift), kept in `saved`
+    under "cam3d_shift"; None when it cannot be measured (no video on disk)."""
+    from .vision import camera3d
+
     shift = saved.get("cam3d_shift")
     cache = config.DATA_DIR / "cam3d_shift" / f"{match_key}.json"  # measured once per video, reused by reanalysis
     if shift is None and cache.exists():
         shift = json.loads(cache.read_text())
-        saved["cam3d_shift"] = shift
+        shift = saved["cam3d_shift"] = [round(float(shift[0]), 2), round(float(shift[1]), 2), int(shift[2])]
     if shift is None:
         try:
             if video is None:
                 p = VIDEO_DIR / f"{saved.get('video')}.mp4"
                 video = Video(str(p)) if p.exists() else None
-            if video is not None and ctx.clock is not None:
-                ts = np.linspace(ctx.clock.auto_end_vt, ctx.clock.teleop_end_vt - 10, 8)
-                region = json.loads(camera3d.event_camera_path(ctx.match.event_key).read_text())["wide"]["region"]
+            if video is not None and clock is not None:
+                ts = np.linspace(clock.auto_end_vt, clock.teleop_end_vt - 10, 8)
+                region = json.loads(camera3d.event_camera_path(event_key).read_text())["wide"]["region"]
                 frames = [f for f in (video.frame_at(float(t)) for t in ts) if f is not None]
-                shift = list(camera3d.frame_shift(ctx.match.event_key, frames, region))
+                shift = list(camera3d.frame_shift(event_key, frames, region))
                 cache.parent.mkdir(parents=True, exist_ok=True)
                 cache.write_text(json.dumps([float(shift[0]), float(shift[1]), int(shift[2])]))
         except Exception:  # a missing or unreadable video must not stop an analysis that worked without it
             shift = None
         if shift is not None:
             saved["cam3d_shift"] = [round(float(shift[0]), 2), round(float(shift[1]), 2), int(shift[2])]
-    ctx.cam3d = cam.shifted(shift[0], shift[1]) if shift and shift[2] else cam
-    side = RESULTS_DIR / f"{match_key}_coral.json"
-    if side.exists():
-        ctx.coral_obs = json.loads(side.read_text())
+    return saved.get("cam3d_shift")
+
+
+def _floor_camera(event_key: str, year: int, shift, frame_size) -> object | None:
+    """The event's 3D wide camera placed on this video's picture, for mapping robots to the floor
+    (Calibration.cam), or None: CAM3D_FLOOR off, no solved camera, or no tag in this video saying where
+    its picture sits (an unconfirmed camera could be a whole re-framing off)."""
+    if year not in CAM3D_FLOOR or not shift or not shift[2]:
+        return None
+    from .vision import camera3d
+
+    cam = camera3d.load_event_camera(event_key)
+    if cam is None:
+        return None
+    cam = cam.shifted(shift[0], shift[1])
+    s = frame_size[0] / cam.size[0]
+    if abs(frame_size[1] / cam.size[1] - s) > 1e-3:
+        return None
+    return cam.scaled(s) if abs(s - 1) > 1e-6 else cam
+
+
+def _with_floor(cal: Calibration, cam) -> Calibration:
+    """cal with the floor mapped by cam (or by its homography alone when cam is None)."""
+    return Calibration(event_key=cal.event_key, year=cal.year, view=cal.view, points=cal.points,
+                       frame_size=cal.frame_size, reference=cal.reference, overlay=cal.overlay,
+                       aux_views=cal.aux_views, aux_watch=cal.aux_watch, H=cal.H, cam=cam)
+
+
+def _frame_size(saved_cal: dict, base: Calibration | None) -> tuple[int, int]:
+    """The video size a result was mapped in: recorded since CAM3D_FLOOR, else from its view against the
+    event calibration's."""
+    if saved_cal.get("frame_size"):
+        return tuple(saved_cal["frame_size"])
+    if base is not None and base.view[2]:
+        s = saved_cal["view"][2] / base.view[2]
+        return int(round(base.frame_size[0] * s)), int(round(base.frame_size[1] * s))
+    return 1920, 1080
+
+
+def _refloor(match_key: str, event_key: str, year: int, old: dict, cal: Calibration, tracks: dict,
+             base: Calibration | None, clock=None) -> tuple[Calibration, dict]:
+    """(cal, tracks) mapped to the floor the way CAM3D_FLOOR now says. Positions saved with the other
+    mapping are re-mapped from their boxes, and the saved calibration records which mapping they use."""
+    c = old["calibration"]
+    shift = _cam3d_shift(match_key, event_key, old, None, clock) if year in CAM3D_FLOOR else None
+    cal = _with_floor(cal, _floor_camera(event_key, year, shift, _frame_size(c, base)))
+    want = _floor_tag(cal, shift)
+    have = {k: c[k] for k in ("floor", "cam3d_shift") if k in c} or {"floor": "homography"}
+    if want != have:
+        tracks = remap_tracks(tracks, cal)
+        c = {k: v for k, v in c.items() if k not in ("floor", "cam3d_shift")}
+        old["calibration"] = {**c, **want}
+        old.update(_track_fields(tracks))
+    return cal, tracks
+
+
+def _floor_tag(cal: Calibration, shift) -> dict:
+    """What a result's calibration records about how its positions were mapped to the floor."""
+    return {"floor": "cam3d", "cam3d_shift": [float(v) for v in shift]} if cal.cam is not None else {"floor": "homography"}
 
 
 def _json_default(o):
@@ -529,6 +612,7 @@ def reanalyze(match_key: str, tba: TBA | None = None, save: bool = True) -> dict
         cal = base
         old["calibration"] = {"view": list(cal.view), "points": {k: list(map(float, v)) for k, v in cal.points.items()}}
         old.update(_track_fields(tracks))  # saved with the calibration they now match
+    cal, tracks = _refloor(match_key, m.event_key, m.year, old, cal, tracks, base, clock)
     if base is not None and tuple(base.view) == tuple(cal.view):
         cal.aux_watch = base.aux_watch
     launches = {}
@@ -594,6 +678,9 @@ def relabel(match_key: str, tba: TBA | None = None) -> dict:
     tracker.relabel(load_bank(old["event_key"]), labels)
     tracks = {s.key: s.track for s in tracker.all_slots()}
     old.update(_track_fields(tracks))
+    # the tracklets keep the floor mapping they were tracked with; reanalyze re-maps them if it changed
+    c = {k: v for k, v in old["calibration"].items() if k not in ("floor", "cam3d_shift")}
+    old["calibration"] = {**c, **c.get("tracked_floor", {"floor": "homography"})}
     old["identity_scores"] = {f"{s.key}:{old[s.alliance][s.index]}": TRACKER_EVIDENCE for s in tracker.all_slots()}
     old["identity_timed"] = []
     old["tracker"] = tracker.stats
@@ -921,13 +1008,21 @@ def calibrate_closeups(event_key: str) -> dict:
     """Fit every close-up camera of an event from its processed matches and save it."""
     from .vision.fusion import calibrate_views
 
-    results = [json.loads(p.read_text()) for p in sorted(RESULTS_DIR.glob(f"{event_key}_*.json"))
+    results = [dict(json.loads(p.read_text()), match_key=p.stem) for p in sorted(RESULTS_DIR.glob(f"{event_key}_*.json"))
                if p.stem.count("_") == 1]
     base = Calibration.load(event_key)
     for result in results:
         saved = result.get("calibration", {})
+        year = result.get("year") or (base.year if base else int(event_key[:4]))
+        cal = Calibration(event_key=event_key, year=year, view=tuple(saved["view"]),
+                          points={k: tuple(v) for k, v in saved["points"].items()})
         if _stale_calibration(saved, base):
             result["raw_tracks"] = remap_tracks(result["raw_tracks"], base)
+            result["calibration"] = {"view": list(base.view), "points": {k: list(v) for k, v in base.points.items()}}
+            cal = base
+        # the close-ups are fitted to the wide-shot positions the analysis will use (CAM3D_FLOOR)
+        _, result["raw_tracks"] = _refloor(result["match_key"], event_key, year, result, cal,
+                                           result["raw_tracks"], base)
     views = calibrate_views(results)
     (CAMS_DIR / f"{event_key}_cams.json").write_text(json.dumps(views, indent=1))
     return views
@@ -973,7 +1068,40 @@ def _coral_changes(match_key: str, event_key: str, year: int, video: Video, cloc
     else:
         obs = coral_track.scan(video, clock.auto_end_vt - clock.auto_len - 1, clock.teleop_end_vt + 3, normalize)
         side.write_text(json.dumps(obs))
+    _closeup_check(match_key, video, clock, normalize, cams, year)  # analysis drops a moved close-up
     return [p for a, (cam, origin) in cams.items() for p in coral_track.placements(obs, cam, a, origin)]
+
+
+def _closeup_check(match_key: str, video: Video, clock, normalize, cams: dict, year: int) -> None:
+    """Where the REEF close-ups' tags sit in this match, measured once from a few frames and kept beside
+    the result (<match>_closeup.json). Analysis compares every match with the rest of its event
+    (_moved_closeups), so a check made before most of the event was processed is never final."""
+    from .vision import coral_track
+
+    side = RESULTS_DIR / f"{match_key}_closeup.json"
+    if not side.exists():
+        # TELEOP only: the last ~25 s can show a cropped close-up (coral_track.END_S)
+        ts = np.linspace(clock.auto_end_vt + 5, clock.teleop_end_vt - 30, 8)
+        frames = [normalize(f) for f in (video.frame_at(float(t)) for t in ts) if f is not None]
+        side.write_text(json.dumps(coral_track.closeup_tags(frames, cams, year)))
+
+
+def _moved_closeups(match_key: str) -> set:
+    """Alliances whose REEF close-up seems to have moved in this match, against the event's other matches."""
+    from .vision import coral_track
+
+    side = RESULTS_DIR / f"{match_key}_closeup.json"
+    if not side.exists():
+        return set()
+    event = match_key.split("_")[0]
+    others = [json.loads(p.read_text()) for p in sorted(RESULTS_DIR.glob(f"{event}_*_closeup.json")) if p != side]
+    moved = set()
+    for a, (flag, px) in coral_track.closeup_moved(json.loads(side.read_text()), others).items():
+        if flag:
+            print(f"[{match_key}] the {a} REEF close-up seems to have moved ({px} px from where its tags "
+                  "usually sit); not used for this match", flush=True)
+            moved.add(a)
+    return moved
 
 
 def coral_pass(match_key: str, video_path: str | None = None) -> dict:

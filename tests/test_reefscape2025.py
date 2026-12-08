@@ -222,6 +222,7 @@ def test_closeup_fit_uses_the_corrected_wide_calibration(tmp_path, monkeypatch):
     path.write_text(json.dumps(saved))
     monkeypatch.setattr(pipeline, 'RESULTS_DIR', tmp_path)
     monkeypatch.setattr(pipeline, 'CAMS_DIR', tmp_path)
+    monkeypatch.setattr(pipeline, 'CAM3D_FLOOR', set())  # the clicked mapping; the 3D one is tested below
     monkeypatch.setattr(Calibration, 'load', lambda event: cal)
     seen = []
     def fit(results):

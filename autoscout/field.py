@@ -90,6 +90,11 @@ class Calibration:
     aux_views: dict | None = None
     aux_watch: dict | None = None  # close-up view -> [x0, y0, x1, y1] (full frame) of the element it shows
     H: np.ndarray = field(default=None, repr=False)
+    # The event's AprilTag camera (vision/camera3d.Camera), moved to this video's picture. When set it maps
+    # the floor instead of the clicked homography: it is fitted to a dozen or more tag corners and models
+    # the lens, where four clicked landmarks can be off by half a metre with nothing to show it. Pixels
+    # it cannot map (above its horizon, behind it) keep the homography. Never saved with the event.
+    cam: object | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self):
         if self.H is None and len(self.points) >= 4:
@@ -117,20 +122,42 @@ class Calibration:
         if abs(sx - 1) < 1e-6 and abs(sy - 1) < 1e-6:
             return self
         v = self.view
+        cam = self.cam.scaled(sx) if self.cam is not None and abs(sx - sy) < 1e-3 else None
         return Calibration(
             event_key=self.event_key, year=self.year,
             view=(int(v[0] * sx), int(v[1] * sy), int(v[2] * sx), int(v[3] * sy)),
             points={k: (p[0] * sx, p[1] * sy) for k, p in self.points.items()},
-            frame_size=frame_size, reference=self.reference, overlay=None,
+            frame_size=frame_size, reference=self.reference, overlay=None, cam=cam,
         )
 
     def to_field(self, pts) -> np.ndarray:
-        a = np.asarray(pts, dtype=np.float64).reshape(-1, 1, 2)
-        return cv2.perspectiveTransform(a, self.H).reshape(-1, 2)
+        a = np.asarray(pts, dtype=np.float64).reshape(-1, 2)
+        if not len(a):
+            return np.zeros((0, 2))
+        out = cv2.perspectiveTransform(a.reshape(-1, 1, 2), self.H).reshape(-1, 2)
+        if self.cam is not None:
+            f = self.cam.floor(a)
+            ok = np.isfinite(f).all(axis=1)
+            out[ok] = f[ok]
+        return out
 
     def to_image(self, pts) -> np.ndarray:
-        a = np.asarray(pts, dtype=np.float64).reshape(-1, 1, 2)
-        return cv2.perspectiveTransform(a, self.H_inv).reshape(-1, 2)
+        a = np.asarray(pts, dtype=np.float64).reshape(-1, 2)
+        if not len(a):
+            return np.zeros((0, 2))
+        out = cv2.perspectiveTransform(a.reshape(-1, 1, 2), self.H_inv).reshape(-1, 2)
+        if self.cam is not None:
+            p3 = np.c_[a, np.zeros(len(a))]
+            ok = self.cam.depth(p3) > 0.1
+            if ok.any():
+                px = self.cam.project(p3[ok])
+                # far outside the picture a lens model can fold back on itself; keep the homography there
+                W, Hh = self.cam.size
+                inside = ((px[:, 0] > -0.25 * W) & (px[:, 0] < 1.25 * W) & (px[:, 1] > -0.25 * Hh)
+                          & (px[:, 1] < 1.25 * Hh))
+                idx = np.flatnonzero(ok)[inside]
+                out[idx] = px[inside]
+        return out
 
     def px_per_meter(self, img_pt) -> float:
         """Approximate image scale (pixels per meter) around an image point."""

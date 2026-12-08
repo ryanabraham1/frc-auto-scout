@@ -160,3 +160,58 @@ def scan(video, t0: float, t1: float, normalize, hz: float = 5.0, conf: float = 
     if frames:
         flush()
     return out
+
+
+
+MOVED_PX = 12.0  # px a close-up's tags may shift from where they usually sit in this event's matches
+LONE_MOVED_PX = 40.0  # px off the solved camera, when too few matches have been checked to know the usual
+
+
+def closeup_tags(frames: list, cams: dict, year: int = 2025) -> dict:
+    """Where the tags a REEF close-up shows in this match (normalised frames) sit against where its solved
+    camera puts them: {alliance: {tag id: [dx, dy]}} (px, mean over the tag's corners). Close-up cameras
+    are refitted to scored coral (scripts/refine_reef_cams.py), which can leave the tags 10-20 px off
+    the projection, so the offsets are only compared with the same camera's offsets in other matches."""
+    from .camera3d import observe_tags, tag_corners
+
+    out = {}
+    for a, (cam, origin) in cams.items():
+        K = cam[0]
+        w, h = 2 * K[0, 2], 2 * K[1, 2]
+        region = (int(origin[0]), int(origin[1]), int(origin[0] + w), int(origin[1] + h))
+        seen = observe_tags(frames, region, min_seen=min(3, max(1, len(frames))))
+        tags = {}
+        for tid, px in seen.items():
+            try:
+                world = tag_corners(year, tid)
+            except KeyError:
+                continue
+            d = (np.asarray(px, float) - (F.project(cam, world) + np.array(origin, float))).mean(axis=0)
+            tags[str(int(tid))] = [round(float(d[0]), 1), round(float(d[1]), 1)]
+        out[a] = tags
+    return out
+
+
+def closeup_moved(check: dict, others: list[dict], min_matches: int = 5) -> dict:
+    """{alliance: (moved, px)} for one match's closeup_tags against the event's other matches. A camera
+    that moved shifts all its tags together, away from where they sit in most matches (the median per
+    tag). With fewer than min_matches others seeing a tag, only a gross miss against the solved camera
+    counts. No tag seen: (False, None), the camera is kept."""
+    out = {}
+    for a, tags in check.items():
+        diffs, lone = [], []
+        for tid, d in tags.items():
+            hist = [o[a][tid] for o in others if tid in o.get(a, {})]
+            if len(hist) >= min_matches:
+                diffs.append(float(np.linalg.norm(np.array(d) - np.median(np.array(hist), axis=0))))
+            else:
+                lone.append(float(np.linalg.norm(d)))
+        if diffs:
+            px = float(np.median(diffs))
+            out[a] = (px > MOVED_PX, round(px, 1))
+        elif lone:
+            px = float(np.median(lone))
+            out[a] = (px > LONE_MOVED_PX, round(px, 1))
+        else:
+            out[a] = (False, None)
+    return out
