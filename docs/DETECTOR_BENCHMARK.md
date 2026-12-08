@@ -73,11 +73,11 @@ processing a match costs the same afterwards.
 Order on the GPU PC (hours of GPU, once):
 
 ```powershell
-.venv/Scripts/python.exe -m autoscout train-robots --arch rtdetr --imgsz 1024 --batch 4
+.venv/Scripts/autoscout.exe train-robots --arch rtdetr --imgsz 1024 --batch 4
 # keep the old pseudo labels apart so the two can be compared
 Rename-Item data/datasets/robots robots_v1
 .venv/Scripts/python.exe scripts/build_robot_dataset.py --second data/models/teachers/<rtdetr>.pt <EVENTS...>
-.venv/Scripts/python.exe -m autoscout train-robots --augment 0.5
+.venv/Scripts/autoscout.exe train-robots --augment 0.5
 ```
 
 The last step benchmarks the new model against the deployed one on `data/det_eval` and deploys it only if
