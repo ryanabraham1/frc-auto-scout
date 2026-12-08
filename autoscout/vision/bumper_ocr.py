@@ -19,6 +19,10 @@ import cv2
 import numpy as np
 
 H_IN, W_IN = 32, 128  # PARSeq input size
+# PARSeq fine-tuned on our bumper crops (train/bumper_digits.py), used when present. Only
+# scripts/train_bumper_reader.py promote puts it there, after it read more held-out crops right with
+# wrong reads no higher than the pretrained reader's (or 0.5%). Delete the file to go back.
+FINETUNED = None  # resolved lazily: config.DATA_DIR / "models" / "bumper_parseq.pt"
 
 
 def _ssl_certs():
@@ -41,6 +45,9 @@ def model():
     _ssl_certs()
     m = torch.hub.load("baudm/parseq:main", "parseq", pretrained=True, trust_repo=True, verbose=False).eval()
     dev = "cuda" if config.device() == "cuda" else "cpu"
+    tuned = FINETUNED or config.DATA_DIR / "models" / "bumper_parseq.pt"
+    if tuned.exists():
+        m.load_state_dict(torch.load(tuned, map_location="cpu"))
     return m.to(dev), dev
 
 
