@@ -53,3 +53,33 @@ records its weight path, scales, device and sampling rate. All six teams had bum
 team rows were saved in SQLite and the dashboard match endpoint returned HTTP 200. Team fuel totals
 reconciled to the official counts: red 151 and blue 249, with zero human-player fuel in the result.
 Reconciliation confirms accounting consistency; it does not independently prove the per-team shares.
+
+## Two-teacher pseudo labels and hard-case copies (not yet measured)
+
+Two things from Team 2102's detector work, reimplemented here. Both change only training, so
+processing a match costs the same afterwards.
+
+- **A second teacher.** `autoscout train-robots --arch rtdetr` trains an RT-DETR on the same split
+  (saved to `data/models/teachers/`, never deployed). `scripts/build_robot_dataset.py --second
+  <that .pt>` then keeps a pseudo-label box when either model is sure (≥ 0.5), when both see it
+  (IoU ≥ 0.4, each ≥ 0.16), or when one sees it weakly and something moved inside it
+  (`autoscout/train/agreement.py`). The track filter still runs on top.
+- **Hard-case copies.** `autoscout train-robots --augment 0.5` writes copies of half the labelled
+  frames to `data/datasets/robots_aug`. In each copy, one side of some robots (25-45% of the width) is
+  covered with texture from the same frame, and some copies get horizontal motion blur. The side is
+  covered, not the bottom, because the class is the alliance and the bumper has to stay partly
+  visible. Copies train only with their own training match.
+
+Order on the GPU PC (hours of GPU, once):
+
+```powershell
+.venv/Scripts/python.exe -m autoscout train-robots --arch rtdetr --imgsz 1024 --batch 4
+# keep the old pseudo labels apart so the two can be compared
+Rename-Item data/datasets/robots robots_v1
+.venv/Scripts/python.exe scripts/build_robot_dataset.py --second data/models/teachers/<rtdetr>.pt <EVENTS...>
+.venv/Scripts/python.exe -m autoscout train-robots --augment 0.5
+```
+
+The last step benchmarks the new model against the deployed one on `data/det_eval` and deploys it only if
+it is better with no precision or recall regression (`train_robots.promote`). Check 2025 credit
+(`scripts/bench2025.py`) before trusting a detector-level gain.

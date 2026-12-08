@@ -154,6 +154,8 @@ def label_clip(video: Video, teacher, t0: float, dur: float, hz: float, every: i
     With a calibration (scaled to the video) frames are cropped to its wide shot, as the pipeline's
     detector sees them, and tracks are checked against the field."""
     step = max(1, int(round(video.fps / hz)))
+    if hasattr(teacher, "reset"):
+        teacher.reset()  # a teacher that compares frames (train/agreement.py) starts each clip fresh
     x, y, w, h = cal.view if cal is not None else (0, 0, video.width, video.height)
     frames, dets, people = {}, [], {}  # only frames that will be written are kept (memory)
     for k, (t, f) in enumerate(video.iter_frames(t0, t0 + dur, step=step)):
