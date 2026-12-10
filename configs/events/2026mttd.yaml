@@ -3,14 +3,14 @@ year: 2026
 view: [0, 240, 1920, 404]
 frame_size: [1920, 1080]
 points:
-  # Measured on the in-match layout: wide shot on top, hub close-ups below. The pre-match full
-  # frame is the same picture 241 px lower. Blue is on the LEFT; about 1 degree of camera roll.
-  blue_hub_center: [610, 525]
-  red_hub_center: [1256, 536]
-  center_line_yW: [934, 471]
-  center_line_y0: [934, 618]
-  blue_hub_top: [609, 427]
-  red_hub_top: [1258, 431]
+  # floor landmarks seen through the 3D camera (scripts/floor_from_cam3d.py)
+  corner_blue_yW: [321.6, 462.5]
+  corner_red_yW: [1541.8, 477.4]
+  center_line_yW: [934.8, 470.0]
+  blue_start_line_yW: [621.0, 466.2]
+  red_start_line_yW: [1247.1, 473.8]
+  blue_hub_center: [615.3, 543.3]
+  red_hub_center: [1252.5, 550.6]
 overlay:
   timer: [912, 164, 98, 36]
   blue_score: [672, 92, 172, 78]
@@ -19,3 +19,5 @@ overlay:
 aux_views:
   blue_hub: [0, 645, 955, 435]
   red_hub: [960, 645, 960, 435]
+
+reference: configs/events/2026mttd_ref.jpg

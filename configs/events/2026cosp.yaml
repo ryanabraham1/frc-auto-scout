@@ -9,21 +9,18 @@ frame_size:
 - 1920
 - 1080
 points:
-  blue_hub_top: [532, 298]
-  red_hub_top: [1410, 296]
-  center_line_yW:
-  - 968.0
-  - 345.0
-  center_line_y0:
-  - 980.0
-  - 688.0
-  blue_hub_center:
-  - 520.0
-  - 455.0
-  red_hub_center:
-  - 1405.0
-  - 445.0
-reference: null
+  # floor landmarks seen through the 3D camera (scripts/floor_from_cam3d.py)
+  corner_blue_yW: [304.7, 351.4]
+  corner_red_yW: [1679.9, 363.9]
+  center_line_y0: [989.3, 668.0]
+  center_line_yW: [987.8, 352.3]
+  blue_start_line_y0: [262.6, 656.4]
+  blue_start_line_yW: [630.1, 350.5]
+  red_start_line_y0: [1725.6, 674.6]
+  red_start_line_yW: [1348.1, 357.0]
+  blue_hub_center: [573.8, 451.5]
+  red_hub_center: [1406.3, 459.9]
+reference: configs/events/2026cosp_ref.jpg
 overlay:
   timer:
   - 888
@@ -43,3 +40,7 @@ overlay:
   frame_size:
   - 1920
   - 1080
+aux_views:
+  # the two corner cameras under the wide shot (a stone-wall graphic frames them)
+  blue_hub: [0, 745, 940, 335]
+  red_hub: [990, 745, 930, 335]

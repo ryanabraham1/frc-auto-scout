@@ -17,15 +17,15 @@ import yaml
 
 from . import config, games, ocr, overlay
 from .games.base import add_calibrated_closeup_evidence, add_closeup_evidence
-from .field import Calibration, align_to_reference, view_similarity
+from .field import Calibration, MoveWatch, align_to_reference, view_similarity
 from .tba import TBA, MatchInfo
 from .video import VIDEO_DIR, Video, download
 from .vision.detect import PersonVeto, RobotDetector, StaticSuppressor, alliance_from_pixels, default_detector
-from .vision.identity import IdentityEvidence, identity_timeline
+from .vision.identity import IdentityEvidence, drivable_timeline, identity_timeline
 from .vision.appearance import add_to_bank, load_bank
 from .vision.fused_reads import add_fused_reads
 from .vision.bumper_ocr import reader
-from .vision.tracker import WEAK_CONF, RobotTracker
+from .vision.tracker import FAINT_CONF, WEAK_CONF, RobotTracker
 from .vision.element_changes import HZ as HZ_ELEMENTS, ElementWatcher, element_region
 from .vision.launches import LaunchExtractor
 from .vision.trajectories import Launch, LaunchDetector
@@ -35,6 +35,7 @@ AUX_CONF = 0.15  # robot detection threshold in close-up views
 FUSE_CLOSEUPS = True
 FUSED_READ_YEARS = {2026}  # measured on 2026cc only
 CALIBRATED_IDENTITY = True  # close-up bumper reads name the wide-shot robot at the read's field position  # fill wide-shot tracks with robots seen in calibrated close-up cameras
+MULTICAM = True  # track robots through the close-up cameras too (vision/multicam.py)
 PRE_MATCH_S = 4.0  # s tracked before AUTO starts
 TRACKER_EVIDENCE = 8.0  # the tracker labels robots by team, so its station slots are the identity
 
@@ -284,6 +285,24 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     watcher = element_watcher(cal, fm, plugin, (video.width, video.height), _aux_watch(base_cal, video))
     from .vision.aux_views import AuxViewNormalizer
     normalize_aux = AuxViewNormalizer(mid, _scaled_views(base_cal, video))
+    # robots the wide shot has no box for, seen by the close-up cameras (events with those cameras solved)
+    from .vision.multicam import AIM_FRAMES, GHOST_CONF, is_ghost, match_closeups, still_boxes
+    grab = lambda s: normalize_aux(f) if (f := video.frame_at(float(s))) is not None else None  # noqa: E731
+    samples = [(float(s), f) for s in np.linspace(clock.start_vt + 2, clock.teleop_end_vt - 5, AIM_FRAMES) if (f := grab(s)) is not None]
+    # what the detector makes of the field itself in the wide shot: no faint box there is a robot
+    wide_ghosts = still_boxes(lambda im: det(im, conf=GHOST_CONF / 2), [f[y: y + h, x: x + w] for _, f in samples])
+    closeups = None
+    if MULTICAM and base_cal.aux_views:
+        closeups = match_closeups(
+            m.event_key, _scaled_views(base_cal, video), (video.width, video.height), samples, det, m.year,
+            expected_frames=static.expected_frames, cache=config.DATA_DIR / "cam3d_shift" / f"{match_key}_aims.json", grab=grab)
+        for name, aims in (closeups.aims if closeups is not None else {}).items():
+            if len(aims) > 1:
+                log(f"close-up camera {name} was moved during the match: at " + ", ".join(f"{a['t']:.0f}s" for a in aims[1:]))
+    # the panels are looked at while the wide shot is: with their own copy of the model, in their own thread
+    closeup_pool = ThreadPoolExecutor(1) if closeups is not None and closeups.own_detector() else None
+    wide_watch = MoveWatch(cal, own_ref)
+    faint_static = StaticSuppressor(frac=plugin.static_frac, expected_frames=static.expected_frames)  # faint furniture
     cut = False
     n_frames = n_cut = 0
     finish_stage("model_and_tracking_setup")
@@ -298,19 +317,39 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
                 for L in launchers.values():
                     L.prev = None
                 continue
+            if (moved := wide_watch.check(t, frame)) is not None:
+                # robots are placed with the calibration that fits from here on (their boxes stay frame pixels)
+                tracker.cal = moved
+                log(f"wide camera moved {wide_watch.moves[-1][1]:.0f} px during the match, at {t:.0f}s: robot positions follow it")
+            aux_frame = None  # the close-up panels put where the event's layout has them: only when used
             if watcher is not None:
-                watcher.step(t, normalize_aux(frame))
+                aux_frame = normalize_aux(frame)
+                watcher.step(t, aux_frame)
             view = frame[y: y + h, x: x + w]
             lv = frame[lview[1]: lview[1] + lview[3], lview[0]: lview[0] + lview[2]]
             for L in launchers.values():
                 L.step(t, lv)
             if (i * launch_step) % robot_every < launch_step:
-                dets = veto(view, det(view, conf=WEAK_CONF))  # weak ones only extend tracked robots
+                seen = None
+                if closeups is not None:
+                    def look(frame=frame, aux_frame=aux_frame, t=t):
+                        af = normalize_aux(frame) if aux_frame is None else aux_frame
+                        closeups.detect(af, t)
+                        return af
+                    seen = closeup_pool.submit(look) if closeup_pool is not None else look
+                # weak ones only extend tracked robots; faint ones only join two sightings of one robot
+                dets = veto(view, det(view, conf=FAINT_CONF))
+                dets = [d for d in dets if d.conf >= WEAK_CONF or not is_ghost(d, wide_ghosts)]
                 for d in dets:
                     d.x0 += x; d.x1 += x; d.y0 += y; d.y1 += y
                     if not d.alliance:
                         d.alliance, _ = alliance_from_pixels(frame, d)
-                tracker.update(t, frame, static([d for d in dets if d.alliance]))
+                aux_frame = frame if seen is None and aux_frame is None else aux_frame
+                if seen is not None:
+                    aux_frame = seen.result() if closeup_pool is not None else seen()
+                firm = [d for d in dets if d.alliance and d.conf >= WEAK_CONF]
+                tracker.update(t, aux_frame, static(firm), closeups=closeups.sightings if closeups is not None else None,
+                               faint=faint_static([d for d in dets if not (d.alliance and d.conf >= WEAK_CONF)]))
             if writer is not None:
                 vis = view.copy()
                 for tid, al, b in tracker.live_boxes(t):
@@ -325,6 +364,8 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
                 ph, rem = clock.phase(t)
                 cv2.putText(vis, f"{ph} {rem:5.1f}", (10, 30), 0, 1.0, (255, 255, 255), 2)
                 writer.write(vis)
+    if closeup_pool is not None:
+        closeup_pool.shutdown()
     finish_stage("frames")
     if writer is not None:
         writer.release()
@@ -365,6 +406,11 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
         tracker.repair_saved()
     tracker.save_thumbs(RESULTS_DIR / f"{match_key}_robots")
     (RESULTS_DIR / f"{match_key}_tracklets.json").write_text(json.dumps(tracker.to_dict()))
+    if closeups is not None:
+        tracker.stats["closeup_sightings"] = closeups.used
+        tracker.stats["closeup_aims"] = {n: len(v) for n, v in closeups.aims.items()}
+    if wide_watch.moves:
+        tracker.stats["wide_moves"] = wide_watch.moves
     log(f"tracker: {tracker.stats}")
     tracks = {s.key: s.track for s in tracker.all_slots()}
     for s in tracker.all_slots():
@@ -584,7 +630,11 @@ def relabel(match_key: str, tba: TBA | None = None) -> dict:
     tp = RESULTS_DIR / f"{match_key}_tracklets.json"
     if not tp.exists():
         raise FileNotFoundError(f"{match_key} was processed before tracklets were saved: run it again")
-    tracker = RobotTracker.from_dict(json.loads(tp.read_text()), field_model=games.get(old["year"]).field)
+    from .field import Calibration as Cal
+    c = old["calibration"]  # the match's own floor map: gap recovery sizes boxes in metres with it
+    cal = Cal(event_key=old["event_key"], year=old["year"], view=tuple(c["view"]),
+              points={k: tuple(v) for k, v in c["points"].items()})
+    tracker = RobotTracker.from_dict(json.loads(tp.read_text()), cal=cal, field_model=games.get(old["year"]).field)
     labels = load_labels(match_key)
     cams = closeup_calibration(old["event_key"]) if CALIBRATED_IDENTITY else {}
     if cams and old.get("aux_boxes") and tracker.add_calibrated_reads(old["aux_boxes"], cams):
@@ -763,8 +813,8 @@ def _solve_identity(ctx, evidence: IdentityEvidence, m: MatchInfo, clock, ov: di
         mapping, conf = ev.solve(keys, m.teams(a), ov)
         ctx.identity.update(mapping)
         ctx.identity_conf.update(conf)
-        ctx.identity_tl.update(identity_timeline(ev.timed, keys, m.teams(a), mapping,
-                                                 clock.start_vt, clock.teleop_end_vt + 4, ov))
+        ctx.identity_tl.update(drivable_timeline(identity_timeline(
+            ev.timed, keys, m.teams(a), mapping, clock.start_vt, clock.teleop_end_vt + 4, ov), ctx.tracks))
     return ev
 
 

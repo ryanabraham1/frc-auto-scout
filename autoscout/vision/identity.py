@@ -217,3 +217,52 @@ def identity_timeline(timed, slot_keys, teams, global_map, t0, t1, overrides=Non
                 seg.append((ts - step / 2, ts + step / 2, best[k]))
         prev = best
     return out
+
+
+def drivable_timeline(tl: dict, tracks: dict, window: float = 10.0, reach: float = 1.5, speed: float = 6.5,
+                      look: float = 1.5, grid: float = 0.2) -> dict:
+    """An identity timeline with only the slot changes a robot could have made.
+
+    identity_timeline goes by bumper reads alone, on a 5 s grid. But a team that moves from one slot's
+    track to another's has to be able to drive from where the first track is to where the second is: the
+    tracker mixes two robots up where they meet, or where one was out of sight. So each change is moved to
+    the moment near it when the tracks allow that, and a change with no such moment within `window`
+    seconds is dropped: the reads were wrong, not the tracks (two robots 4 m apart, both tracked
+    throughout, once traded names for 25 s). tracks: {slot: rows (t, x, y, seen, ...)}."""
+    slots = [k for k in tl if tl[k]]
+    cuts = sorted({seg[0] for k in slots for seg in tl[k][1:]})
+    if len(slots) < 2 or not cuts:
+        return tl
+    seen = {k: np.array([(r[0], r[1], r[2]) for r in tracks.get(k, ()) if r[3]], float).reshape(-1, 3) for k in slots}
+    t_lo, t_hi = min(tl[k][0][0] for k in slots), max(tl[k][-1][1] for k in slots)
+    maps = [{k: next((m for a, b, m in tl[k] if a <= t + 1e-6 < b), tl[k][-1][2]) for k in slots} for t in [t_lo] + cuts]
+
+    def excess(a, b, tau):  # metres beyond what a robot leaving slot a's track for slot b's at tau could cover
+        A, B = seen[a], seen[b]
+        i, j = np.searchsorted(A[:, 0], tau, side="right") - 1, np.searchsorted(B[:, 0], tau, side="right")
+        if i < 0 or j >= len(B) or tau - A[i, 0] > look or B[j, 0] - tau > look:
+            return 0.0  # one of the two was out of sight: nothing says it could not
+        return max(float(np.hypot(*(B[j, 1:] - A[i, 1:]))) - speed * (B[j, 0] - A[i, 0]) - reach, 0.0)
+
+    times, kept = [t_lo], [maps[0]]
+    for n, (cut, after) in enumerate(zip(cuts, maps[1:])):
+        before = kept[-1]
+        moved = [(next(a for a in slots if before[a] == after[k]), k) for k in slots if before[k] != after[k]]
+        if not moved:
+            continue
+        lo, hi = max(cut - window, times[-1] + grid), min(cut + window, cuts[n + 1] - grid if n + 1 < len(cuts) else t_hi)
+        cost = {float(tau): max(excess(a, b, tau) for a, b in moved) for tau in np.arange(lo, hi + 1e-9, grid)}
+        if not cost or min(cost.values()) > 0:
+            continue
+        times.append(min((tau for tau, c in cost.items() if c == 0), key=lambda tau: abs(tau - cut)))
+        kept.append(after)
+    out = {k: [] for k in slots}
+    for i, (t, mapping) in enumerate(zip(times, kept)):
+        end = times[i + 1] if i + 1 < len(times) else t_hi
+        for k in slots:
+            if out[k] and out[k][-1][2] == mapping[k]:
+                out[k][-1] = (out[k][-1][0], end, mapping[k])
+            else:
+                out[k].append((t, end, mapping[k]))
+    return {**tl, **out}
+

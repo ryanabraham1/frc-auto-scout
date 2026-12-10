@@ -25,7 +25,10 @@ from autoscout.video import Video  # noqa: E402
 
 
 def mid_frame(r: dict) -> np.ndarray | None:
-    v = Video(str(next(Path(pipeline.VIDEO_DIR).glob(f"{r['video']}.*"))))
+    name = str(r["video"])  # a file in the video folder, a live clip, or a path of its own
+    clip = pipeline.config.DATA_DIR / "integration" / "clips" / f"{name}.mp4"
+    v = Video(name if Path(name).exists() else str(clip) if clip.exists()
+              else str(next(Path(pipeline.VIDEO_DIR).glob(f"{name}.*"))))
     return v.frame_at(MatchClock(**r["clock"]).teleop_start_vt + 20)
 
 

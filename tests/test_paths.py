@@ -85,3 +85,57 @@ def test_log_rows():
 def test_a_sighting_on_the_far_half_at_the_start_is_another_robot():
     rows = drive(-1, 0.9, x0=14.0, speed=0) + drive(3, 6, speed=0)
     assert [k for k, _ in robot(rows)["runs"]] == [15]
+
+
+def test_a_short_gap_between_two_runs_gets_an_estimated_link():
+    # lost for 2 s while driving at 2 m/s: seen again where it would have got to
+    r = robot(drive(0, 3) + drive(5, 8, x0=11.0))
+    assert len(r["runs"]) == 2 and len(r["links"]) == 1
+    k0, xy = r["links"][0]
+    assert k0 == 16 and len(xy) == 2 * 9  # the samples strictly between 3 s and 5 s
+    assert xy[0] == pytest.approx(720, abs=10) and xy[-2] == pytest.approx(1080, abs=10) and set(xy[1::2]) == {400}
+    assert r["covered"] > r["seen"] and r["covered"] - r["seen"] == pytest.approx(9 / (160 * 5), abs=0.002)
+
+
+def test_a_long_gap_or_an_impossible_one_is_not_linked():
+    assert robot(drive(0, 3) + drive(8, 11, x0=3.0))["links"] == []  # 5 s unseen
+    # 13 m in 1.2 s: one of the two is not this robot. The longer stretch is the path, and nothing links them.
+    r = robot(drive(0, 3, speed=0) + drive(4.2, 8, x0=14.0, speed=0))
+    assert len(r["runs"]) == 1 and set(r["runs"][0][1][::2]) == {1400} and r["links"] == [] and r["covered"] == r["seen"]
+
+
+def test_two_boxes_named_one_robot_at_once_do_not_make_a_zigzag():
+    # the robot parked at x = 1 for 6 s, and for 2 s of it a second box 3 m away carries its name too
+    rows = sorted(drive(0, 6, speed=0) + [(t + 0.05, 4.0, y, seen, v) for t, _, y, seen, v in drive(2, 4, speed=0)])
+    runs = robot(rows)["runs"]
+    assert len(runs) == 1 and set(runs[0][1][::2]) == {100}
+
+
+def test_a_gap_inside_a_run_is_driven_across_not_jumped():
+    # seen at 2 m/s, missed for 0.8 s, seen again where it had got to: no sample moves faster than it drove
+    xs = robot(drive(0, 2) + drive(2.8, 5, x0=6.6))["runs"][0][1][::2]
+    assert max(b - a for a, b in zip(xs, xs[1:])) <= 45  # cm per 0.2 s
+
+
+def _slot(points):  # rows (t, x, y, seen) at 10 Hz through (t, x, y) corner points
+    import numpy as np
+    ts = np.arange(points[0][0], points[-1][0] + 1e-9, 0.1)
+    return [(float(t), float(np.interp(t, [p[0] for p in points], [p[1] for p in points])),
+             float(np.interp(t, [p[0] for p in points], [p[2] for p in points])), True) for t in ts]
+
+
+def test_two_robots_tracked_far_apart_cannot_trade_names():
+    from autoscout.vision.identity import drivable_timeline
+    tracks = {"red0": _slot([(0, 2.0, 2.0), (60, 2.0, 2.0)]), "red1": _slot([(0, 8.0, 6.0), (60, 8.0, 6.0)])}
+    tl = {"red0": [(0, 20, 111), (20, 40, 222), (40, 60, 111)], "red1": [(0, 20, 222), (20, 40, 111), (40, 60, 222)]}
+    assert drivable_timeline(tl, tracks) == {"red0": [(0, 60, 111)], "red1": [(0, 60, 222)]}
+
+
+def test_a_name_swap_is_moved_to_where_the_two_robots_met():
+    from autoscout.vision.identity import drivable_timeline
+    # they meet at t = 23 and drive apart again; the reads put the swap at t = 20, while they were 5 m apart
+    tracks = {"red0": _slot([(0, 2.0, 4.0), (18, 2.0, 4.0), (23, 5.0, 4.0), (28, 2.0, 4.0), (60, 2.0, 4.0)]),
+              "red1": _slot([(0, 8.0, 4.0), (18, 8.0, 4.0), (23, 5.5, 4.0), (28, 8.0, 4.0), (60, 8.0, 4.0)])}
+    out = drivable_timeline({"red0": [(0, 20, 111), (20, 60, 222)], "red1": [(0, 20, 222), (20, 60, 111)]}, tracks)
+    assert [m for _, _, m in out["red0"]] == [111, 222] and abs(out["red0"][1][0] - 23) < 1.5
+    assert out["red1"][1][0] == out["red0"][1][0]

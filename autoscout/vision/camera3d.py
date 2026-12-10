@@ -166,13 +166,13 @@ def _detectors() -> tuple:
     return cv2.aruco.ArucoDetector(d, cv2.aruco.DetectorParameters()), cv2.aruco.ArucoDetector(d, p)
 
 
-def observe_tags(frames, region=None, min_seen: int = 2) -> dict[int, np.ndarray]:
+def observe_tags(frames, region=None, min_seen: int = 2, scales=(1, 2, 3, 4)) -> dict[int, np.ndarray]:
     """Tag corners over several frames of a fixed camera: {id: median 4x2 corners}. Robots and people
     cover tags part of the time, and a single frame's corners jitter by a pixel or so. A tag seen in
     two places (the same tag in the wide shot and in a close-up) must be separated by `region`."""
     seen: dict[int, list] = {}
     for f in frames:
-        for i, c in detect_tags(f, region).items():
+        for i, c in detect_tags(f, region, scales).items():
             seen.setdefault(i, []).append(c)
     out = {}
     for i, cs in seen.items():
@@ -267,6 +267,159 @@ def solve_best(obs: dict[int, np.ndarray], size, year: int, extra=None, centre=N
     return best
 
 
+ZOOM = 0.15  # how far a match's focal length may sit from the event's: a nudged zoom ring, not another lens
+TAG_OFF = 3.0  # px: one tag this far off while the others fit was read wrong (half hidden, or its neighbour)
+
+
+def reaim(cam: Camera, obs: dict[int, np.ndarray], year: int, zoom: float = ZOOM) -> Camera | None:
+    """The same camera as a match's tags show it: `obs` is observe_tags output.
+
+    A broadcast camera stays on its tripod, but it is turned and its zoom nudged between matches, and
+    sometimes during one (a close-up at 2026cosp sat 228 px away by qm14, an 18 degree pan; one at
+    2026mttd went from f 860 to 827). Its place and lens bend are kept from the event's solve; where it
+    points and its focal length are fitted, four numbers, so two visible tags are plenty. One tag that
+    will not fit while the rest do is left out. None when fewer than two known tags are seen."""
+    import cv2
+    from scipy.optimize import least_squares
+
+    tags, _ = tag_layout(year)
+    ids = sorted(i for i in obs if i in tags)
+    if len(ids) < 2:
+        return None
+    centre, R0 = cam.centre, cam.R
+    # start from the event's aim turned by how far the tags sit from where it would show them
+    every = np.concatenate([tag_corners(year, i) for i in ids])
+    ok = cam.depth(every) > 0.1
+    dx, dy = (np.concatenate([np.asarray(obs[i], float) for i in ids])[ok] - cam.project(every[ok])).mean(0) if ok.any() else (0.0, 0.0)
+    th, ph = np.arctan2(dx, cam.f), -np.arctan2(dy, cam.f)
+    turn = (np.array([[1, 0, 0], [0, np.cos(ph), -np.sin(ph)], [0, np.sin(ph), np.cos(ph)]])
+            @ np.array([[np.cos(th), 0, np.sin(th)], [0, 1, 0], [-np.sin(th), 0, np.cos(th)]]))
+    starts = [cv2.Rodrigues(turn @ R0)[0].ravel(), np.asarray(cam.rvec, float).ravel()]
+    span = max(zoom, 1e-9) * cam.f
+
+    def fit(ids):
+        obj = np.concatenate([tag_corners(year, i) for i in ids])
+        img = np.concatenate([np.asarray(obs[i], float) for i in ids])
+
+        def res(p):
+            R = cv2.Rodrigues(p[:3])[0]
+            K = np.array([[p[3], 0, cam.cx], [0, p[3], cam.cy], [0, 0, 1.0]])
+            pr, _ = cv2.projectPoints(obj, p[:3], -R @ centre, K, cam.dist)
+            return (pr.reshape(-1, 2) - img).ravel()
+
+        sol = min((least_squares(res, np.r_[rv, cam.f], bounds=(np.r_[[-np.inf] * 3, cam.f - span], np.r_[[np.inf] * 3, cam.f + span]),
+                                 loss="soft_l1", f_scale=2.0, x_scale=np.r_[[0.1] * 3, cam.f]) for rv in starts),
+                  key=lambda r: r.cost)
+        err = np.sqrt((res(sol.x).reshape(-1, 4, 2) ** 2).sum(2).mean(1))  # per tag
+        R = cv2.Rodrigues(sol.x[:3])[0]
+        out = Camera(float(sol.x[3]), cam.cx, cam.cy, cam.k1, sol.x[:3].copy(), -R @ centre, cam.size,
+                     float(np.sqrt((err ** 2).mean())), len(obj), list(ids))
+        return out, err
+
+    out, err = fit(ids)
+    if len(ids) >= 3 and err.max() > TAG_OFF:  # which tag is wrong shows in the fit without it
+        best = min((fit([i for i in ids if i != left])[0] for left in ids), key=lambda c: c.rms)
+        if best.rms < 0.5 * out.rms:
+            out = best
+    return out
+
+
+def tags_as_seen(cam: Camera, year: int, region=None) -> dict[int, np.ndarray]:
+    """{tag id: 4x2 corners} where `cam` shows each of the field's tags that faces it, inside `region`
+    (x0, y0, x1, y1) when given."""
+    tags, _ = tag_layout(year)
+    out = {}
+    for i in tags:
+        c = tag_corners(year, i)
+        if cam.depth(c).min() <= 0.1:
+            continue
+        px = cam.project(c)
+        if region is None or (px[:, 0].min() >= region[0] and px[:, 1].min() >= region[1]
+                              and px[:, 0].max() < region[2] and px[:, 1].max() < region[3]):
+            out[i] = px
+    return out
+
+
+def repoint(src: Camera, dst: Camera, px) -> np.ndarray:
+    """Where `dst` shows what `src` shows at pixels `px`, for two aims of one camera (same place, so
+    the answer does not depend on how far away the thing is)."""
+    c, d = src.rays(px)
+    return dst.project(c + 1000.0 * d)
+
+
+ZOOM_TIE = 20.0  # px of error a match's zoom costs per unit it differs from the event's (5% = one px)
+
+
+def solve_shared(views: list[dict[int, np.ndarray]], size, year: int, centre=None,
+                 clean: bool = True) -> tuple[Camera, list[Camera | None]] | None:
+    """One camera from several matches' tags (each observe_tags output): the tripod's place and the
+    lens bend are the same in all of them; where it points differs, and its zoom a little. A close-up
+    sees three to five tags, which in one match leaves focal length and distance free to trade against
+    each other (solves of one camera from single matches came out metres apart); a camera that was
+    turned between matches shows the same tags at different places in its picture, and that settles
+    it. Returns (the camera as the first usable match aims it, the camera as each match aims it; None
+    where a match shows too few tags). With `clean`, a tag that will not fit in a match while the rest
+    do (read wrong, or half hidden) is left out and the solve repeated."""
+    import cv2
+    from scipy.optimize import least_squares
+
+    tags, _ = tag_layout(year)
+    sets = []
+    for obs in views:
+        ids = sorted(i for i in obs if i in tags)
+        sets.append(None if len(ids) < 2 else (ids, np.concatenate([tag_corners(year, i) for i in ids]),
+                                               np.concatenate([np.asarray(obs[i], float) for i in ids])))
+    use = [i for i, v in enumerate(sets) if v is not None]
+    if not use:
+        return None
+    first = max(use, key=lambda i: len(sets[i][0]))
+    start = solve_best(views[first], size, year, centre=centre)
+    if start is None:
+        return None
+    aims = {i: reaim(start, views[i], year, zoom=0.0) for i in use}
+    use = [i for i in use if aims[i] is not None]
+    cx, cy = start.cx, start.cy
+    fit_k1 = sum(len(sets[i][1]) for i in use) >= 16
+
+    def unpack(p):
+        per = p[5:].reshape(-1, 4)
+        return p[0], (p[1] if fit_k1 else 0.0), p[2:5], per[:, :3], p[0] * np.exp(per[:, 3])
+
+    def res(p, tie=True):
+        _, k1, C, rvs, fs = unpack(p)
+        out = []
+        for i, rv, f in zip(use, rvs, fs):
+            R = cv2.Rodrigues(rv)[0]
+            K = np.array([[f, 0, cx], [0, f, cy], [0, 0, 1.0]])
+            pr, _ = cv2.projectPoints(sets[i][1], rv, -R @ C, K, np.array([k1, 0, 0, 0, 0.0]))
+            out.append((pr.reshape(-1, 2) - sets[i][2]).ravel())
+        return np.concatenate(out + ([ZOOM_TIE * p[5:].reshape(-1, 4)[:, 3]] if tie else []))
+
+    x0 = np.r_[start.f, start.k1 if fit_k1 else 0.0, start.centre, np.concatenate([np.r_[np.ravel(aims[i].rvec), 0.0] for i in use])]
+    n = 4 * len(use)
+    lo = np.r_[400, -0.6 if fit_k1 else -1e-9, [-np.inf] * 3, np.tile([-np.inf] * 3 + [-ZOOM], len(use))]
+    hi = np.r_[8000, 0.6 if fit_k1 else 1e-9, [np.inf] * 3, np.tile([np.inf] * 3 + [ZOOM], len(use))]
+    sol = least_squares(res, x0, bounds=(lo, hi), loss="soft_l1", f_scale=2.0,
+                        x_scale=np.r_[start.f, 0.1, [1.0] * 3, np.tile([0.1] * 3 + [0.05], len(use))])
+    _, k1, C, rvs, fs = unpack(sol.x)
+    cams: list = [None] * len(views)
+    errs = {}
+    for i, rv, f in zip(use, rvs, fs):
+        R = cv2.Rodrigues(rv)[0]
+        cam = Camera(float(f), cx, cy, float(k1), rv.copy(), -R @ C, tuple(size), 0.0, len(sets[i][1]), sets[i][0])
+        err = np.sqrt(((cam.project(sets[i][1]) - sets[i][2]) ** 2).sum(1).reshape(-1, 4).mean(1))  # per tag
+        cam.rms = float(np.sqrt((err ** 2).mean()))
+        cams[i] = cam
+        errs.update({(i, t): e for t, e in zip(sets[i][0], err)})
+    if clean and len(errs) > 4:
+        typical = float(np.median(list(errs.values())))
+        bad = [k for k, e in errs.items() if e > TAG_OFF and e > 3 * typical]
+        if bad:
+            kept = [{t: c for t, c in o.items() if (i, t) not in bad} for i, o in enumerate(views)]
+            return solve_shared(kept, size, year, centre, clean=False)
+    return cams[use[0]], cams
+
+
 def event_camera_path(event_key: str):
     return config.EVENTS_DIR / f"{event_key}_cam3d.json"
 
@@ -283,17 +436,23 @@ def load_event_camera(event_key: str, view: str = "wide") -> Camera | None:
     return Camera.from_dict(d[view]["camera"]) if d and view in d else None
 
 
+def view_spec(event_key: str, view: str = "wide") -> dict:
+    """Everything saved for one of the event's cameras ({} when it was never solved)."""
+    d = _event_file(event_key)
+    return d.get(view, {}) if d else {}
+
+
 def reference_tags(event_key: str, view: str = "wide") -> dict[int, np.ndarray]:
     d = _event_file(event_key)
     return {int(k): np.array(v, float) for k, v in d[view].get("ref_tags", {}).items()} if d and view in d else {}
 
 
-def frame_shift(event_key: str, frames, region=None, view: str = "wide") -> tuple[float, float, int]:
+def frame_shift(event_key: str, frames, region=None, view: str = "wide", scales=(1, 2, 3, 4)) -> tuple[float, float, int]:
     """(dx, dy, tags used): how far this video's picture sits from the one the event camera was solved
     on, from the tags both show. Broadcast framing moves between matches (a bumped tripod, a re-laid-out
     stream); the tags don't."""
     ref = reference_tags(event_key, view)
-    obs = observe_tags(frames, region, min_seen=1)
+    obs = observe_tags(frames, region, min_seen=1, scales=scales)
     d = [np.mean(obs[i] - ref[i], axis=0) for i in obs if i in ref]
     if not d:
         return 0.0, 0.0, 0

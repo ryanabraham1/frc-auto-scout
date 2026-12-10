@@ -66,6 +66,10 @@ LINK_GAP = 0.3  # s: longest miss a tracklet continues across
 # had a box), so weak boxes that repeat in one place with their alliance's bumper colour start one.
 STRONG_CONF = 0.3
 WEAK_CONF = 0.06
+# A robot the detector barely makes out (hopper full of FUEL, grey and low on a BUMP, half behind a referee)
+# is boxed fainter than this, or with no bumper colour to be read. Such boxes never touch live tracking;
+# they are kept for `recover`, which only uses them to join two sightings of one robot.
+FAINT_CONF = 0.03
 CONFIRM_FRAMES = 4  # weak sightings that make a robot
 CONFIRM_WINDOW = 1.2  # s without a sighting before a candidate is forgotten
 CONFIRM_DIST = 0.7  # m between sightings of one candidate
@@ -74,13 +78,44 @@ HIDE_NEAR = 1.0  # m from a tall element's edge: a robot that vanishes this clos
 HIDE_HEIGHT = 1.2  # m: elements at least this tall can hide a robot from the wide shot
 HIDE_MIN_GAP = 0.6  # s: shorter gaps are detector misses, not occlusion
 TRAVEL_SPEED = 2.5  # m/s, typical robot speed when crossing a gap
+CLOSEUP_MARGIN = 0.3  # m outside the field a close-up camera's robot may map to
+# Recovering a robot between two of its sightings (RobotTracker.recover): boxes too weak or too scattered
+# to track on their own are a robot when they lead from where it was lost to where it was found again.
+RECOVER_MIN = 3  # boxes that make a recovered stretch
+RECOVER_LOOK = 5.0  # s: longest stretch with no box at all inside a recovered path
+RECOVER_CLEAR = 0.7  # m: a box this close to another tracked robot is that robot's
+FAINT_SIZE = (0.6, 1.6)  # a faint box must be about as big as the robot's own boxes either side of the gap
+RECOVER_STEP = 0.35  # m a box may jump between frames, on top of driving
+ON_INSET = 0.1  # m inside a tall element's outline the ray through a box's bottom must pass to be on it
+SLIVER = 3.5  # a box this many times longer one way than the other is not a robot
+RECOVER_SHORT = 1.0  # s: a gap this short has room for only a box or two, so one on the way is enough
 _KEEP = object()
+
+
+def obs_view(o) -> str | None:
+    """The close-up camera an observation came from (None: the wide shot)."""
+    return o[5] if len(o) > 5 else None
+
+
+def range_slack_m(c) -> float:
+    """Extra distance (m) a row's position may be off: something for a close-up camera's, nothing for the
+    wide shot's. Rows are observations or spare boxes; the camera is their sixth field."""
+    return 0.25 if len(c) > 5 and c[5] is not None else 0.0
+
+
+def range_slack(d: Det, tr=None) -> float:
+    """Extra distance (m) a close-up camera's position may be off (vision/multicam.py), for a box from one
+    or a tracklet last seen by one."""
+    from .multicam import range_slack as slack
+
+    r = getattr(d, "range", None)
+    return slack(r) if r is not None else 0.5
 
 
 @dataclass
 class Tracklet:
     id: int
-    obs: list = field(default_factory=list)  # (t, x, y, box, alliance)
+    obs: list = field(default_factory=list)  # (t, x, y, box, alliance, view): view None = the wide shot
     reads: dict = field(default_factory=dict)  # team -> bumper evidence
     read_log: list = field(default_factory=list)  # (t, team, evidence) of each read, for splitting
     vel: np.ndarray = field(default_factory=lambda: np.zeros(2))
@@ -91,6 +126,7 @@ class Tracklet:
     thumb: np.ndarray | None = field(default=None, repr=False)  # largest view, for the labelling page
     thumb_area: int = 0
     emb: np.ndarray | None = field(default=None, repr=False)  # appearance feature (unit length)
+    recovered: bool = False  # built by RobotTracker.recover from spare boxes, after labelling
     app: dict = field(default_factory=dict)  # team -> appearance evidence from the event bank
     mapp: dict = field(default_factory=dict)  # team -> appearance evidence from this match's anchors
 
@@ -146,6 +182,7 @@ class RobotTracker:
         self.slots: dict[str, Slot] = {f"{a}{i}": Slot(a, i) for a in ("red", "blue") for i in range(3)}
         self.stats: dict = {}
         self._honor_anchors = False  # clear bumper reads carry ANCHOR_COST only during the repair pass
+        self.spare: list = []  # boxes no tracklet took: (t, x, y, box, alliance, view, conf)
 
     # ---- stage 1: tracklets ----------------------------------------------------------------
     def _is_solid_skirt(self, d: Det) -> bool:
@@ -162,6 +199,36 @@ class RobotTracker:
                 return True
         return False
 
+    def _on_element(self, d: Det) -> bool:
+        """Is the bottom of a wide-shot box on a tall field element instead of the floor?
+
+        The floor map sends every pixel to the floor. A box round a HUB's lit top has its bottom edge up on
+        the HUB, and the floor point behind that pixel is open carpet on the HUB's far side: a robot that
+        never moves, and takes a team's name. The event's 3D camera knows better: the ray through that pixel
+        runs into the HUB before it reaches the floor. Only elements the field marks `opaque` count: a REEF
+        is pipes above its base, and a robot seen through them really is on the floor behind.
+        (Without a 3D camera nothing is ruled out.)"""
+        if not hasattr(self, "_tall"):
+            from . import camera3d
+            cam = camera3d.load_event_camera(self.cal.event_key) if getattr(self.cal, "event_key", None) else None
+            self._tall = (cam, [(np.array(e["center"], float), e, float(e["height"])) for e in self.fm.elements.values()
+                                if e.get("opaque") and e.get("height", 0.0) >= HIDE_HEIGHT]) if cam is not None and self.fm is not None else (None, [])
+        cam, tall = self._tall
+        if cam is None or not tall:
+            return False
+        k = cam.size[0] / self.cal.frame_size[0]
+        c, v = cam.rays([(d.foot[0] * k, d.foot[1] * k)])
+        v = v[0]
+        if v[2] > -1e-6:
+            return False
+        for centre, e, height in tall:
+            for z in np.linspace(0.3, height - 0.05, 6):
+                q = (c + v * ((z - c[2]) / v[2]))[:2] - centre
+                if (np.linalg.norm(q) < e["radius"] - ON_INSET) if "radius" in e else \
+                        bool(np.all(np.abs(q) < np.array(e["size"], float) / 2 - ON_INSET)):
+                    return True
+        return False
+
     def _helper_ok(self, frame: np.ndarray, d: Det, foot) -> bool:
         """A box only the helper model of an ensemble (Spy Glass) found must look like a robot on the
         field: inside the field line, not on a solid element's base (a REEF's skirt), not cut by the
@@ -176,16 +243,32 @@ class RobotTracker:
         al, frac = alliance_from_pixels(frame, d)
         return bool(al) and al == (d.alliance or al) and frac >= 0.7
 
-    def update(self, t: float, frame: np.ndarray, dets: list[Det]) -> None:
+    def update(self, t: float, frame: np.ndarray, dets: list[Det], closeups=None, faint=()) -> None:
+        """dets: the wide shot's boxes. closeups(dets, field points) -> boxes only a close-up camera has
+        (vision/multicam.py: Dets carrying .field and .view), asked once the wide boxes are filtered.
+        faint: wide-shot boxes too faint to track, or of no readable alliance (None): kept for `recover`."""
         from .identity import read_team_numbers_many
 
         self.times.append(t)
+        faint = drop_part_boxes(list(faint))
+        for d, p in zip(faint, self.cal.to_field([d.foot for d in faint]) if faint else ()):
+            if self.fm.in_field(p, getattr(self.fm, "robot_margin", 0.6)) and not self.fm.inside_solid(p) \
+                    and not self._is_solid_skirt(d) and not self._on_element(d):
+                self.spare.append((t, float(p[0]), float(p[1]), (round(d.x0, 1), round(d.y0, 1), round(d.x1, 1), round(d.y1, 1)),
+                                   d.alliance or None, None, round(float(d.conf), 3)))
         dets = drop_part_boxes(dets)
         foot = self.cal.to_field([d.foot for d in dets]) if dets else np.zeros((0, 2))
         keep = [i for i in range(len(dets)) if self.fm.in_field(foot[i], getattr(self.fm, "robot_margin", 0.6))
-                and not self.fm.inside_solid(foot[i]) and not self._is_solid_skirt(dets[i])
+                and not self.fm.inside_solid(foot[i]) and not self._is_solid_skirt(dets[i]) and not self._on_element(dets[i])
                 and (getattr(dets[i], "src", 0) == 0 or self._helper_ok(frame, dets[i], foot[i]))]
         dets, foot = [dets[i] for i in keep], foot[keep] if keep else np.zeros((0, 2))
+        n_wide = len(dets)
+        if closeups is not None:
+            more = [d for d in closeups(dets, foot)
+                    if self.fm.in_field(d.field, CLOSEUP_MARGIN) and not self.fm.inside_solid(d.field)]
+            if more:
+                dets = dets + more
+                foot = np.vstack([foot.reshape(-1, 2), [d.field for d in more]])
         # A tracklet only continues across a short miss: after longer gaps (a robot lost in a pile
         # of pieces or behind a HUB) the nearest detection is too often another robot, and one
         # such hop labels both robots' time with whichever bumper was read. The offline labelling
@@ -203,8 +286,12 @@ class RobotTracker:
                 bw = tr.obs[-1][3][2] - tr.obs[-1][3][0]
                 for j, d in enumerate(dets):
                     dist = float(np.linalg.norm(foot[j] - p))
-                    if not 0.6 < d.w / max(bw, 1.0) < 1.7:
-                        continue  # a robot's box doesn't change size abruptly between frames
+                    view = getattr(d, "view", None)
+                    if view == obs_view(tr.obs[-1]):
+                        if not 0.6 < d.w / max(bw, 1.0) < 1.7:
+                            continue  # a robot's box doesn't change size abruptly between frames
+                    elif dist > 0.5 * gate + range_slack(d, tr):
+                        continue  # passing between cameras: only right where this robot is expected
                     weak = d.conf < STRONG_CONF
                     if weak and (dist > 0.5 * gate + 0.2 or (d.alliance and tr.alliance_frac(d.alliance) < 0.5)):
                         continue  # a weak detection only counts right where this robot is expected
@@ -228,7 +315,13 @@ class RobotTracker:
         for a, b in itertools.combinations(cur, 2):
             if np.linalg.norm(a.p1 - b.p1) < NEAR:
                 cut.update((a.id, b.id))
-        self._confirm_weak(t, frame, dets, foot, used, live)
+        self._confirm_weak(t, frame, dets[:n_wide], foot[:n_wide], used, live)
+        taken = {(o[3], obs_view(o)) for tr in live if tr.t1 == t for o in tr.obs[-1:]}
+        for j, d in enumerate(dets):
+            box = (round(d.x0, 1), round(d.y0, 1), round(d.x1, 1), round(d.y1, 1))
+            if (box, getattr(d, "view", None)) not in taken:
+                self.spare.append((t, float(foot[j][0]), float(foot[j][1]), box, d.alliance, getattr(d, "view", None),
+                                   round(float(d.conf), 3)))
         self.active = []
         for tr in live:
             if tr.id in cut and len(tr.obs) > 1:
@@ -294,14 +387,15 @@ class RobotTracker:
                 v = v / sp * MAX_SPEED
             tr.vel = 0.6 * tr.vel + 0.4 * v
         tr.obs.append((t, float(p[0]), float(p[1]),
-                       (round(d.x0, 1), round(d.y0, 1), round(d.x1, 1), round(d.y1, 1)), d.alliance))
+                       (round(d.x0, 1), round(d.y0, 1), round(d.x1, 1), round(d.y1, 1)), d.alliance,
+                       getattr(d, "view", None)))
 
     def live_boxes(self, t: float):
         """(tracklet id, alliance, box) seen at t, for the debug video."""
         out = []
         for tr in self.active:
             o = tr.obs[-1]
-            if t - o[0] < 0.5:
+            if t - o[0] < 0.5 and obs_view(o) is None:
                 out.append((tr.id, o[4] or "", o[3]))
         return out
 
@@ -483,6 +577,7 @@ class RobotTracker:
     def repair_saved(self) -> None:
         """Apply the anchor repair to already labelled tracklets, then rewrite the slot tracks."""
         self._uc, self._lc = {}, {}
+        self._drop_recovered()
         self.add_match_appearance()
         chains = {team: [] for team in self.all_teams}
         for x in sorted(self.done + self.active, key=lambda t: t.t0):
@@ -490,6 +585,7 @@ class RobotTracker:
                 chains[x.team].append(x)
         self._repair_anchors(chains)
         self.chains = chains
+        self.recover()
         self._write_slots()
 
     def _total(self, trs: list[Tracklet], chains: dict) -> float:
@@ -778,13 +874,150 @@ class RobotTracker:
         self.stats["read_splits"] = n
 
     def relabel(self, bank=None, manual=None) -> None:
+        self._drop_recovered()
         for tr in self.done + self.active:
             tr.manual = (manual or {}).get(tr.id)
         if bank:
             self.add_appearance(bank)
         self.add_match_appearance()
         self.label()
+        self.recover()
         self._write_slots()
+
+    def _drop_recovered(self) -> None:
+        """Recovered stretches hang on the labelling they were built from: take them out before it changes."""
+        self.done = [t for t in self.done if not t.recovered]
+        self.active = [t for t in self.active if not t.recovered]
+
+    def recover(self) -> int:
+        """Fill the gaps in each team's chain with the boxes no tracklet took.
+
+        A robot whose hopper is full of FUEL, or that is half hidden, is boxed weakly and on and off: too
+        little to start a track (most weak boxes are not robots), so it is lost for seconds while in plain
+        view. Once the labelling says where a team was lost and where it was found again, the weak boxes in
+        between are judged with both ends known: those that make a drivable path from one to the other, clear
+        of every other tracked robot, are that robot. Each stretch becomes a tracklet of its team. Tracklets
+        the labelling left without a team offer their boxes too. Returns the boxes adopted."""
+        chains = getattr(self, "chains", None)
+        if not chains:
+            return 0
+        placed = {(o[0], o[1], o[2]) for tr in self.done + self.active if tr.team is not None for o in tr.obs}
+        pool = [c for c in self.spare if (c[0], c[1], c[2]) not in placed]
+        pool += [(o[0], o[1], o[2], o[3], o[4], obs_view(o), STRONG_CONF) for tr in self.done + self.active
+                 if tr.team is None and tr.manual is None and len(tr.obs) >= 2 for o in tr.obs]
+        pool.sort(key=lambda c: c[0])
+        pt = [c[0] for c in pool]
+        others: dict = {}  # time -> [(x, y, team)] of every tracked robot
+        for team, chain in chains.items():
+            for tr in chain:
+                for o in tr.obs:
+                    others.setdefault(o[0], []).append((o[1], o[2], team))
+        # every hole in a team's sightings, the frame or two a tracklet coasted over as well as the time
+        # between two tracklets
+        gaps = []
+        for team, chain in chains.items():
+            seen = sorted((o for tr in chain for o in tr.obs), key=lambda o: o[0])
+            for a, b in zip(seen, seen[1:]):
+                if b[0] - a[0] > 0.15:
+                    gaps.append((b[0] - a[0], team, a, b))
+        gaps.sort(key=lambda g: g[0])  # short gaps first: they are the surest
+        used: set = set()
+        n = 0
+        for gap, team, a, b in gaps:
+            al = self.alliance_of[team]
+            i0, i1 = bisect.bisect_right(pt, a[0]), bisect.bisect_left(pt, b[0])
+            # the robot's own wide-shot boxes at the two ends say how big it is here: a faint box of another
+            # size is a part of something (a lit HUB top, a light on a robot, a heap of FUEL)
+            ends = [self._metres(o[3]) for o in (a, b) if o[3] is not None and obs_view(o) is None]
+            size = np.mean(ends, axis=0) if ends else None
+            cand = []
+            for i in range(i0, i1):
+                c = pool[i]
+                if i in used:
+                    continue
+                # a box in the other alliance's colour, while all three of their robots are tracked somewhere
+                # else, is not one of theirs: across a short gap it is this robot with its colour misread
+                miscoloured = c[4] is not None and c[4] != al
+                if miscoloured and (gap > RECOVER_SHORT or sum(
+                        self.alliance_of[tm] != al for _x, _y, tm in others.get(c[0], ())) < len(self.teams[c[4]])):
+                    continue
+                # Any box short of a confident one must look like this robot: about its size (in metres, so a
+                # robot that drove nearer the camera still fits) and not a sliver. A strip of red tape under
+                # the BARGE truss, boxed at 0.09 for ten seconds, was once two lost robots at once.
+                if c[5] is None and c[6] < STRONG_CONF:
+                    w, h = self._metres(c[3])
+                    if max(w, h) > SLIVER * min(w, h):
+                        continue
+                    if size is not None and not all(FAINT_SIZE[0] <= q / max(z, 1e-3) <= FAINT_SIZE[1] for q, z in zip((w, h), size)):
+                        continue
+                if (c[6] < WEAK_CONF or c[4] is None or miscoloured) and (size is None or c[5] is not None):
+                    continue  # None: a box whose bumper colour could not be read
+                if any(tm != team and np.hypot(c[1] - x, c[2] - y) < RECOVER_CLEAR for x, y, tm in others.get(c[0], ())):
+                    continue
+                cand.append(i)
+            path = self._bridge(a, b, [pool[i] for i in cand])
+            if len(path) < (1 if gap <= RECOVER_SHORT else RECOVER_MIN):
+                continue
+            tr = Tracklet(self._next, recovered=True, team=team)
+            self._next += 1
+            for k in path:
+                c = pool[cand[k]]
+                tr.obs.append((c[0], c[1], c[2], c[3], al, c[5]))
+                used.add(cand[k])
+                others.setdefault(c[0], []).append((c[1], c[2], team))
+            self.done.append(tr)
+            chains[team] = sorted(chains[team] + [tr], key=lambda x: x.t0)
+            n += len(path)
+        self.stats["recovered"] = n
+        return n
+
+    def _metres(self, box) -> tuple[float, float]:
+        """A wide-shot box's width and height in metres at the distance of its foot."""
+        ppm = max(float(self.cal.px_per_meter(((box[0] + box[2]) / 2, box[3]))), 1e-3) if self.cal is not None else 1.0
+        return (box[2] - box[0]) / ppm, (box[3] - box[1]) / ppm
+
+    @staticmethod
+    def _bridge(start, end, cand: list) -> list[int]:
+        """Indices of the boxes in `cand` (time order) on the best drivable path from observation `start`
+        to observation `end`: most boxes, least jumping about. Empty when no path uses any."""
+        if not cand:
+            return []
+
+        def step(p, q):  # cost of going p -> q directly, None if a robot can't
+            dt = q[0] - p[0]
+            if dt <= 1e-6:
+                return None
+            slack = sum(range_slack_m(c) for c in (p, q))
+            reach = RECOVER_STEP + slack + LINK_SPEED * dt
+            dist = float(np.hypot(q[1] - p[1], q[2] - p[2]))
+            return None if dist > reach else 0.5 * (dist / reach) ** 2 + 0.02 * (dt / 0.1 - 1.0)
+
+        n = len(cand)
+        best = [float("inf")] * n
+        prev = [-1] * n
+        for i, c in enumerate(cand):
+            gain = 0.5 + min(c[6], STRONG_CONF) / STRONG_CONF * 0.5  # a firmer box counts for more
+            first = step(start, c)
+            if first is not None and c[0] - start[0] <= RECOVER_LOOK:
+                best[i] = first - gain
+            for j in range(i - 1, -1, -1):
+                if c[0] - cand[j][0] > RECOVER_LOOK:
+                    break
+                if best[j] == float("inf"):
+                    continue
+                st = step(cand[j], c)
+                if st is not None and best[j] + st - gain < best[i]:
+                    best[i], prev[i] = best[j] + st - gain, j
+        tail, tail_cost = -1, 0.0  # no box at all costs nothing
+        for i, c in enumerate(cand):
+            last = step(c, end)
+            if best[i] < float("inf") and last is not None and end[0] - c[0] <= RECOVER_LOOK and best[i] + last < tail_cost:
+                tail, tail_cost = i, best[i] + last
+        path = []
+        while tail >= 0:
+            path.append(tail)
+            tail = prev[tail]
+        return path[::-1]
 
     def _write_slots(self) -> None:
         for a in ("red", "blue"):
@@ -805,11 +1038,13 @@ class RobotTracker:
     # ---- persistence: relabelling after a person labels robots needs no video --------------------
     def to_dict(self) -> dict:
         return {"teams": self.teams, "times": [round(t, 3) for t in self.times],
-                "tracklets": [{"id": t.id, "obs": [(round(o[0], 3), round(o[1], 3), round(o[2], 3), o[3], o[4])
+                "tracklets": [{"id": t.id, "obs": [(round(o[0], 3), round(o[1], 3), round(o[2], 3), o[3], o[4], *filter(None, o[5:6]))
                                                    for o in t.obs],
                                "reads": {str(k): round(v, 3) for k, v in t.reads.items()}, "team": t.team,
-                               "emb": None if t.emb is None else [round(float(x), 4) for x in t.emb]}
+                               "emb": None if t.emb is None else [round(float(x), 4) for x in t.emb],
+                               **({"recovered": True} if t.recovered else {})}
                               for t in self.done + self.active],
+                "spare": [(round(c[0], 3), round(c[1], 3), round(c[2], 3), *c[3:]) for c in self.spare],
                 "calibrated_reads": getattr(self, "calibrated_reads", False)}
 
     @classmethod
@@ -817,10 +1052,13 @@ class RobotTracker:
         tr = cls(cal, field_model, {a: [int(t) for t in d["teams"][a]] for a in ("red", "blue")})
         tr.times = list(d["times"])
         tr.calibrated_reads = d.get("calibrated_reads", False)
+        tr.spare = [(c[0], c[1], c[2], tuple(c[3]), *c[4:]) for c in d.get("spare", [])]
         for x in d["tracklets"]:
-            t = Tracklet(x["id"], obs=[tuple(o[:3]) + (tuple(o[3]), o[4]) for o in x["obs"]],
+            t = Tracklet(x["id"], obs=[tuple(o[:3]) + (tuple(o[3]), o[4], o[5] if len(o) > 5 else None)
+                                       for o in x["obs"]],
                          reads={int(k): v for k, v in x["reads"].items()}, team=x.get("team"))
             t.emb = None if x["emb"] is None else np.array(x["emb"], np.float32)
+            t.recovered = bool(x.get("recovered"))
             tr.done.append(t)
         return tr
 
@@ -899,7 +1137,8 @@ def _fill(obs: list, times: list[float], hidden_at=None) -> list:
             k += 1
         o = obs[k]
         if o[0] == t:
-            out.append((t, o[1], o[2], True, o[3]))
+            # a close-up camera's box is not in the wide shot: the row is a sighting without a box
+            out.append((t, o[1], o[2], True, o[3] if obs_view(o) is None else None))
         elif t < ot[0]:
             out.append((t, obs[0][1], obs[0][2], False, None))
         elif k + 1 < len(obs):

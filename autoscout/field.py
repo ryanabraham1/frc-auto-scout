@@ -108,7 +108,9 @@ class Calibration:
 
     @property
     def H_inv(self) -> np.ndarray:
-        return np.linalg.inv(self.H)
+        if getattr(self, "_inv_of", None) is not self.H:  # asked for per robot box: inverted once per fit
+            self._inv, self._inv_of = np.linalg.inv(self.H), self.H
+        return self._inv
 
     def scaled(self, frame_size: tuple[int, int]) -> "Calibration":
         """Same calibration for a different video resolution."""
@@ -190,12 +192,14 @@ class Calibration:
         )
 
 
-def align_to_reference(cal: Calibration, frame: np.ndarray, ref: np.ndarray) -> Calibration:
+def align_to_reference(cal: Calibration, frame: np.ndarray, ref: np.ndarray, strict: bool = False) -> Calibration | None:
     """Re-fit the calibration for a video whose framing moved slightly vs. the reference.
 
     ORB features in the wide-shot view are matched between this video's frame and the
     reference frame; the resulting image->image homography moves the landmark pixels.
+    When the two cannot be matched the calibration comes back unchanged, or None with `strict`.
     """
+    failed = None if strict else cal
     x, y, w, h = cal.view
     a = cv2.cvtColor(ref[y: y + h, x: x + w], cv2.COLOR_BGR2GRAY)
     b = cv2.cvtColor(frame[y: y + h, x: x + w], cv2.COLOR_BGR2GRAY)
@@ -203,15 +207,15 @@ def align_to_reference(cal: Calibration, frame: np.ndarray, ref: np.ndarray) -> 
     ka, da = orb.detectAndCompute(a, None)
     kb, db = orb.detectAndCompute(b, None)
     if da is None or db is None:
-        return cal
+        return failed
     matches = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True).match(da, db)
     if len(matches) < 30:
-        return cal
+        return failed
     pa = np.float32([ka[m.queryIdx].pt for m in matches]) + [x, y]
     pb = np.float32([kb[m.trainIdx].pt for m in matches]) + [x, y]
     M, inl = cv2.findHomography(pa, pb, cv2.RANSAC, 3.0)
     if M is None or inl.sum() < 25:
-        return cal
+        return failed
     names = list(cal.points)
     moved = cv2.perspectiveTransform(np.float64([cal.points[n] for n in names]).reshape(-1, 1, 2), M).reshape(-1, 2)
     if np.abs(moved - np.float64([cal.points[n] for n in names])).max() < 0.5:
@@ -219,6 +223,44 @@ def align_to_reference(cal: Calibration, frame: np.ndarray, ref: np.ndarray) -> 
     return Calibration(event_key=cal.event_key, year=cal.year, view=cal.view,
                        points={n: tuple(p) for n, p in zip(names, moved)},
                        frame_size=cal.frame_size, reference=cal.reference, overlay=cal.overlay)
+
+
+class MoveWatch:
+    """Notices a wide shot that is moved while a match is being played (a bumped tripod, an operator
+    re-framing) and gives the calibration that fits from then on. Between matches align_to_reference
+    does this once per video; this is the same check repeated through the match.
+
+    Two checks in a row must agree before anything changes: robots and FUEL crossing the picture move
+    the measured landmarks by a pixel or two (up to 2.6 px over 49 checks of seven matches, none of
+    which moved)."""
+
+    MOVE_PX = 6.0
+
+    def __init__(self, cal: Calibration, ref: np.ndarray, every: float = 8.0):
+        self.base, self.cal, self.ref, self.every = cal, cal, ref, every  # base fits `ref`
+        self.due = float("-inf")
+        self.pending: Calibration | None = None
+        self.moves: list = []  # [(video t, px)]
+
+    @staticmethod
+    def _apart(a: Calibration, b: Calibration) -> float:
+        return float(max(np.abs(np.subtract(a.points[n], b.points[n])).max() for n in a.points))
+
+    def check(self, t: float, frame: np.ndarray) -> Calibration | None:
+        """The new calibration when the camera has just been found moved, else None."""
+        if t < self.due or self.ref is None:
+            return None
+        self.due = t + self.every
+        now = align_to_reference(self.base, frame, self.ref, strict=True)
+        if now is None or self._apart(now, self.cal) <= self.MOVE_PX:
+            self.pending = None
+            return None
+        if self.pending is not None and self._apart(now, self.pending) <= self.MOVE_PX / 2:
+            self.moves.append((round(float(t), 1), round(self._apart(now, self.cal), 1)))
+            self.cal, self.pending = now, None
+            return now
+        self.pending, self.due = now, t + 1.0  # look again shortly: a move stays, a glitch does not
+        return None
 
 
 def view_similarity(frame: np.ndarray, ref: np.ndarray, view) -> float:
