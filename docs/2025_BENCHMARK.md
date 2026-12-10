@@ -123,3 +123,24 @@ check of the geometry, not of the credit.
 One event, one camera layout. The scout check covers the 56% of cells FMS confirms, which leans
 toward alliances that are easier to scout. Differences under about one point are noise: the paired
 bootstrap range printed with `--set` says how much a change can be trusted.
+
+## Fine-tuning the bumper reader (not yet measured)
+
+The bumper reader is PARSeq pretrained on street text. In 2025 extra reads changed nothing, and where the
+reader and the tracker disagreed the tracker was right about 4 times in 5. So the aim is fewer wrong
+reads as much as more reads. `scripts/train_bumper_reader.py` (`autoscout/train/bumper_digits.py`)
+fine-tunes it on crops from our own matches:
+
+- crops come from tracklets whose team is known (a dashboard label, or a clear bumper read), taking
+  the window where that team scores best;
+- synthetic bumpers make up 30% of each batch;
+- 2025casj is held out, so the identity and credit benchmarks stay on matches it never trained on.
+
+`promote` deploys it (`data/models/bumper_parseq.pt`) only if it reads more held-out crops right,
+with wrong reads no higher than the pretrained reader's or 0.5%. Then check end to end
+(`scripts/identity_holdout.py`, `scripts/bench2025.py`).
+
+A limit: harvested labels come from tracklets the system already identified. The "hard" crops,
+where the pretrained reader declined, are the ones it can learn from, and dashboard labels are the
+most trustworthy of those. Harvest other 2025 events too, because one event's 20-30 teams' fonts teach
+little.
