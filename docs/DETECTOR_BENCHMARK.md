@@ -80,6 +80,8 @@ Rename-Item data/datasets/robots robots_v1
 .venv/Scripts/autoscout.exe train-robots --augment 0.5
 ```
 
+The second teacher runs at 1024, the size above; pass `--second-imgsz` too if you train it at another.
+
 The last step benchmarks the new model against the deployed one on `data/det_eval` and deploys it only if
 it is better with no precision or recall regression (`train_robots.promote`). Check 2025 credit
 (`scripts/bench2025.py`) before trusting a detector-level gain.
