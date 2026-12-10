@@ -25,12 +25,9 @@ def test_crops_are_planned_like_the_tracker_cuts_them():
 
 
 class _FakeVideo:
-    fps = 10.0
-
-    def iter_frames(self, t0, t1, step=1):
-        for k in range(int(t0 * 10) - 1, int(t1 * 10) + 2):
-            f = np.full((200, 300, 3), k % 255, np.uint8)
-            yield k / 10.0, f
+    def iter_at(self, times):
+        for t in sorted(times):
+            yield t, np.full((200, 300, 3), round(t * 10) % 255, np.uint8)
 
 
 def test_crops_come_from_the_frame_at_each_planned_time():

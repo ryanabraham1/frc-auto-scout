@@ -69,3 +69,57 @@ def test_validation_events_never_train_and_duplicates_are_dropped(tmp_path):
     assert len(got) == 2
     tr, va = B.split_rows(got, {"2025casj"})
     assert [r["crop"] for r in tr] == ["crops/b.png"] and [r["crop"] for r in va] == ["crops/a.png"]
+
+
+def test_a_saved_strip_gives_the_same_windows_as_the_frame():
+    from autoscout.vision.bumper_ocr import bumper_windows
+
+    frame = np.random.default_rng(0).integers(0, 255, (400, 600, 3), np.uint8)
+    for box in [(100.4, 50.6, 220.2, 160.7), (-5, 100, 60, 150), (500, 330, 640, 420), (200, -20, 300, 90)]:
+        strip, b = B.strip_of(frame, box)
+        want, got = bumper_windows(frame, box), bumper_windows(strip, b)
+        assert len(want) == len(got) > 0
+        assert all(np.array_equal(x, y) for x, y in zip(want, got))
+
+
+def test_promotion_needs_more_right_and_no_more_wrong():
+    base = {"right": 50, "wrong": 2, "declined": 48}
+    assert B.gains(base, {"right": 60, "wrong": 2, "declined": 38})
+    assert not B.gains(base, {"right": 60, "wrong": 3, "declined": 37})  # new misreads
+    assert not B.gains(base, {"right": 50, "wrong": 0, "declined": 50})
+
+
+def test_strips_count_a_read_of_a_non_robot_as_wrong(tmp_path, monkeypatch):
+    import contextlib
+
+    import cv2
+
+    (tmp_path / "strips").mkdir()
+    cv2.imwrite(str(tmp_path / "strips" / "a.png"), np.zeros((20, 60, 3), np.uint8))
+    rows = [{"strip": "strips/a.png", "box": [0, 0, 60, 30], "teams": TEAMS, "text": t} for t in ("254", "", "971")]
+
+    class Reader:
+        def read_many(self, items, teams):
+            return [{254: 1.0}, {254: 0.4}, {}]
+
+    monkeypatch.setattr(B, "_reader_with", lambda w: contextlib.nullcontext(Reader()))
+    assert B.evaluate_boxes(rows, out_dir=tmp_path) == {"right": 1, "wrong": 1, "declined": 1}
+
+
+def test_crops_scored_together_are_judged_one_by_one(tmp_path, monkeypatch):
+    import contextlib
+
+    import cv2
+
+    for n in ("a", "b", "c"):
+        cv2.imwrite(str(tmp_path / f"{n}.png"), np.zeros((20, 60, 3), np.uint8))
+    rows = [{"crop": f"{n}.png", "teams": [254, 1678], "text": "254", "easy": n == "a"} for n in ("a", "b", "c", "gone")]
+
+    class Reader:
+        def score(self, crops, cands):
+            return np.array([[-1.0, -6.0], [-6.0, -1.0], [-1.0, -2.0]]), np.array([-1.0, -1.0, -1.0])
+
+    monkeypatch.setattr(B, "_reader_with", lambda w: contextlib.nullcontext(Reader()))
+    out = B.evaluate(rows, out_dir=tmp_path)
+    assert out["all"] == {"right": 1, "wrong": 1, "declined": 1}
+    assert out["easy"]["right"] == 1 and out["hard"]["wrong"] == 1

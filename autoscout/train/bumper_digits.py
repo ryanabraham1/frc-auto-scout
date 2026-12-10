@@ -16,14 +16,22 @@ train    Teacher-forced left-to-right loss (the same decoding the reader scores 
          augmentation, on real crops plus a share of synthetic ones. Validation events are never trained on.
 evaluate The reader's own decision rule (read_many's thresholds) on held-out crops with each crop's six
          candidates: right / wrong / declined, for the pretrained and the fine-tuned weights.
+evaluate_boxes  The same, on whole bumper strips read exactly as the pipeline reads them (read_many over
+         every window), for every sampled box. The crops cannot show a new misread: a crop is kept only
+         where the pretrained reader already ranks the right team first. The strips include the ones
+         with no readable number, and things a person marked as not a robot, where any read is wrong.
 
 The deployed reader loads data/models/bumper_parseq.pt when it exists (bumper_ocr.FINETUNED); `promote`
-copies a fine-tuned model there only when it reads more crops right with no more wrong.
+copies a fine-tuned model there only when it reads more crops and more strips right, and no more strips
+wrong.
 """
 from __future__ import annotations
 
+import functools
 import json
 import random
+from collections import defaultdict
+from contextlib import contextmanager
 from pathlib import Path
 
 import cv2
@@ -80,8 +88,22 @@ def pick_window(scores: np.ndarray, greedy: np.ndarray, k: int) -> tuple[int, bo
     return w, bool(row[k] - nxt >= 2.0 and row[k] - greedy[w] >= -4.0)
 
 
+def strip_of(frame: np.ndarray, box) -> tuple[np.ndarray, list[int]] | None:
+    """(the part of the frame bumper_windows looks at for this box, the box in that part's coordinates),
+    so the same windows can be cut again later without the video."""
+    x0, y0, x1, y1 = [int(round(v)) for v in box]
+    w, h = x1 - x0, y1 - y0
+    H, W = frame.shape[:2]
+    xa, xb = max(0, x0 - int(0.06 * w)), min(W, x1 + int(0.06 * w))
+    ya, yb = max(0, y0 + int(0.45 * h)), min(H, y1 + int(0.08 * h) + 1)
+    if xb <= xa or yb <= ya:
+        return None
+    return frame[ya:yb, xa:xb], [x0 - xa, y0 - ya, x1 - xa, y1 - ya]
+
+
 def harvest_match(match_key: str, out_dir: Path = OUT_DIR) -> int:
-    """Labelled bumper crops of one processed match into out_dir (crops/ and manifest.jsonl)."""
+    """Labelled bumper crops of one processed match into out_dir (crops/ and manifest.jsonl), and the
+    whole strip of every sampled box (strips/ and strips.jsonl, for evaluate_boxes). Returns the crops."""
     from ..pipeline import RESULTS_DIR, load_labels
     from ..video import VIDEO_DIR, Video
     from ..vision.bumper_ocr import bumper_windows, reader
@@ -93,66 +115,97 @@ def harvest_match(match_key: str, out_dir: Path = OUT_DIR) -> int:
         return 0
     trk = json.loads(tp.read_text())
     teams = [int(t) for t in res["red"] + res["blue"]]
-    anc = anchors(trk, load_labels(match_key), teams)
+    manual = load_labels(match_key)
+    anc = anchors(trk, manual, teams)
+    not_robot = {int(k) for k, v in manual.items() if v == 0}
     want: dict[float, list] = {}
     for x in trk["tracklets"]:
-        if int(x["id"]) in anc:
+        if int(x["id"]) in anc or int(x["id"]) in not_robot:
             for t, box in sample_obs(x["obs"]):
                 want.setdefault(round(t, 3), []).append((int(x["id"]), box))
     if not want:
         return 0
     video = Video(str(vid))
-    times = np.array(sorted(want))
-    half = 0.5 / video.fps
     (out_dir / "crops").mkdir(parents=True, exist_ok=True)
+    (out_dir / "strips").mkdir(parents=True, exist_ok=True)
     cands = [str(t) for t in teams]
-    rows = []
-    for t, frame in video.iter_frames(float(times[0]) - half, float(times[-1]) + half):
-        i = int(np.searchsorted(times, t - half))
-        if i >= len(times) or abs(times[i] - t) > half:
-            continue
-        for tid, box in want.pop(float(times[i]), []):
-            team, source = anc[tid]
+    rows, strips = [], []
+    for t, frame in video.iter_at(want):
+        boxes = []  # (tracklet, its windows' slice of `all_wins`), scored together
+        all_wins: list[np.ndarray] = []
+        for tid, box in want[t]:
             wins = bumper_windows(frame, box)
             if not wins:
                 continue
-            S, G = reader().score(wins, cands)
+            name = f"{match_key}_{tid}_{int(round(t * 1000))}.png"
+            cut = strip_of(frame, box)
+            if cut is not None:
+                cv2.imwrite(str(out_dir / "strips" / name), cut[0])
+                strips.append({"strip": f"strips/{name}", "box": cut[1], "teams": teams, "match": match_key,
+                               "text": str(anc[tid][0]) if tid in anc else "", "event": match_key.split("_")[0]})
+            if tid in anc:
+                boxes.append((tid, name, len(all_wins), len(all_wins) + len(wins)))
+                all_wins += wins
+        if not boxes:
+            continue
+        S_all, G_all = reader().score(all_wins, cands)
+        for tid, name, i0, i1 in boxes:
+            team, source = anc[tid]
+            S, G, wins = S_all[i0:i1], G_all[i0:i1], all_wins[i0:i1]
             got = pick_window(S, G, cands.index(str(team)))
             if got is None:
                 continue
             w, easy = got
-            name = f"{match_key}_{tid}_{int(round(t * 1000))}.png"
             cv2.imwrite(str(out_dir / "crops" / name), wins[w])
             rows.append({"crop": f"crops/{name}", "text": str(team), "teams": teams, "match": match_key,
                          "event": match_key.split("_")[0], "source": source, "easy": easy})
     with open(out_dir / "manifest.jsonl", "a") as f:
         for r in rows:
             f.write(json.dumps(r) + "\n")
+    with open(out_dir / "strips.jsonl", "a") as f:  # last: a match listed here is fully harvested
+        for r in strips:
+            f.write(json.dumps(r) + "\n")
     return len(rows)
 
 
-def load_manifest(out_dir: Path = OUT_DIR) -> list[dict]:
-    p = out_dir / "manifest.jsonl"
-    if not p.exists():
+def _load_rows(path: Path, key: str) -> list[dict]:
+    if not path.exists():
         return []
-    seen, rows = set(), []
-    for line in p.read_text().splitlines():
+    rows = {}
+    for line in path.read_text().splitlines():
         r = json.loads(line)
-        if r["crop"] not in seen:  # harvesting a match twice appends it twice
-            seen.add(r["crop"])
-            rows.append(r)
-    return rows
+        rows.setdefault(r[key], r)  # harvesting a match twice appends it twice
+    return list(rows.values())
+
+
+def load_manifest(out_dir: Path = OUT_DIR) -> list[dict]:
+    return _load_rows(out_dir / "manifest.jsonl", "crop")
+
+
+def load_strips(out_dir: Path = OUT_DIR) -> list[dict]:
+    return _load_rows(out_dir / "strips.jsonl", "strip")
 
 
 # ---- synthetic bumpers ---------------------------------------------------------------------------
+@functools.lru_cache(maxsize=None)
+def _truetype(name: str, size: int):
+    """The font, or None if this machine does not have it. Kept: opening a font costs more than drawing
+    with it, and a missing one is searched for across every font folder."""
+    from PIL import ImageFont
+
+    try:
+        return ImageFont.truetype(name, size)
+    except OSError:
+        return None
+
+
 def _font(size: int, rng: random.Random):
     from PIL import ImageFont
 
     for name in rng.sample(SYNTH_FONTS, len(SYNTH_FONTS)):
-        try:
-            return ImageFont.truetype(name, size)
-        except OSError:
-            continue
+        font = _truetype(name, size)
+        if font is not None:
+            return font
     return ImageFont.load_default()
 
 
@@ -304,12 +357,11 @@ def decide(s: np.ndarray, g: float, cands: list[str]) -> int | None:
     return top
 
 
-def evaluate(rows: list[dict], weights: Path | None = None, out_dir: Path = OUT_DIR) -> dict:
-    """right / wrong / declined of the reader's rule on crops, with each crop's six teams as candidates;
-    split into crops the pretrained reader read when harvested ("easy") and the rest ("hard")."""
+@contextmanager
+def _reader_with(weights: Path | None):
+    """A BumperReader that scores with these weights (None: the pretrained ones)."""
     import torch
 
-    from ..vision.bumper_ocr import BumperReader
     from ..vision import bumper_ocr
 
     m, dev = _fresh_model()
@@ -317,20 +369,55 @@ def evaluate(rows: list[dict], weights: Path | None = None, out_dir: Path = OUT_
         m.load_state_dict(torch.load(weights, map_location=dev))
     m.eval()
     prev = bumper_ocr.model
-    bumper_ocr.model = lambda: (m, dev)  # score with these weights
+    bumper_ocr.model = lambda: (m, dev)
     try:
-        rd = BumperReader()
-        out = {k: {"right": 0, "wrong": 0, "declined": 0} for k in ("all", "easy", "hard")}
-        for r in rows:
-            img = cv2.imread(str(out_dir / r["crop"]))
-            if img is None:
-                continue
-            cands = [str(t) for t in r["teams"]]
-            S, G = rd.score([img], cands)
-            k = decide(S[0], float(G[0]), cands)
-            kind = "declined" if k is None else "right" if cands[k] == r["text"] else "wrong"
-            for group in ("all", "easy" if r.get("easy") else "hard"):
-                out[group][kind] += 1
+        yield bumper_ocr.BumperReader()
     finally:
         bumper_ocr.model = prev
+
+
+def _by_teams(rows: list[dict]) -> dict[tuple, list[dict]]:
+    groups = defaultdict(list)
+    for r in rows:
+        groups[tuple(r["teams"])].append(r)
+    return groups
+
+
+def evaluate(rows: list[dict], weights: Path | None = None, out_dir: Path = OUT_DIR) -> dict:
+    """right / wrong / declined of the reader's rule on crops, with each crop's six teams as candidates;
+    split into crops the pretrained reader read when harvested ("easy") and the rest ("hard")."""
+    out = {k: {"right": 0, "wrong": 0, "declined": 0} for k in ("all", "easy", "hard")}
+    with _reader_with(weights) as rd:
+        for teams, group in _by_teams(rows).items():  # one match's crops share their candidates
+            pairs = [(r, cv2.imread(str(out_dir / r["crop"]))) for r in group]
+            pairs = [(r, img) for r, img in pairs if img is not None]
+            cands = [str(t) for t in teams]
+            S, G = rd.score([img for _, img in pairs], cands)
+            for (r, _), s, g in zip(pairs, S, G):
+                k = decide(s, float(g), cands)
+                kind = "declined" if k is None else "right" if cands[k] == r["text"] else "wrong"
+                for name in ("all", "easy" if r.get("easy") else "hard"):
+                    out[name][kind] += 1
     return out
+
+
+def evaluate_boxes(rows: list[dict], weights: Path | None = None, out_dir: Path = OUT_DIR,
+                   chunk: int = 32) -> dict:
+    """right / wrong / declined of the pipeline's own read of whole bumper strips (load_strips rows).
+    A read of something a person marked as not a robot (text "") is wrong."""
+    out = {"right": 0, "wrong": 0, "declined": 0}
+    with _reader_with(weights) as rd:
+        for teams, group in _by_teams(rows).items():
+            for i in range(0, len(group), chunk):
+                pairs = [(r, cv2.imread(str(out_dir / r["strip"]))) for r in group[i:i + chunk]]
+                pairs = [(r, img) for r, img in pairs if img is not None]
+                reads = rd.read_many([(img, tuple(r["box"])) for r, img in pairs], list(teams))
+                for (r, _), got in zip(pairs, reads):
+                    out["declined" if not got else "right" if str(max(got, key=got.get)) == r["text"] else "wrong"] += 1
+    return out
+
+
+def gains(base: dict, tuned: dict, slack: float = 0.0) -> bool:
+    """More right reads, and wrong ones no higher than the baseline's (or `slack`, as a share)?"""
+    nb, nt = max(1, sum(base.values())), max(1, sum(tuned.values()))
+    return tuned["right"] / nt > base["right"] / nb and tuned["wrong"] / nt <= max(base["wrong"] / nb, slack)

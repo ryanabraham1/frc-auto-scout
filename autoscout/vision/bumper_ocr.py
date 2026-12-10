@@ -20,8 +20,8 @@ import numpy as np
 
 H_IN, W_IN = 32, 128  # PARSeq input size
 # PARSeq fine-tuned on our bumper crops (train/bumper_digits.py), used when present. Only
-# scripts/train_bumper_reader.py promote puts it there, after it read more held-out crops right with
-# wrong reads no higher than the pretrained reader's (or 0.5%). Delete the file to go back.
+# scripts/train_bumper_reader.py promote puts it there, after it read more held-out crops and
+# whole bumper strips right, with no higher share of strips read wrong. Delete the file to go back.
 FINETUNED = None  # resolved lazily: config.DATA_DIR / "models" / "bumper_parseq.pt"
 
 

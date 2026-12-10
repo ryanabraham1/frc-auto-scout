@@ -80,10 +80,13 @@ def augment_one(img: np.ndarray, labels: list, rng: random.Random) -> np.ndarray
 
 
 def build(sources: list[Path], out: Path = AUG_DIR, frac: float = 0.5, seed: int = 0) -> int:
-    """Write augmented copies of `frac` of the labelled frames in the source datasets; returns how many."""
+    """Write augmented copies of `frac` of the labelled frames in the source datasets; returns how many.
+    Copies from an earlier run are removed first: their labels may have been corrected since."""
     rng = random.Random(seed)
     (out / "images").mkdir(parents=True, exist_ok=True)
     (out / "labels").mkdir(parents=True, exist_ok=True)
+    for old in [*(out / "images").glob("*_aug*.jpg"), *(out / "labels").glob("*_aug*.txt")]:
+        old.unlink()
     n = 0
     for src in sources:
         for p in sorted((src / "images").glob("*.jpg")):

@@ -68,6 +68,9 @@ def test_augmented_copies_keep_the_labels(tmp_path):
     out = tmp_path / "aug"
     n = augment.build([src], out, frac=1.0)
     assert n >= 1
+    (src / "labels" / "2025casj_qm1_0.txt").write_text("")  # a correction: nothing in this frame
+    augment.build([src], out, frac=1.0)
+    assert not (out / "images" / "2025casj_qm1_0_aug0.jpg").exists()  # its old copy is gone too
     for p in (out / "labels").glob("*.txt"):
         assert p.stem.endswith("_aug0") and p.read_text() == "0 0.5 0.5 0.3 0.4"
 
@@ -77,7 +80,8 @@ def test_augmented_copies_train_only_with_their_training_match(tmp_path, monkeyp
     robots, hand, aug = data / "datasets" / "robots", data / "datasets" / "hand", data / "datasets" / "robots_aug"
     img = np.zeros((20, 20, 3), np.uint8)
     for d, stems in ((robots, [f"2025casj_qm{m}_{k}" for m in (1, 2, 3, 4) for k in (10, 20)]),
-                     (aug, [f"2025casj_qm{m}_10_aug0" for m in (1, 2, 3, 4)] + ["2025casj_qm9_10_aug0"])):
+                     (aug, [f"2025casj_qm{m}_10_aug0" for m in (1, 2, 3, 4)] + ["2025casj_qm9_10_aug0", "2025casj_qm1_99_aug0", "2025casj_qm2_99_aug0",
+                             "2025casj_qm3_99_aug0", "2025casj_qm4_99_aug0"])):
         (d / "images").mkdir(parents=True)
         (d / "labels").mkdir(parents=True)
         for s in stems:
@@ -97,5 +101,6 @@ def test_augmented_copies_train_only_with_their_training_match(tmp_path, monkeyp
     copies = [p for p in train if p.stem.endswith("_aug0")]
     assert copies and all(not p.stem.endswith("_aug0") for p in val)
     assert all(p.stem.split("_")[1] not in {m.split("_")[1] for m in val_matches} for p in copies)
+    assert not any("_99_" in p.stem for p in copies)  # nor one whose source frame is not trained on
     assert not any("qm9" in p.stem for p in copies)  # the held-out match's copy is never trained on
     assert json.loads((work / "split.json").read_text())["augmented_copies"] == len(copies)
