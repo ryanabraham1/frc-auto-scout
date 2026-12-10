@@ -16,6 +16,9 @@ z up from the carpet. Pixels are full-frame.
 from __future__ import annotations
 
 import json
+import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from functools import lru_cache
 
@@ -157,11 +160,15 @@ def detect_tags(frame, region=None, scales=(1, 2, 3, 4)) -> dict[int, np.ndarray
     return out
 
 
-@lru_cache(maxsize=1)
+_local = threading.local()  # observe_tags looks at several frames at once; detectors are not shared between threads
+
+
 def _detectors() -> tuple:
     """The stock detector, then one tuned for tags only ~15 px across (a wide shot of the whole field):
     finer threshold windows, smaller allowed outlines, sub-pixel corners. The tuned one runs last so its
     corners are the ones kept."""
+    if hasattr(_local, "detectors"):
+        return _local.detectors
     import cv2
 
     d = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_APRILTAG_36h11)
@@ -169,7 +176,8 @@ def _detectors() -> tuple:
     p.adaptiveThreshWinSizeMin, p.adaptiveThreshWinSizeMax, p.adaptiveThreshWinSizeStep = 3, 53, 4
     p.minMarkerPerimeterRate = 0.005
     p.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
-    return cv2.aruco.ArucoDetector(d, cv2.aruco.DetectorParameters()), cv2.aruco.ArucoDetector(d, p)
+    _local.detectors = cv2.aruco.ArucoDetector(d, cv2.aruco.DetectorParameters()), cv2.aruco.ArucoDetector(d, p)
+    return _local.detectors
 
 
 def observe_tags(frames, region=None, min_seen: int = 2) -> dict[int, np.ndarray]:
@@ -177,8 +185,11 @@ def observe_tags(frames, region=None, min_seen: int = 2) -> dict[int, np.ndarray
     cover tags part of the time, and a single frame's corners jitter by a pixel or so. A tag seen in
     two places (the same tag in the wide shot and in a close-up) must be separated by `region`."""
     seen: dict[int, list] = {}
-    for f in frames:
-        for i, c in detect_tags(f, region).items():
+    frames = list(frames)
+    with ThreadPoolExecutor(max_workers=max(1, min(len(frames), os.cpu_count() or 1, 8))) as pool:
+        found = list(pool.map(lambda f: detect_tags(f, region), frames))
+    for tags in found:
+        for i, c in tags.items():
             seen.setdefault(i, []).append(c)
     out = {}
     for i, cs in seen.items():

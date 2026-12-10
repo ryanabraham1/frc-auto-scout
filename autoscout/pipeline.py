@@ -567,6 +567,13 @@ def _floor_tag(cal: Calibration, shift) -> dict:
     return {"floor": "cam3d", "cam3d_shift": [float(v) for v in shift]} if cal.cam is not None else {"floor": "homography"}
 
 
+def _tag_tracked_floor(old: dict) -> None:
+    """After rebuilding a result's tracks from its tracklets: they keep the floor mapping they were
+    tracked with, so say so, and reanalyze re-maps them if CAM3D_FLOOR changed since."""
+    c = {k: v for k, v in old.get("calibration", {}).items() if k not in ("floor", "cam3d_shift")}
+    old["calibration"] = {**c, **c.get("tracked_floor", {"floor": "homography"})}
+
+
 def _json_default(o):
     if isinstance(o, (np.integer,)):
         return int(o)
@@ -678,9 +685,7 @@ def relabel(match_key: str, tba: TBA | None = None) -> dict:
     tracker.relabel(load_bank(old["event_key"]), labels)
     tracks = {s.key: s.track for s in tracker.all_slots()}
     old.update(_track_fields(tracks))
-    # the tracklets keep the floor mapping they were tracked with; reanalyze re-maps them if it changed
-    c = {k: v for k, v in old["calibration"].items() if k not in ("floor", "cam3d_shift")}
-    old["calibration"] = {**c, **c.get("tracked_floor", {"floor": "homography"})}
+    _tag_tracked_floor(old)
     old["identity_scores"] = {f"{s.key}:{old[s.alliance][s.index]}": TRACKER_EVIDENCE for s in tracker.all_slots()}
     old["identity_timed"] = []
     old["tracker"] = tracker.stats
@@ -702,6 +707,7 @@ def repair_identity(match_key: str) -> list:
     changed = [t.id for t in tracker.done if t.team != before[t.id]]
     if changed:
         old.update(_track_fields({s.key: s.track for s in tracker.all_slots()}))
+        _tag_tracked_floor(old)
         old.setdefault("tracker", {})["anchor_repairs"] = tracker.stats.get("anchor_repairs", 0)
         path.write_text(json.dumps(old, default=_json_default))
         tp.write_text(json.dumps(tracker.to_dict()))

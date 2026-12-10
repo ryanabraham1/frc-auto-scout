@@ -91,8 +91,8 @@ class Calibration:
     aux_watch: dict | None = None  # close-up view -> [x0, y0, x1, y1] (full frame) of the element it shows
     H: np.ndarray = field(default=None, repr=False)
     # The event's AprilTag camera (vision/camera3d.Camera), moved to this video's picture. When set it maps
-    # the floor instead of the clicked homography: it is fitted to a dozen or more tag corners and models
-    # the lens, where four clicked landmarks can be off by half a metre with nothing to show it. Pixels
+    # the floor instead of the clicked homography: it is fitted to AprilTags at known places (at
+    # 2025casj, two whole tags and the centres of four more), where four clicked landmarks can be off by half a metre with nothing to show it. Pixels
     # it cannot map (above its horizon, behind it) keep the homography. Never saved with the event.
     cam: object | None = field(default=None, repr=False, compare=False)
 
