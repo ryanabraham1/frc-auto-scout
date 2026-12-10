@@ -136,8 +136,11 @@ fine-tunes it on crops from our own matches:
 - synthetic bumpers make up 30% of each batch;
 - 2025casj is held out, so the identity and credit benchmarks stay on matches it never trained on.
 
-`promote` deploys it (`data/models/bumper_parseq.pt`) only if it reads more held-out crops right,
-with wrong reads no higher than the pretrained reader's or 0.5%. Then check end to end
+`promote` deploys it (`data/models/bumper_parseq.pt`) only if it reads more held-out crops right
+(wrong reads no higher than the pretrained reader's or 0.5%), and also more whole bumper strips right
+with no higher share wrong. The strips are every sampled box, readable or not, read as the pipeline reads
+them, so they show new misreads that the crops cannot. Matches harvested before strips were kept are
+harvested again. Then check end to end
 (`scripts/identity_holdout.py`, `scripts/bench2025.py`).
 
 A limit: harvested labels come from tracklets the system already identified. The "hard" crops,

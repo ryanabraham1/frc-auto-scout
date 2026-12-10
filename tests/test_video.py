@@ -106,3 +106,23 @@ def test_download_supports_browser_session_and_prefers_explicit_cookie_file(tmp_
     module.download('video',tmp_path)
     assert '--cookies-from-browser' not in calls[-1]
     assert calls[-1][calls[-1].index('--cookies')+1] == str(cookies)
+
+
+def test_iter_at_gives_the_frames_a_full_read_gives(tmp_path):
+    import cv2
+    import numpy as np
+
+    from autoscout.video import Video
+
+    path = tmp_path / "v.mp4"
+    w = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 30.0, (64, 48))
+    for k in range(90):
+        w.write(np.full((48, 64, 3), (k * 2) % 255, np.uint8))
+    w.release()
+    full = dict(Video(path).iter_frames())
+    ts = sorted(full)
+    want = [round(ts[k], 3) for k in (7, 8, 31, 80)]
+    got = list(Video(path).iter_at(want))
+    assert [t for t, _ in got] == want
+    assert all(np.array_equal(f, full[ts[k]]) for (_, f), k in zip(got, (7, 8, 31, 80)))
+    assert list(Video(path).iter_at([])) == []

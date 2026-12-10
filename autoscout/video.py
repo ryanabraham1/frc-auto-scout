@@ -136,6 +136,25 @@ class Video:
                     break
             idx += 1
 
+    def iter_at(self, times) -> Iterator[tuple[float, np.ndarray]]:
+        """Yield (time, frame) for each of `times`, in order, decoding sequentially. Frames nobody asked
+        for are only stepped over, which is much cheaper than reading them out."""
+        want: dict[int, list[float]] = {}
+        for t in sorted(times):
+            want.setdefault(max(0, int(round(t * self.fps))), []).append(t)
+        if not want:
+            return
+        idx, last = min(want), max(want)
+        self.cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
+        while idx <= last and self.cap.grab():
+            if idx in want:
+                ok, frame = self.cap.retrieve()
+                if not ok:
+                    break
+                for t in want[idx]:
+                    yield t, frame
+            idx += 1
+
     @contextmanager
     def prefetched_frames(self, t0: float = 0.0, t1: float | None = None, step: int = 1):
         """Decode one frame ahead while the caller processes the current frame.

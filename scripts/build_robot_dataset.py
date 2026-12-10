@@ -28,6 +28,8 @@ ap.add_argument("--clip-s", type=float, default=30.0)
 ap.add_argument("--hz", type=float, default=10.0)
 ap.add_argument("--every", type=int, default=10, help="write every n-th processed frame")
 ap.add_argument("--second", help="weights of a second teacher (RT-DETR) for two-model agreement")
+ap.add_argument("--second-imgsz", type=int, default=1024,
+                help="the size the second teacher was trained at (train-robots --imgsz)")
 a = ap.parse_args()
 
 tba = TBA()
@@ -35,7 +37,7 @@ teacher = default_detector(conf=0.12, ensemble=True)  # recall matters here: tra
 if a.second:
     from autoscout.train.agreement import AgreementTeacher
     from autoscout.vision.detect import RobotDetector
-    teacher = AgreementTeacher(teacher, RobotDetector(a.second, conf=0.12))
+    teacher = AgreementTeacher(teacher, RobotDetector(a.second, conf=0.12, imgsz=a.second_imgsz))
 done_file = DATASET / "clips_done.json"
 done = set(json.loads(done_file.read_text())) if done_file.exists() else set()
 for ev in a.events:

@@ -104,10 +104,11 @@ def split(val_frac: float = 0.15, seed: int = 0, repeat: int = 6, hand_only: boo
         from .augment import AUG_DIR
         # copies (train/augment.py) train with their source match, and only when it is a training match
         train_groups = set(groups) - set(keys[:n_val])
+        train_stems = {p.stem for p in train_imgs}  # with hand_only, no copies of pseudo-labelled frames
         for p in sorted((AUG_DIR / "images").glob("*.jpg")):
             g = source_group(aug_source(p))
             g = aliases.get(g, g)
-            if g in train_groups and g not in held_groups and (AUG_DIR / "labels" / f"{p.stem}.txt").exists():
+            if aug_source(p).stem in train_stems and g in train_groups and g not in held_groups and (AUG_DIR / "labels" / f"{p.stem}.txt").exists():
                 train.append(p.resolve())
                 n_aug += 1
     val_hand = [p for p in val if p.parent.parent == hand_dir.resolve()]

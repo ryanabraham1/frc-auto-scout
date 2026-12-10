@@ -30,8 +30,8 @@ DEPLOYED = config.DATA_DIR / "models" / "bumper_parseq.pt"
 def _show(name: str, r: dict) -> None:
     for g, c in r.items():
         n = max(1, sum(c.values()))
-        print(f"  {name:10s} {g:5s} right {c['right'] / n:6.1%}  wrong {c['wrong'] / n:6.2%}  "
-              f"declined {c['declined'] / n:6.1%}  ({n} crops)")
+        print(f"  {name:10s} {g:6s} right {c['right'] / n:6.1%}  wrong {c['wrong'] / n:6.2%}  "
+              f"declined {c['declined'] / n:6.1%}  ({n})")
 
 
 if __name__ == "__main__":
@@ -55,7 +55,7 @@ if __name__ == "__main__":
 
     if a.cmd == "harvest":
         from autoscout.pipeline import RESULTS_DIR
-        done = {r["match"] for r in B.load_manifest()}
+        done = {r["match"] for r in B.load_strips()}  # not the manifest: older harvests kept no strips
         for f in sorted(glob.glob(str(RESULTS_DIR / f"{a.glob}_tracklets.json"))):
             key = Path(f).name[: -len("_tracklets.json")]
             if key in done:
@@ -84,13 +84,18 @@ if __name__ == "__main__":
             base, tuned = B.evaluate(va), B.evaluate(va, a.weights)
             _show("pretrained", base)
             _show("fine-tuned", tuned)
+            # every sampled box, read as the pipeline reads it: what shows a new misread
+            vs = B.split_rows(B.load_strips(), val_events)[1]
+            if not vs:
+                sys.exit("no whole-strip validation data: run harvest again (older harvests did not keep it)")
+            base["strips"], tuned["strips"] = B.evaluate_boxes(vs), B.evaluate_boxes(vs, a.weights)
+            _show("pretrained", {"strips": base["strips"]})
+            _show("fine-tuned", {"strips": tuned["strips"]})
             report = {"pretrained": base, "fine_tuned": tuned, "weights": str(a.weights),
                       "val_events": sorted(val_events)}
             a.weights.with_suffix(".eval.json").write_text(json.dumps(report, indent=2))
             if a.cmd == "promote":
-                b, t = base["all"], tuned["all"]
-                nb, nt = max(1, sum(b.values())), max(1, sum(t.values()))
-                if t["right"] / nt > b["right"] / nb and t["wrong"] / nt <= max(b["wrong"] / nb, 0.005):
+                if B.gains(base["all"], tuned["all"], 0.005) and B.gains(base["strips"], tuned["strips"]):
                     DEPLOYED.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(a.weights, DEPLOYED)
                     print("promoted to", DEPLOYED, "(delete it to go back to the pretrained reader)")

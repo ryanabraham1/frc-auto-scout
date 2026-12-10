@@ -49,16 +49,9 @@ def cut_crops(video: Video, plan: dict) -> dict[int, list[np.ndarray]]:
     for i, rows in plan.items():
         for t, box in rows:
             want.setdefault(round(t, 3), []).append((i, box))
-    if not want:
-        return {}
-    times = np.array(sorted(want))
-    half = 0.5 / video.fps
     out: dict[int, list] = {}
-    for t, frame in video.iter_frames(float(times[0]) - half, float(times[-1]) + half):
-        k = int(np.searchsorted(times, t - half))
-        if k >= len(times) or abs(times[k] - t) > half:
-            continue
-        for i, box in want.pop(float(times[k]), []):
+    for t, frame in video.iter_at(want):
+        for i, box in want[t]:
             x0, y0, x1, y1 = [int(v) for v in box]
             c = frame[max(0, y0): y1, max(0, x0): x1]
             if c.size:
