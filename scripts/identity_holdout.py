@@ -7,6 +7,7 @@ That is how well the tracker names a robot nobody could read: the stretches stat
 usage: python scripts/identity_holdout.py [GLOB] [--k 4] [--set NAME=VALUE ...]
   GLOB: match keys to score, e.g. "2025casj_*" (default: all)
   --set: override a tracker constant for an A/B, e.g. --set MATCH_APP_WEIGHT=0
+  --dir: read the tracklets from another folder (e.g. data/reembed/dinov2, scripts/reembed_appearance.py)
 """
 import argparse
 import glob
@@ -61,9 +62,10 @@ if __name__ == "__main__":
     ap.add_argument("glob", nargs="?", default="*")
     ap.add_argument("--k", type=int, default=4)
     ap.add_argument("--set", action="append", default=[])
+    ap.add_argument("--dir", type=Path, default=RESULTS_DIR)
     a = ap.parse_args()
     sets = {k: (float(v) if "." in v else int(v)) for k, v in (s.split("=") for s in a.set)}
-    files = sorted(glob.glob(str(RESULTS_DIR / f"{a.glob}_tracklets.json")))
+    files = sorted(glob.glob(str(a.dir / f"{a.glob}_tracklets.json")))
     events: dict = {}
     with ProcessPoolExecutor() as ex:
         for path, out in ex.map(score, [(f, a.k, sets) for f in files]):

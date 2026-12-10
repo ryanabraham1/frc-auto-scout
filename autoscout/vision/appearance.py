@@ -6,6 +6,7 @@ are then compared with the bank, which turns "who is this?" from guesswork into 
 """
 from __future__ import annotations
 
+import functools
 from pathlib import Path
 
 import cv2
@@ -15,6 +16,14 @@ from .. import config
 
 BANK_DIR = config.DATA_DIR / "appearance"
 MAX_PER_TEAM = 400
+# What turns a robot crop into a feature, beside the colour histogram:
+#   "detector"  the robot detector's own backbone (YOLO embed): trained to find robots, not to tell them apart
+#   "dinov2"    DINOv2 ViT-S/14 (torch.hub facebookresearch/dinov2, ~90 MB, downloaded once): a general
+#               image model whose features separate similar-looking objects much better
+# Features of different backbones never mix: each has its own event bank. Saved tracklets carry the
+# feature they were processed with; scripts/reembed_appearance.py recomputes them from the video.
+BACKBONE = "detector"
+DINO_SIZE = 112  # px input (a multiple of the 14 px patch); appearance crops are 96 px
 
 
 def _hist(crop: np.ndarray) -> np.ndarray:
@@ -28,21 +37,55 @@ def _hist(crop: np.ndarray) -> np.ndarray:
     return np.sqrt(f)  # Hellinger: cosine of sqrt-histograms ~ Bhattacharyya similarity
 
 
-def features(crops: list[np.ndarray], model=None) -> np.ndarray:
-    """(n, D) unit-length features: detector-backbone embedding and colour histogram, concatenated."""
+@functools.lru_cache(maxsize=1)
+def _dino():
+    import torch
+
+    from .bumper_ocr import _ssl_certs
+
+    _ssl_certs()
+    m = torch.hub.load("facebookresearch/dinov2", "dinov2_vits14", verbose=False).eval()
+    dev = "cuda" if config.device() == "cuda" else "cpu"
+    return m.to(dev), dev
+
+
+def _dino_embed(crops: list[np.ndarray]) -> list[np.ndarray]:
+    """Unit-length DINOv2 class-token features (384) of BGR crops."""
+    import torch
+
+    m, dev = _dino()
+    mean = np.array([0.485, 0.456, 0.406], np.float32)
+    std = np.array([0.229, 0.224, 0.225], np.float32)
+    out = []
+    with torch.no_grad():
+        for i in range(0, len(crops), 128):
+            x = np.stack([(cv2.cvtColor(cv2.resize(c, (DINO_SIZE, DINO_SIZE), interpolation=cv2.INTER_CUBIC),
+                                        cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0 - mean) / std
+                          for c in crops[i: i + 128]])
+            e = m(torch.from_numpy(x).permute(0, 3, 1, 2).contiguous().to(dev)).float().cpu().numpy()
+            out += list(e / (np.linalg.norm(e, axis=1, keepdims=True) + 1e-9))
+    return out
+
+
+def features(crops: list[np.ndarray], model=None, backbone: str | None = None) -> np.ndarray:
+    """(n, D) unit-length features: backbone embedding (BACKBONE) and colour histogram, concatenated."""
     if not crops:
         return np.zeros((0, 0), np.float32)
-    if model is None:
-        from ultralytics import YOLO
+    backbone = backbone or BACKBONE
+    if backbone == "dinov2":
+        embs = _dino_embed(crops)
+    else:
+        if model is None:
+            from ultralytics import YOLO
 
-        from .detect import find_weights
+            from .detect import find_weights
 
-        model = YOLO(str(find_weights()))
-    embs = []
-    for i in range(0, len(crops), 64):
-        for e in model.embed(crops[i: i + 64], imgsz=crops[0].shape[0], verbose=False):
-            e = e.float().cpu().numpy()
-            embs.append(e / (np.linalg.norm(e) + 1e-9))
+            model = YOLO(str(find_weights()))
+        embs = []
+        for i in range(0, len(crops), 64):
+            for e in model.embed(crops[i: i + 64], imgsz=crops[0].shape[0], verbose=False):
+                e = e.float().cpu().numpy()
+                embs.append(e / (np.linalg.norm(e) + 1e-9))
     hists = [_hist(c) for c in crops]
     hists = [h / (np.linalg.norm(h) + 1e-9) for h in hists]
     f = np.hstack([np.array(embs), np.array(hists)]).astype(np.float32)
@@ -56,7 +99,7 @@ def mean_unit(f: np.ndarray) -> np.ndarray:
 
 # ---- per-event bank ------------------------------------------------------------------------------
 def _path(event_key: str) -> Path:
-    return BANK_DIR / f"{event_key}.npz"
+    return BANK_DIR / (f"{event_key}.npz" if BACKBONE == "detector" else f"{event_key}_{BACKBONE}.npz")
 
 
 def _load(event_key: str) -> dict[int, tuple[np.ndarray, list[str]]]:
