@@ -58,7 +58,13 @@ def source_aliases() -> dict[str, str]:
     return aliases
 
 
-def split(val_frac: float = 0.15, seed: int = 0, repeat: int = 6, hand_only: bool = False) -> Path:
+def aug_source(path: Path) -> Path:
+    """The frame an augmented copy (train/augment.py, <stem>_aug<k>) was made from."""
+    return path.with_name(re.sub(r"_aug\d+$", "", path.stem) + path.suffix)
+
+
+def split(val_frac: float = 0.15, seed: int = 0, repeat: int = 6, hand_only: bool = False,
+          augmented: bool = False) -> Path:
     if not 0 < val_frac < 1 or repeat < 1:
         raise ValueError("validation fraction must be between 0 and 1; repeat must be positive")
     hold = held_out()
@@ -93,6 +99,17 @@ def split(val_frac: float = 0.15, seed: int = 0, repeat: int = 6, hand_only: boo
     # A validation match's pseudo labels must also stay out of training.
     train_imgs = [p for p in imgs if p not in val]
     train = [p for p in train_imgs for _ in range(repeat if p.parent.parent == hand_dir.resolve() else 1)]
+    n_aug = 0
+    if augmented:
+        from .augment import AUG_DIR
+        # copies (train/augment.py) train with their source match, and only when it is a training match
+        train_groups = set(groups) - set(keys[:n_val])
+        for p in sorted((AUG_DIR / "images").glob("*.jpg")):
+            g = source_group(aug_source(p))
+            g = aliases.get(g, g)
+            if g in train_groups and g not in held_groups and (AUG_DIR / "labels" / f"{p.stem}.txt").exists():
+                train.append(p.resolve())
+                n_aug += 1
     val_hand = [p for p in val if p.parent.parent == hand_dir.resolve()]
     work = config.DATA_DIR / "datasets" / "mixed"
     work.mkdir(parents=True, exist_ok=True)
@@ -100,7 +117,8 @@ def split(val_frac: float = 0.15, seed: int = 0, repeat: int = 6, hand_only: boo
     (work / "val.txt").write_text("\n".join(p.as_posix() for p in sorted(val_hand or val)))
     (work / "split.json").write_text(json.dumps(dict(train_groups=sorted(set(groups) - set(keys[:n_val])),
         val_groups=keys[:n_val], held_out=sorted(hold), unique_train_frames=len(train_imgs),
-        train_examples=len(train), validation_frames=len(val_hand or val), hand_repeat=repeat), indent=2))
+        train_examples=len(train), validation_frames=len(val_hand or val), hand_repeat=repeat,
+        augmented_copies=n_aug), indent=2))
     y = work / "data.yaml"
     y.write_text(yaml.safe_dump(dict(path=work.resolve().as_posix(), train="train.txt", val="val.txt",
                                     names=dict(enumerate(CLASSES)))))
@@ -148,27 +166,36 @@ def promote(candidate: Path) -> dict:
 
 def train(base: str | None = None, epochs: int = 60, imgsz: int = 1280, batch: int = 8,
           device: str | None = None, name: str | None = None, repeat: int = 6,
-          hand_only: bool = False, freeze: int = 0, lr0: float = 0.0003) -> Path:
+          hand_only: bool = False, freeze: int = 0, lr0: float = 0.0003, augmented: bool = False,
+          arch: str = "yolo") -> Path:
     """Serialize GPU training across dashboard and CLI processes, including Windows."""
     from filelock import FileLock, Timeout
 
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
     try:
         with FileLock(config.DATA_DIR / "detector-training.lock", timeout=0):
-            return _train(base, epochs, imgsz, batch, device, name, repeat, hand_only, freeze, lr0)
+            return _train(base, epochs, imgsz, batch, device, name, repeat, hand_only, freeze, lr0, augmented, arch)
     except Timeout as e:
         raise RuntimeError("Detector training is already running in another process.") from e
 
 
-def _train(base, epochs, imgsz, batch, device, name, repeat, hand_only, freeze, lr0):
-    """Fine-tune deployed weights with corrected frames and independent match validation."""
-    from ultralytics import YOLO
+def _train(base, epochs, imgsz, batch, device, name, repeat, hand_only, freeze, lr0, augmented=False, arch="yolo"):
+    """Fine-tune deployed weights with corrected frames and independent match validation.
 
-    data = split(repeat=repeat, hand_only=hand_only)
+    arch="rtdetr" trains an RT-DETR on the same split instead: a second teacher for pseudo labels
+    (train/agreement.py, build_robot_dataset.py --second). It is saved under data/models/teachers and is
+    never deployed as the robot detector."""
+    from ultralytics import RTDETR, YOLO
+
+    data = split(repeat=repeat, hand_only=hand_only, augmented=augmented)
     split_manifest = data.with_name("split.json").read_text()
     from ..vision.detect import DEFAULT_WEIGHTS
-    base = base or next((str(p) for p in DEFAULT_WEIGHTS[1:3] if p.exists()), "yolo11s.pt")
-    model = YOLO(base)
+    if arch == "rtdetr":
+        model = RTDETR(base or "rtdetr-l.pt")
+        name = name or "rtdetr_" + datetime.now().strftime("%Y%m%d_%H%M%S")
+    else:
+        base = base or next((str(p) for p in DEFAULT_WEIGHTS[1:3] if p.exists()), "yolo11s.pt")
+        model = YOLO(base)
     dev = device or {"cuda": "0", "mps": "mps"}.get(config.device(), "cpu")
     res = model.train(data=str(data), epochs=epochs, imgsz=imgsz, batch=batch, device=dev,
                       project=str(config.DATA_DIR / "runs"), name=name or "robots_" + datetime.now().strftime("%Y%m%d_%H%M%S"),
@@ -178,6 +205,15 @@ def _train(base, epochs, imgsz, batch, device, name, repeat, hand_only, freeze, 
                       scale=0.4, close_mosaic=10, cos_lr=True,
                       patience=20, workers=4, plots=False, verbose=False)
     best = Path(res.save_dir) / "weights" / "best.pt"
+    if arch == "rtdetr":
+        stem = Path(res.save_dir).name
+        # RobotDetector loads it as RT-DETR by its name
+        out = config.DATA_DIR / "models" / "teachers" / f"{stem if 'rtdetr' in stem.lower() else 'rtdetr_' + stem}.pt"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(best, out)
+        (out.with_suffix(".split.json")).write_text(split_manifest)
+        print(f"second teacher saved: {out} (use with build_robot_dataset.py --second)")
+        return out
     out = config.DATA_DIR / "models" / "experiments" / Path(res.save_dir).name / "best.pt"
     out.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy(best, out)

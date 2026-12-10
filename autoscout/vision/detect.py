@@ -74,13 +74,14 @@ def available_weights():
 
 class RobotDetector:
     def __init__(self, weights: str | Path | None = None, conf: float = 0.25, imgsz: int | None = None):
-        from ultralytics import YOLO
+        from ultralytics import RTDETR, YOLO
 
         weights = Path(weights) if weights else find_weights()
         if weights is None:
             raise FileNotFoundError("no robot detector weights found; run `autoscout train-robots`")
         self.weights = weights
-        self.model = YOLO(str(weights))
+        # an RT-DETR teacher for pseudo labels (train-robots --arch rtdetr) is named after its family
+        self.model = (RTDETR if "rtdetr" in str(weights).lower() else YOLO)(str(weights))
         self.conf = conf
         self.imgsz = imgsz or (1280 if weights.suffix == ".engine" else config.detector_imgsz())
         self.device = config.device()
