@@ -123,3 +123,11 @@ def test_crops_scored_together_are_judged_one_by_one(tmp_path, monkeypatch):
     out = B.evaluate(rows, out_dir=tmp_path)
     assert out["all"] == {"right": 1, "wrong": 1, "declined": 1}
     assert out["easy"]["right"] == 1 and out["hard"]["wrong"] == 1
+
+
+def test_a_match_with_tracklets_but_no_result_is_skipped(tmp_path, monkeypatch):
+    from autoscout import pipeline
+
+    monkeypatch.setattr(pipeline, "RESULTS_DIR", tmp_path)
+    (tmp_path / "2025casj_qm64_tracklets.json").write_text('{"tracklets": []}')
+    assert B.harvest_match("2025casj_qm64", tmp_path / "out") == 0

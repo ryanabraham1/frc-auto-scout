@@ -108,7 +108,10 @@ def harvest_match(match_key: str, out_dir: Path = OUT_DIR) -> int:
     from ..video import VIDEO_DIR, Video
     from ..vision.bumper_ocr import bumper_windows, reader
 
-    res = json.loads((RESULTS_DIR / f"{match_key}.json").read_text())
+    result = RESULTS_DIR / f"{match_key}.json"
+    if not result.exists():  # its processing stopped before the end: tracklets only
+        return 0
+    res = json.loads(result.read_text())
     tp = RESULTS_DIR / f"{match_key}_tracklets.json"
     vid = VIDEO_DIR / f"{res.get('video')}.mp4"
     if not tp.exists() or not vid.exists():
