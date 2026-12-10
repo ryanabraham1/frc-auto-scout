@@ -346,6 +346,33 @@ def cmd_export(a):
     print("wrote", a.out)
 
 
+def cmd_paths(a):
+    from . import db
+    from .paths import match_paths, path_rows
+
+    con = db.connect()
+    keys = [a.key] if "_" in a.key else [r["match_key"] for r in con.execute(
+        "SELECT match_key FROM matches WHERE event_key=? AND status='done' ORDER BY comp_level, set_number, match_number",
+        (a.key,))]
+    out = a.out or f"{a.key}_paths.csv"
+    found = 0
+    with open(out, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=["match", "team", "alliance", "run", "t", "phase", "x_m", "y_m"])
+        w.writeheader()
+        for key in keys:
+            result = db.load_result(con, key)
+            paths = match_paths(result) if result else None
+            if paths is None:
+                print(f"{key}: no paths")
+                continue
+            found += 1
+            w.writerows(path_rows(key, paths))
+            print(f"{key}: " + ", ".join(f"{r[3:]} seen {p['seen']:.0%} (auto {p['seen_auto']:.0%})"
+                                         for r, p in paths["robots"].items()))
+    print("wrote", out)
+    return 0 if found else 1
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="autoscout", description="Automated FRC scouting from match video")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -404,6 +431,8 @@ def main(argv=None):
     s.add_argument("event_key", nargs="?"); s.add_argument("--out")
     s.add_argument("--include-ai", action="store_true", help="also score the AI-reviewed pilot label files")
     s.set_defaults(f=cmd_review_eval)
+    s = sub.add_parser("paths", help="write each robot's path (seconds, field meters) as a CSV log; match or event key")
+    s.add_argument("key"); s.add_argument("--out"); s.set_defaults(f=cmd_paths)
     s = sub.add_parser("export"); s.add_argument("event_key"); s.add_argument("--out", default="scouting.csv")
     s.set_defaults(f=cmd_export)
     a = p.parse_args(argv)

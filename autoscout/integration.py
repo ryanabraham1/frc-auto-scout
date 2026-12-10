@@ -20,6 +20,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from . import config
+from .paths import match_paths
 
 MATCH = re.compile(r"(?:2025|2026)[a-z0-9]+_(?:qm[1-9][0-9]*|(?:ef|qf|sf|f)[1-9][0-9]*m[1-9][0-9]*)\Z")
 
@@ -80,7 +81,10 @@ def export_result(result: dict) -> dict:
             "set_number", "red", "blue", "red_score", "blue_score", "video", "video_offset",
             "clock", "teams", "alliances", "events", "identity", "identity_conf",
             "identity_notes", "count_source", "auto_winner", "processing_s", "detector", "credit_fixes")
-    return {"schema_version": 1, "source": "autoscout", "match": {k: result[k] for k in keys if k in result}}
+    match = {k: result[k] for k in keys if k in result}
+    if paths := match_paths(result):
+        match["paths"] = paths
+    return {"schema_version": 1, "source": "autoscout", "match": match}
 
 
 class Queue:

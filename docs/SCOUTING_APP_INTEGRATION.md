@@ -119,6 +119,19 @@ The results response is `{schema_version: 1, job: {...}, results: [...]}`. Each 
 }
 ```
 
+`match.paths` is each robot's path, computed at export from the saved tracks, so it also works for
+matches processed before it existed (`autoscout/paths.py`):
+
+```json
+{"version": 1, "hz": 5, "field": [16.541, 8.069], "auto_s": 20, "teleop_s": 23.1, "end_s": 163.1,
+ "robots": {"frc254": {"alliance": "red", "seen": 0.55, "seen_auto": 0.22,
+                       "runs": [[12, [350, 402, 361, 402]]]}}}
+```
+
+Times are seconds from the start of AUTO. A run is `[first sample, [x, y, x, y, ...]]`: sample `k` is
+at `k / hz` seconds, and positions are centimeters from the blue wall (x) and blue's right (y). Runs
+hold only positions a camera saw; between runs the robot was hidden, and `seen` says how much was not.
+
 This is an abbreviated example. Actual output preserves all season metrics in `teams`,
 official/alliance summaries (including unattributed fuel), identity confidence/notes,
 timestamped events, video reference, clock, and available processing metadata. Large raw

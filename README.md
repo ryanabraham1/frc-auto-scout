@@ -119,6 +119,7 @@ remain initial machine setup steps.
 | `autoscout run-match 2026txhou_qm11 --debug-video` | one match, and writes an annotated video to `data/results/` |
 | `autoscout reanalyze 2026txhou` | recompute stats from saved observations (seconds; after identity fixes or logic changes) |
 | `autoscout report 2026txhou` | validation summary vs. official results |
+| `autoscout paths 2026txhou` | log where every robot drove, as a CSV (match or event; seconds from AUTO, field meters, only where a camera saw the robot) |
 | `autoscout watch-elements 2025casj` | find coral placed on the reefs in already processed 2025 matches, then reanalyze |
 | `autoscout train-robots` | (re)train the robot detector on `data/datasets/robots` |
 
