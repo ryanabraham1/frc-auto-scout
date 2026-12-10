@@ -124,28 +124,27 @@ One event, one camera layout. The scout check covers the 56% of cells FMS confir
 toward alliances that are easier to scout. Differences under about one point are noise: the paired
 bootstrap range printed with `--set` says how much a change can be trusted.
 
-## Robots on the floor through the 3D camera (not yet measured)
+## Robots on the floor through the 3D camera (measured: off)
 
-Robots' floor positions used to come from the clicked 4-landmark homography, while REEF-face credit
-went through the AprilTag camera (`camera3d`). At 2025casj the two disagree by 0.3-0.6 m (median), up
-to 1.9 m at the edges, and four clicks leave no residual to show it. `pipeline.CAM3D_FLOOR = {2025}`
-now maps 2025 robots through the event's 3D wide camera, moved to each video's picture by the tags it
-shows (`data/cam3d_shift`). A video with no tag to confirm that keeps the homography. Reanalysis
-re-maps saved positions from their boxes, and the saved calibration records which mapping
-(`floor`). Things that change: NET/PROCESSOR time, joining close-up sightings to wide-shot robots,
-and identity hand-offs at the REEF.
+Robots' floor positions come from the clicked 4-landmark homography, while REEF-face credit goes through
+the AprilTag camera (`camera3d`). At 2025casj the two disagree by 0.3-0.6 m (median), up to 1.9 m at the
+edges. `pipeline.CAM3D_FLOOR = {2025}` maps 2025 robots through the event's 3D wide camera instead, moved
+to each video's picture by the tags it shows (`data/cam3d_shift`). A video with no tag to confirm that
+keeps the homography. Reanalysis re-maps saved positions from their boxes, and the saved calibration
+records which mapping (`floor`).
 
-It was built on a machine without match data, so it has not been measured. Measure it on the
-benchmark matches before trusting it (the variant is the old mapping):
+It does not help, so it is off. Measured 2026-12-09 on the 43 benchmark matches, all of them mapped by
+the 3D camera, with the close-up cameras refitted to the new positions. Points, 3D minus homography:
 
-```
-.venv/Scripts/python.exe scripts/bench2025.py 2025casj --matches docs/2025_BENCH_MATCHES.json \
-    --set autoscout.pipeline.CAM3D_FLOOR=[]
-```
+| Check | Difference | 95% range |
+| --- | --- | --- |
+| Coral, OPR | +0.16 | -0.51 to +0.84 |
+| NET + PROCESSOR, OPR | +0.53 | -2.17 to +3.87 |
+| BARGE, robots seen there | -5.1 | -9.7 to -0.6 |
 
-If it holds up, refit the close-up homographies to the new positions (`autoscout calibrate-cams
-2025casj`) and measure again: they were fitted to the old ones. If it does not, set
-`CAM3D_FLOOR = set()`.
+On the 19 matches outside the benchmark, BARGE was +1.2 (-6.7 to +8.9). Much of the BARGE change is parked
+robots crossing that check's 0.9 m line, so it is weak evidence of harm; but blue deep-caged robots, which
+hang on the centre line, sit 0.63 m off it with the 3D camera against 0.52 m without.
 
 **A moved REEF close-up is dropped for that match.** The close-ups are solved once per event. Each
 match's coral pass now records where their tags sit (`<match>_closeup.json`). Analysis compares that

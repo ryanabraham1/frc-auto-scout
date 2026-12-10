@@ -36,8 +36,9 @@ FUSE_CLOSEUPS = True
 FUSED_READ_YEARS = {2026}  # measured on 2026cc only
 # Seasons whose robots are mapped to the floor through the event's 3D AprilTag camera, where one is solved
 # (configs/events/<event>_cam3d.json), instead of the clicked 4-landmark homography. At 2025casj the two
-# disagree by 0.3-0.6 m (median); only 2025 has been checked with it.
-CAM3D_FLOOR = {2025}
+# disagree by 0.3-0.6 m (median). Off: on 43 matches it credited no better and placed robots at the BARGE
+# no better (docs/2025_BENCHMARK.md).
+CAM3D_FLOOR: set[int] = set()
 CALIBRATED_IDENTITY = True  # close-up bumper reads name the wide-shot robot at the read's field position  # fill wide-shot tracks with robots seen in calibrated close-up cameras
 PRE_MATCH_S = 4.0  # s tracked before AUTO starts
 TRACKER_EVIDENCE = 8.0  # the tracker labels robots by team, so its station slots are the identity
