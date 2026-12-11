@@ -1,0 +1,25 @@
+# Shipped models
+
+## `autoscout-robots.pt`
+
+The robot detector: one box per robot, classed `red_robot` or `blue_robot` by its bumpers. YOLO26-L,
+half precision, run once per frame at 1280 pixels.
+
+It starts from `det_v4_yolo26l_synth`, the detector of FRC Team 2102's vision scorer
+(<https://github.com/Paradox2102/frc-vision-scorer>, AGPL-3.0). Its head was changed to the two alliance
+classes (`autoscout.train.train_robots.alliance_head`) and it was fine-tuned for 6 epochs on our own
+broadcast footage (labelled by two detectors agreeing, robots nobody labelled painted out) and on frames
+from our simulator, with `scripts/train_mixed.py`. Training and inference use Ultralytics YOLO
+(<https://github.com/ultralytics/ultralytics>, AGPL-3.0).
+
+Because it derives from both, **this file is licensed under AGPL-3.0**. Thanks to Team 2102 for publishing
+their model, and their hand-tracked matches, which are what this one is measured on:
+
+| detector, on 1,319 hand-marked frames of 4 matches | robots found | boxes that are a robot |
+|---|---|---|
+| our previous model (YOLO11n, two scales) | 72.9% | 93.9% |
+| Team 2102's `det_v4_yolo26l_synth` | 82.6% | 89.4% |
+| this model | 88.8% | 91.7% |
+
+To put a newly trained model here: `train_robots.pack(weights, out, imgsz=..., multiscale=...)`, which drops
+the optimizer, halves the precision, removes the training machine's paths and records how to run it.

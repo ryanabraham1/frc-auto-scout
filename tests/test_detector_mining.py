@@ -104,3 +104,106 @@ def test_augmented_copies_train_only_with_their_training_match(tmp_path, monkeyp
     assert not any("_99_" in p.stem for p in copies)  # nor one whose source frame is not trained on
     assert not any("qm9" in p.stem for p in copies)  # the held-out match's copy is never trained on
     assert json.loads((work / "split.json").read_text())["augmented_copies"] == len(copies)
+
+
+def test_a_bumper_inside_a_robot_box_names_its_alliance():
+    from autoscout.vision.detect import bumper_alliance
+
+    robot = Det(100, 100, 200, 200, 0.9, "")
+    low_red = Det(110, 170, 190, 195, 0.6, "red")
+    high_blue = Det(110, 100, 190, 120, 0.9, "blue")  # in the top of the box: another robot behind it
+    elsewhere = Det(300, 170, 380, 195, 0.9, "blue")
+    assert bumper_alliance(robot, [high_blue, elsewhere, low_red]) == "red"
+    assert bumper_alliance(robot, [high_blue, elsewhere]) == ""
+
+
+class _Head(__import__("torch").nn.Module):
+    def __init__(self):
+        import torch.nn as nn
+
+        super().__init__()
+        self.cv3 = nn.ModuleList([nn.Sequential(nn.Conv2d(4, 4, 1), nn.Conv2d(4, 3, 1))])
+        self.nc, self.reg_max, self.no = 3, 16, 3 + 64
+
+
+class _Model(__import__("torch").nn.Module):
+    def __init__(self):
+        import torch.nn as nn
+
+        super().__init__()
+        self.model = nn.ModuleList([_Head()])
+        self.names, self.yaml, self.nc = {0: "fuel_ball", 1: "robot", 2: "red_bumper"}, {"nc": 3}, 3
+
+
+def test_a_plain_robot_class_becomes_the_two_alliance_classes(tmp_path):
+    import torch
+
+    theirs = _Model()
+    torch.save({"model": theirs, "train_args": {}}, str(tmp_path / "theirs.pt"))
+    out = train_robots.alliance_head(tmp_path / "theirs.pt", tmp_path / "bases" / "ours.pt")
+    ours = torch.load(str(out), weights_only=False)["model"]
+    last, was = ours.model[-1].cv3[0][-1], theirs.model[-1].cv3[0][-1]
+    assert ours.names == {0: "red_robot", 1: "blue_robot"} and ours.model[-1].nc == 2 and ours.yaml["nc"] == 2
+    # both new classes answer exactly as the robot class did
+    assert torch.equal(last.weight[0], was.weight[1]) and torch.equal(last.weight[1], was.weight[1])
+    assert torch.equal(last.bias, was.bias[[1, 1]])
+
+
+def test_a_parked_robot_is_kept_only_when_the_teachers_are_sure():
+    from autoscout.train import pseudo_label as pl
+
+    still = pl._T([(k, 100, 100, 160, 150, 0.9, "red") for k in range(30)])
+    faint = pl._T([(k, 300, 100, 360, 150, 0.3 if k else 0.55, "blue") for k in range(30)])
+    assert pl.robot_tracks([still, faint], fps=10) == []
+    kept = pl.robot_tracks([still, faint], fps=10, keep_still=0.6)
+    assert [a for a, _ in kept] == ["red"]
+
+
+def test_what_a_teacher_saw_but_no_label_covers_is_painted_out():
+    from autoscout.train import pseudo_label as pl
+
+    img = np.full((100, 200, 3), 200, np.uint8)
+    labelled, dropped, faint = Det(10, 10, 50, 50, 0.9, "red"), Det(100, 10, 150, 60, 0.7, "blue"), Det(160, 70, 190, 95, 0.1, "red")
+    out = pl.paint_out(img, [labelled, dropped, faint], [("red", 10, 10, 50, 50)])
+    assert (out[10:60, 100:150] == 114).all()  # the dropped box is neither a robot nor background
+    assert (out[10:50, 10:50] == 200).all() and (out[70:95, 160:190] == 200).all()
+    assert (img == 200).all()  # the frame itself is not touched
+
+
+def test_two_labels_of_one_robot_become_one():
+    from autoscout.train import pseudo_label as pl
+
+    boxes = [("red", 100, 100, 200, 200), ("red", 120, 130, 190, 200), ("blue", 120, 130, 190, 200), ("red", 190, 100, 290, 200)]
+    assert pl.one_label_per_robot(boxes) == [boxes[0], boxes[3], boxes[2]]
+
+
+def test_a_pair_of_teachers_remembers_what_either_saw_even_when_it_keeps_none_of_it():
+    # one teacher half-sees a robot, the other misses it: no label, but the box is known, so it can be
+    # painted out instead of being taught as background
+    half = Det(100, 100, 160, 150, 0.3, "red")
+    pair = agreement.AgreementTeacher(lambda f, conf=None: [half], lambda f, conf=None: [])
+    frame = np.zeros((200, 300, 3), np.uint8)
+    assert pair(frame) == [] and pair.raw == [half]
+    sure = Det(10, 10, 60, 60, 0.9, "blue")
+    trio = agreement.AgreementTeacher(pair, lambda f, conf=None: [sure])
+    assert trio(frame) == [sure] and trio.raw == [half, sure]
+
+
+def test_weights_that_say_one_scale_is_enough_are_run_once(monkeypatch):
+    from pathlib import Path
+
+    from autoscout.vision import detect
+
+    class Stub:
+        own: dict = {}
+
+        def __init__(self, weights, conf=0.3, imgsz=None):
+            self.weights, self.device, self.imgsz, self.conf = Path("robots.pt"), "cuda", 1600, conf
+
+    monkeypatch.setattr(detect, "RobotDetector", Stub)
+    monkeypatch.delenv("AUTOSCOUT_MULTISCALE", raising=False)
+    assert isinstance(detect._robot_detector("robots.pt", 0.3), detect.MultiScaleDetector)  # says nothing: both scales
+    monkeypatch.setattr(Stub, "own", {"multiscale": False})
+    assert isinstance(detect._robot_detector("robots.pt", 0.3), Stub)
+    monkeypatch.setenv("AUTOSCOUT_MULTISCALE", "1")  # the person running it has the last word
+    assert isinstance(detect._robot_detector("robots.pt", 0.3), detect.MultiScaleDetector)

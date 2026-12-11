@@ -29,6 +29,10 @@ def floor_points(cam: c3.Camera, fm: FieldModel, region) -> dict[str, tuple[floa
     px = cam.project(P)
     x0, y0, x1, y1 = region
     ok = (cam.depth(P) > 0) & (px[:, 0] >= x0) & (px[:, 0] <= x1) & (px[:, 1] >= y0) & (px[:, 1] <= y1)
+    # a lens that bends a lot folds points from outside its picture back into it: a landmark is in view
+    # only if its pixel leads back to it
+    with np.errstate(invalid="ignore"):
+        ok &= np.hypot(*(cam.floor(px)[:, :2] - P[:, :2]).T) < 0.05
     return {n: (float(p[0]), float(p[1])) for n, p, k in zip(names, px, ok) if k}
 
 

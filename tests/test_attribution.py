@@ -102,6 +102,25 @@ def test_tracklet_with_two_teams_read_is_split():
     assert parts[0].reads == {1: 3.0} and parts[1].reads == {2: 1.5}
 
 
+def test_the_cut_waits_until_the_next_team_was_no_longer_followed_elsewhere():
+    # team 1's box is taken over by team 2 between the reads at 2 s and 7 s. Team 2 was still followed in
+    # its own tracklet until 6 s, and team 1 was picked up by a tracklet of its own from 6.4 s: the box
+    # changed hands between those, not midway between the reads (when team 2 was provably elsewhere)
+    tr = RobotTracker(houston_cal(), FieldModel.load(2026), {"red": [1, 2, 3], "blue": [4, 5, 6]})
+    mixed = Tracklet(0, obs=[(k / 10, 10.0, 2.0 + k / 10, (0, 0, 50, 50), "red") for k in range(100)])
+    mixed.read_log = [(1.0, 1, 1.5), (2.0, 1, 1.5), (7.0, 2, 1.5)]
+    own = Tracklet(1, obs=[(k / 10, 7.0, 3.0, (0, 0, 50, 50), "red") for k in range(30, 61)])
+    own.read_log = [(4.0, 2, 1.5)]
+    after = Tracklet(2, obs=[(k / 10, 10.0, 0.5, (0, 0, 50, 50), "red") for k in range(64, 90)])
+    after.read_log = [(7.5, 1, 1.5)]
+    tr.done = [mixed, own, after]
+    tr._next = 3
+    tr.split_conflicts()
+    first, second = sorted((x for x in tr.done if x.id not in (1, 2)), key=lambda x: x.t0)
+    assert 6.0 <= first.t1 < 6.2 <= second.t0 <= 6.4
+    assert not any(x is not second and x.read_log and x.read_log[0][1] == 2 and x.t1 > second.t0 + 0.15 for x in tr.done)
+
+
 def test_feed_needs_depth_and_direction_toward_own_zone():
     plugin = Rebuilt2026()
     # red's zone is at high field x: 2 m past the red zone line in the neutral zone is deep enough

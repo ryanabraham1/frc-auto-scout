@@ -1,0 +1,9 @@
+{
+  "name": "autoscout-sim-capture",
+  "private": true,
+  "type": "module",
+  "description": "Renders stills of the FRC 3D sim through real event cameras, with an exact box for every robot.",
+  "dependencies": {
+    "playwright-core": "^1.65.2"
+  }
+}

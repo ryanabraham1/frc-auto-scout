@@ -6,7 +6,7 @@ fact, so those rows are left out and the gaps stay visible.
 
 A robot lost for a moment and found again a couple of metres on did drive between the two places.
 Gaps of up to LINK_GAP_S get a "link": a straight line between the two sightings, kept apart from the
-runs so it can be drawn as an estimate. It is kept short on purpose: a link is a guess, and a robot
+runs so it can be drawn as an estimate. So do gaps of up to STILL_GAP_S across which it did not move. It is kept short on purpose: a link is a guess, and a robot
 in plain view should be tracked, not guessed (the tracker's `recover` is what finds it). "seen"
 counts runs only; "covered" counts runs and links.
 
@@ -33,6 +33,29 @@ FINE = 4  # the joined-up sightings are sampled this many times per path sample 
 OWN_HALF_S = 1.0  # robots start on their own half and can't have left it this soon
 LINK_GAP_S = 2.0  # a gap this short between two runs is linked: the robot drove from one to the other
 LINK_SPEED = 4.5  # m/s a robot keeps up across a gap; faster and the two runs are not one drive
+STILL_GAP_S, STILL_M = 5.0, 0.6  # found again this near where it was last seen, this much later: it stood there, hidden
+SURE_S = 3.0  # a stretch this long with the robot's number read on it is that robot, even where its neighbours cannot reach it
+CENTRE_M = 0.35  # a robot is placed where its box meets the floor, its near bumper: its middle is this much further on
+
+
+def _camera_xy(result: dict) -> np.ndarray | None:
+    """Where the event's wide camera stands on the floor plan, when the event has a solved camera."""
+    try:
+        from .vision import camera3d
+
+        cam = camera3d.load_event_camera(result.get("event_key", ""))
+    except Exception:  # paths are still worth drawing without it
+        return None
+    return None if cam is None else np.asarray(cam.centre[:2], float)
+
+
+def _middle(x: float, y: float, cam: np.ndarray | None) -> tuple[float, float]:
+    """The robot's middle, from the floor point under the edge of it the camera sees: straight on from the camera."""
+    if cam is None:
+        return x, y
+    d = np.array([x, y]) - cam
+    n = float(np.hypot(*d))
+    return (x, y) if n < 1e-6 else (x + d[0] / n * CENTRE_M, y + d[1] / n * CENTRE_M)
 
 
 def _reachable(a, b) -> bool:
@@ -41,6 +64,20 @@ def _reachable(a, b) -> bool:
 
 def _hands_over(a, b) -> bool:
     return np.hypot(b[1] - a[1], b[2] - a[2]) <= MAX_SPEED * (b[0] - a[0]) + HANDOVER_M
+
+
+def _drivable(a, b) -> bool:
+    return np.hypot(b[1] - a[1], b[2] - a[2]) <= LINK_SPEED * (b[0] - a[0]) + JITTER_M
+
+
+def _cut_back(p: list, before: list | None, after: list | None) -> list:
+    """What is left of a stretch once the robot has had time to drive to it from the stretch kept before,
+    and on from it to the one kept after."""
+    while p and before is not None and not _drivable(before[-1], p[0]):
+        p = p[1:]
+    while p and after is not None and not _drivable(p[-1], after[0]):
+        p = p[:-1]
+    return p
 
 
 def _stretches(obs: list) -> list[list]:
@@ -65,13 +102,17 @@ def _real(run: list) -> bool:
     return len(run) >= MIN_SIGHTINGS and run[-1][0] - run[0][0] >= MIN_RUN_S
 
 
-def _runs(obs: list) -> list[np.ndarray]:
+def _runs(obs: list, read: list | None = None) -> list[np.ndarray]:
     """Sightings (t, x, y) in time order -> the stretches that make one path a robot could have driven.
 
     The longest stretches are the surest, so they are kept first. Each shorter one is kept only where no
     kept stretch already shows the robot, and only if the robot could have got to it from the kept stretch
     before and on to the one after: a robot is in one place at a time and does not cross the field in a
-    frame. What fails is another robot's box, or a wrong position, and is left out (a gap, not a jump)."""
+    frame. What fails is another robot's box, or a wrong position, and is left out (a gap, not a jump).
+
+    Unless the robot's bumper number was read during it (`read`: the (from, to) times of those stretches).
+    Then it is this robot, and the jump is the track's: the start and end of the stretch the robot could
+    not have driven to in time are left out, and the rest is kept."""
     kept: list[list] = []
     for run in sorted((r for r in _stretches(obs) if _real(r)), key=lambda r: r[0][0] - r[-1][0]):
         pieces = [run]
@@ -84,6 +125,9 @@ def _runs(obs: list) -> list[np.ndarray]:
             after = min((k for k in kept if k[0][0] > p[-1][0]), key=lambda k: k[0][0], default=None)
             if (before is None or _hands_over(before[-1], p[0])) and (after is None or _hands_over(p[-1], after[0])):
                 kept.append(p)
+            elif ((q := _cut_back(p, before, after)) and q[-1][0] - q[0][0] >= SURE_S
+                  and any(a <= q[-1][0] and b >= q[0][0] for a, b in read or [])):
+                kept.append(q)
     kept.sort(key=lambda r: r[0][0])
     merged: list[list] = []  # neighbours a short gap apart are one run (they can be reached, or were not kept)
     for r in kept:
@@ -114,13 +158,16 @@ def _resample(run: np.ndarray, fm: FieldModel) -> list | None:
 
 def _links(runs: list) -> list:
     """Straight lines across the short gaps between consecutive runs, in the runs' own form (the samples
-    strictly inside each gap)."""
+    strictly inside each gap). A longer gap is linked too when the robot is found again where it was last
+    seen: it did not drive off and back, it stood behind something (the scoring table, a referee)."""
     out = []
     for (ka, a), (kb, b) in zip(runs, runs[1:]):
         end = ka + len(a) // 2 - 1  # last sample of the earlier run
         n = kb - end - 1
         p, q = np.array(a[-2:], float), np.array(b[:2], float)
-        if n < 1 or (kb - end) / HZ > LINK_GAP_S or np.hypot(*(q - p)) / 100 > LINK_SPEED * (kb - end) / HZ + JITTER_M:
+        gap, dist = (kb - end) / HZ, np.hypot(*(q - p)) / 100
+        drove = gap <= LINK_GAP_S and dist <= LINK_SPEED * gap + JITTER_M
+        if n < 1 or not (drove or (gap <= STILL_GAP_S and dist <= STILL_M)):
             continue
         steps = np.arange(1, n + 1)[:, None] / (n + 1)
         out.append([end + 1, [int(v) for v in np.rint(p + steps * (q - p)).ravel()]])
@@ -144,21 +191,30 @@ def match_paths(result: dict) -> dict | None:
     start = clock["auto_end_vt"] - clock["auto_len"]
     teleop, end = clock["teleop_end_vt"] - clock["teleop_len"] - start, clock["teleop_end_vt"] - start
     timeline = result.get("identity_timeline") or {}
+    cam = _camera_xy(result)
     obs: dict[tuple, list] = {}
+    read: dict[tuple, list] = {}
+
+    def team_at(slot, vt):  # a slot can hold a different team for part of the match
+        return next((m for a, b, m in timeline.get(slot, []) if a <= vt < b), result["identity"].get(slot))
+
+    for slot, spans in (result.get("read_spans") or {}).items():
+        for a, b in spans:
+            read.setdefault((team_at(slot, (a + b) / 2), slot.rstrip("012")), []).append((a - start, b - start))
     for slot, rows in tracks.items():
         sightings = [(r[0], r[1], r[2]) for r in rows if r[3]]
         sightings += [(t, x, y) for t, s, x, y in result.get("fused_rows") or [] if s == slot]
         for vt, x, y in sightings:
-            # a slot can hold a different team for part of the match
-            team = next((m for a, b, m in timeline.get(slot, []) if a <= vt < b), result["identity"].get(slot))
+            team = team_at(slot, vt)
             t = vt - start
+            x, y = _middle(x, y, cam)
             inside = -OUTSIDE_M <= x <= fm.length + OUTSIDE_M and -OUTSIDE_M <= y <= fm.width + OUTSIDE_M
             misread = t < OWN_HALF_S and (x > fm.length / 2) == slot.startswith("blue")
             if team is not None and inside and not misread and -PRE_S <= t <= end + POST_S:
                 obs.setdefault((team, slot.rstrip("012")), []).append((t, x, y))
     robots = {}
     for (team, alliance), seen in obs.items():
-        runs = [s for r in _runs(sorted(seen)) if (s := _resample(r, fm))]
+        runs = [s for r in _runs(sorted(seen), read.get((team, alliance))) if (s := _resample(r, fm))]
         if runs:
             links = _links(runs)
             robots[f"frc{team}"] = {"alliance": alliance, "seen": _seen(runs, 0, end),

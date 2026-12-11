@@ -69,12 +69,16 @@ class AgreementTeacher:
     def __init__(self, first, second):
         self.first, self.second = first, second
         self.prev = None
+        self.raw: list[Det] = []  # every box either model gave for the last frame, kept or not
 
     def reset(self) -> None:
         self.prev = None
 
     def __call__(self, frame: np.ndarray, conf: float | None = None) -> list[Det]:
         lo = min(LOW, conf) if conf is not None else LOW
-        out = combine(self.first(frame, conf=lo), self.second(frame, conf=lo), self.prev, frame)
+        a, b = self.first(frame, conf=lo), self.second(frame, conf=lo)
+        # a teacher that is itself a pair passes on what its own two models saw
+        self.raw = [*getattr(self.first, "raw", a), *getattr(self.second, "raw", b)]
+        out = combine(a, b, self.prev, frame)
         self.prev = frame
         return out

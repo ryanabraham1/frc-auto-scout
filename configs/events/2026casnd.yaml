@@ -1,0 +1,26 @@
+event_key: 2026casnd
+year: 2026
+view: [0, 130, 1920, 570]
+frame_size: [1920, 1080]
+points:
+  # floor landmarks seen through the 3D camera (scripts/floor_from_cam3d.py)
+  corner_blue_yW: [187.4, 211.3]
+  corner_red_yW: [1751.9, 237.1]
+  center_line_y0: [961.5, 655.1]
+  center_line_yW: [968.6, 220.2]
+  blue_start_line_y0: [69.8, 637.5]
+  blue_start_line_yW: [563.8, 214.6]
+  red_start_line_y0: [1856.3, 668.3]
+  red_start_line_yW: [1374.1, 227.9]
+  blue_hub_center: [486.1, 347.2]
+  red_hub_center: [1447.7, 363.3]
+reference: configs/events/2026casnd_ref.jpg
+overlay:
+  timer: [888, 68, 143, 55]
+  blue_score: [777, 67, 109, 59]
+  red_score: [1033, 65, 113, 62]
+  frame_size: [1920, 1080]
+aux_views:
+  # the two corner cameras under the wide shot (a stone-wall graphic frames them)
+  blue_hub: [0, 745, 940, 335]
+  red_hub: [990, 745, 930, 335]

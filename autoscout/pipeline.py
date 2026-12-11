@@ -463,7 +463,7 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
         **_track_fields(tracks),
         "launches": {k: [dict(l.to_dict(), pts=[[round(a, 3), round(b, 1), round(c, 1)] for a, b, c in l.pts])
                          for l in v] for k, v in launches.items()},
-        "tracker": tracker.stats,
+        "tracker": tracker.stats, "read_spans": tracker.read_spans,
         "identity_scores": {f"{k[0]}:{k[1]}": round(v, 3) for k, v in evidence.score.items()},
         "identity_timed": evidence.timed,
         "aux_reads": ctx.aux_reads,
@@ -646,7 +646,7 @@ def relabel(match_key: str, tba: TBA | None = None) -> dict:
     old.update(_track_fields(tracks))
     old["identity_scores"] = {f"{s.key}:{old[s.alliance][s.index]}": TRACKER_EVIDENCE for s in tracker.all_slots()}
     old["identity_timed"] = []
-    old["tracker"] = tracker.stats
+    old["tracker"], old["read_spans"] = tracker.stats, tracker.read_spans
     path.write_text(json.dumps(old, default=_json_default))
     tp.write_text(json.dumps(tracker.to_dict()))
     return reanalyze(match_key, tba)
@@ -666,6 +666,7 @@ def repair_identity(match_key: str) -> list:
     if changed:
         old.update(_track_fields({s.key: s.track for s in tracker.all_slots()}))
         old.setdefault("tracker", {})["anchor_repairs"] = tracker.stats.get("anchor_repairs", 0)
+        old["read_spans"] = tracker.read_spans
         path.write_text(json.dumps(old, default=_json_default))
         tp.write_text(json.dumps(tracker.to_dict()))
     return changed

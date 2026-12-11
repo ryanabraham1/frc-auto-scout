@@ -7,6 +7,7 @@ segmentation, which is fast enough to run on every frame for trajectory tracking
 """
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, replace
 from pathlib import Path
 from functools import lru_cache
@@ -83,11 +84,24 @@ class RobotDetector:
         # an RT-DETR teacher for pseudo labels (train-robots --arch rtdetr) is named after its family
         self.model = (RTDETR if "rtdetr" in str(weights).lower() else YOLO)(str(weights))
         self.conf = conf
+        # Weights can say how they are meant to be run (train_robots.pack): a large model sees enough at
+        # 1280 and gains nothing from a second, larger pass, which the small one needs.
+        self.own = (getattr(self.model, "ckpt", None) or {}).get("autoscout") or {}
+        if imgsz is None and "AUTOSCOUT_IMGSZ" not in os.environ:
+            imgsz = self.own.get("imgsz")
         self.imgsz = imgsz or (1280 if weights.suffix == ".engine" else config.detector_imgsz())
         self.device = config.device()
         names = {int(k): v.lower() for k, v in self.model.names.items()}
+        # A model with a plain `robot` class and separate bumper classes (Team 2102's): the robot box is
+        # the robot, and a bumper box inside it only says which alliance it is.
+        self.bumper_cls = {}
+        if "robot" in names.values():
+            self.bumper_cls = {k: "red" if "red" in v else "blue" for k, v in names.items()
+                               if "bumper" in v and ("red" in v or "blue" in v)}
         self.cls_alliance = {}
         for k, v in names.items():
+            if k in self.bumper_cls:
+                continue
             if "red" in v:
                 self.cls_alliance[k] = "red"
             elif "blue" in v:
@@ -103,14 +117,32 @@ class RobotDetector:
         if not batch:
             return []
         res = self.model.predict(batch, conf=self.conf if conf is None else conf, imgsz=imgsz or self.imgsz, verbose=False,
-                                 classes=list(self.cls_alliance), device=self.device, **precision_args(self.half))
+                                 classes=list(self.cls_alliance) + list(self.bumper_cls), device=self.device,
+                                 **precision_args(self.half))
         out = []
         for r in res:
-            dets = []
+            dets, bumpers = [], []
             for (x0, y0, x1, y1), c, k in zip(r.boxes.xyxy.tolist(), r.boxes.conf.tolist(), r.boxes.cls.tolist()):
-                dets.append(Det(x0, y0, x1, y1, c, self.cls_alliance.get(int(k), "")))
-            out.append(nms_merge(dets))
+                if int(k) in self.bumper_cls:
+                    bumpers.append(Det(x0, y0, x1, y1, c, self.bumper_cls[int(k)]))
+                else:
+                    dets.append(Det(x0, y0, x1, y1, c, self.cls_alliance.get(int(k), "")))
+            dets = nms_merge(dets)
+            for d in dets:
+                if not d.alliance:
+                    d.alliance = bumper_alliance(d, bumpers)
+            out.append(dets)
         return out[0] if single else out
+
+
+def bumper_alliance(d: Det, bumpers: list[Det]) -> str:
+    """The alliance of the surest bumper box lying in the lower part of a robot box ("" when none does)."""
+    best = None
+    for b in bumpers:
+        cx, cy = b.center
+        if d.x0 <= cx <= d.x1 and d.y0 + 0.3 * d.h <= cy <= d.y1 + 0.1 * d.h and (best is None or b.conf > best.conf):
+            best = b
+    return best.alliance if best else ""
 
 
 def merge_scales(predictions: list[list[Det]], threshold: float = 0.3) -> list[Det]:
@@ -157,8 +189,8 @@ class MultiScaleDetector:
 def _robot_detector(weights, conf, imgsz=None, multiscale=None):
     detector = RobotDetector(weights, conf=conf, imgsz=imgsz)
     if multiscale is None:
-        import os
-        multiscale = os.environ.get("AUTOSCOUT_MULTISCALE", "1") != "0"
+        asked = os.environ.get("AUTOSCOUT_MULTISCALE")
+        multiscale = asked != "0" if asked is not None else detector.own.get("multiscale", True)
     if multiscale and detector.device in ("cuda", "mps") and detector.weights.suffix == ".pt" and detector.imgsz > 1280:
         return MultiScaleDetector(detector, sizes=(1280, detector.imgsz))
     return detector

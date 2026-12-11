@@ -130,8 +130,12 @@ The detector used is the first of these that exists:
 
 1. `data/models/autoscout-robots.engine`, an optional TensorRT export (CUDA only; skipped when stale)
 2. `data/models/autoscout-robots.pt`, a model you trained (`autoscout train-robots`)
-3. `models/autoscout-robots.pt`, the shipped model
+3. `models/autoscout-robots.pt`, the shipped model (see `models/README.md` for where it comes from and its licence)
 4. `data/models/spyglass/model11n.pt`, FRC Team 578's "Spy Glass" bumper model, used only when there is no model of our own
+
+The shipped model is a large one (YOLO26-L, 53 MB) and runs once per frame at 1280 pixels: a second, larger
+pass found nothing more on hand-tracked matches. Weights say how they are meant to be run
+(`train_robots.pack` stores it in the file); the rest of this paragraph is what weights that say nothing get.
 
 On CUDA, portable models use 1600-pixel inputs by default; CPU/MPS use 1280. Override with
 `AUTOSCOUT_IMGSZ=1280` when throughput matters. The CUDA default checks the same model at 1280 and 1600,

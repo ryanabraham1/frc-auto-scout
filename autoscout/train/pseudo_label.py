@@ -30,6 +30,8 @@ MIN_TRACK_S = 1.5  # s a track must last
 MIN_PEAK_CONF = 0.5  # some detection of the track must be this confident
 MAX_FILL_S = 0.8  # s of missed frames filled by interpolation
 STATIC_PX = 6.0  # px: a track whose box centre moves less than this (std) all clip is a field element
+PAINT_CONF = 0.15  # a box any teacher is this sure of that became no label is painted out of the frame
+SAME_ROBOT = 0.8  # share of the smaller box inside the larger: two labels of one robot
 
 
 @dataclass
@@ -103,8 +105,11 @@ def is_person(rows, people: dict[int, list]) -> bool:
 
 
 def robot_tracks(tracks: list[_T], fps: float, cal=None, fm=None, off=(0, 0),
-                 people: dict | None = None) -> list[tuple[str, dict[int, tuple]]]:
-    """Keep robot-like tracks; returns [(alliance, {frame: (x0, y0, x1, y1)})] with gaps filled."""
+                 people: dict | None = None, keep_still: float | None = None) -> list[tuple[str, dict[int, tuple]]]:
+    """Keep robot-like tracks; returns [(alliance, {frame: (x0, y0, x1, y1)})] with gaps filled.
+
+    keep_still: with strong teachers, a track that never moves is kept when its median confidence is at
+    least this (a robot parked to shoot for the whole clip); None drops every still track."""
     out = []
     for tr in tracks:
         R = tr.rows
@@ -115,7 +120,7 @@ def robot_tracks(tracks: list[_T], fps: float, cal=None, fm=None, off=(0, 0),
         if people and is_person(R, people):
             continue
         c = np.array([((r[1] + r[3]) / 2, (r[2] + r[4]) / 2) for r in R])
-        if c.std(0).max() < STATIC_PX:
+        if c.std(0).max() < STATIC_PX and (keep_still is None or float(np.median([r[5] for r in R])) < keep_still):
             continue
         votes = [r[6] for r in R if r[6]]
         if not votes:
@@ -147,17 +152,59 @@ def person_boxes(img: np.ndarray) -> list[Det]:
     return _veto().people(img)
 
 
+def one_label_per_robot(boxes: list[tuple]) -> list[tuple]:
+    """Two tracks can follow one robot (each teacher drew it differently): keep the larger box."""
+    keep: list[tuple] = []
+    for b in sorted(boxes, key=lambda b: -(b[3] - b[1]) * (b[4] - b[2])):
+        area = (b[3] - b[1]) * (b[4] - b[2])
+        for k in keep:
+            ix = max(0.0, min(b[3], k[3]) - max(b[1], k[1]))
+            iy = max(0.0, min(b[4], k[4]) - max(b[2], k[2]))
+            if b[0] == k[0] and ix * iy >= SAME_ROBOT * area:
+                break
+        else:
+            keep.append(b)
+    return keep
+
+
+def paint_out(img: np.ndarray, dets: list[Det], boxes: list[tuple]) -> np.ndarray:
+    """Grey out what a teacher saw (conf >= PAINT_CONF) but no label covers. It may be a robot the track
+    filter dropped or a false box; either way the student must not be taught that it is background.
+    Pass every box of every teacher, not only the ones a pair of teachers agreed on: a robot one teacher
+    half-saw is still a robot."""
+    out = None
+    for d in dets:
+        if d.conf < PAINT_CONF:
+            continue
+        cx, cy = d.center
+        if any(x0 <= cx <= x1 and y0 <= cy <= y1 for _a, x0, y0, x1, y1 in boxes):
+            continue
+        x0, y0, x1, y1 = max(0, int(d.x0)), max(0, int(d.y0)), int(d.x1), int(d.y1)
+        # a label's own pixels stay: only the part of the box outside every label is painted
+        keep = np.zeros((max(0, y1 - y0), max(0, x1 - x0)), bool)
+        for _a, bx0, by0, bx1, by1 in boxes:
+            keep[max(0, int(by0) - y0): max(0, int(by1) - y0), max(0, int(bx0) - x0): max(0, int(bx1) - x0)] = True
+        if keep.size == 0:
+            continue
+        out = img.copy() if out is None else out
+        region = out[y0:y1, x0:x1]
+        region[~keep[: region.shape[0], : region.shape[1]]] = 114
+    return img if out is None else out
+
+
 def label_clip(video: Video, teacher, t0: float, dur: float, hz: float, every: int, stem: str,
-               conf: float = 0.12, cal=None, fm=None) -> int:
+               conf: float = 0.12, cal=None, fm=None, dataset=None, keep_still: float | None = None,
+               paint: bool = False) -> int:
     """Run the teacher on [t0, t0+dur) at `hz`, keep robot tracks, write every `every`-th frame.
 
     With a calibration (scaled to the video) frames are cropped to its wide shot, as the pipeline's
-    detector sees them, and tracks are checked against the field."""
+    detector sees them, and tracks are checked against the field. keep_still: see robot_tracks.
+    paint: grey out what any teacher saw that became no label (paint_out); people stay in the picture."""
     step = max(1, int(round(video.fps / hz)))
     if hasattr(teacher, "reset"):
         teacher.reset()  # a teacher that compares frames (train/agreement.py) starts each clip fresh
     x, y, w, h = cal.view if cal is not None else (0, 0, video.width, video.height)
-    frames, dets, people = {}, [], {}  # only frames that will be written are kept (memory)
+    frames, dets, people, seen = {}, [], {}, {}  # only frames that will be written are kept (memory)
     for k, (t, f) in enumerate(video.iter_frames(t0, t0 + dur, step=step)):
         f = np.ascontiguousarray(f[y: y + h, x: x + w])
         people[k] = person_boxes(f)
@@ -167,14 +214,19 @@ def label_clip(video: Video, teacher, t0: float, dur: float, hz: float, every: i
                 d.alliance, _ = alliance_from_pixels(f, d)
         if k % every == 0:
             frames[k] = f
+            # a person some teacher took for a robot is the negative the student needs: not painted
+            seen[k] = [d for d in getattr(teacher, "raw", ds)
+                       if not any(is_person_box(d, p) for p in people[k])]
         dets.append(ds)
     if not frames:
         return 0
     fps = video.fps / step
-    tracks = robot_tracks(link(dets, max_miss=int(MAX_FILL_S * fps)), fps, cal, fm, (x, y), people)
+    tracks = robot_tracks(link(dets, max_miss=int(MAX_FILL_S * fps)), fps, cal, fm, (x, y), people, keep_still)
     n = 0
     for k, f in frames.items():
-        boxes = [(a, *b[k]) for a, b in tracks if k in b]
-        write_label(f, boxes, f"{stem}_{k:04d}")
+        boxes = one_label_per_robot([(a, *b[k]) for a, b in tracks if k in b])
+        if paint:
+            f = paint_out(f, seen[k], boxes)
+        write_label(f, boxes, f"{stem}_{k:04d}", dataset)
         n += 1
     return n

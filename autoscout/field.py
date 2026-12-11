@@ -75,6 +75,23 @@ class FieldModel:
         return -margin <= p[0] <= self.length + margin and -margin <= p[1] <= self.width + margin
 
 
+LENS_K1 = 0.1  # a lens bent less than this is treated as straight (its floor map is within centimetres)
+
+
+def _event_lens(event_key: str, frame_size) -> tuple[float, float, float, float] | None:
+    """The lens of the event's 3D wide camera at this frame size, when it bends lines enough to matter."""
+    try:
+        from .vision import camera3d
+
+        cam = camera3d.load_event_camera(event_key)
+    except Exception:  # no camera file, or one that cannot be read: a plain floor map
+        return None
+    if cam is None or abs(cam.k1) < LENS_K1:
+        return None
+    sx, sy = frame_size[0] / cam.size[0], frame_size[1] / cam.size[1]
+    return (cam.f * sx, cam.cx * sx, cam.cy * sy, cam.k1)
+
+
 @dataclass
 class Calibration:
     """Per-event camera calibration for the wide shot."""
@@ -90,15 +107,39 @@ class Calibration:
     aux_views: dict | None = None
     aux_watch: dict | None = None  # close-up view -> [x0, y0, x1, y1] (full frame) of the element it shows
     H: np.ndarray = field(default=None, repr=False)
+    # (f, cx, cy, k1) of a wide-angle lens, in frame_size pixels. A floor map is a straight-line map, and
+    # such a lens bends lines: pixels are straightened first, so the map still holds across the field.
+    # Left out, it is taken from the event's 3D camera when that camera's lens bends enough to matter.
+    lens: tuple[float, float, float, float] | None = None
 
     def __post_init__(self):
+        if self.lens is None:
+            self.lens = _event_lens(self.event_key, self.frame_size)
         if self.H is None and len(self.points) >= 4:
             self.fit()
+
+    def _straight(self, px: np.ndarray) -> np.ndarray:
+        """Pixels as a lens that does not bend would have shown them."""
+        if self.lens is None:
+            return px
+        f, cx, cy, k1 = self.lens
+        K = np.array([[f, 0, cx], [0, f, cy], [0, 0, 1.0]])
+        return cv2.undistortPoints(px.reshape(-1, 1, 2), K, np.array([k1, 0, 0, 0, 0.0]), P=K).reshape(px.shape)
+
+    def _bent(self, px: np.ndarray) -> np.ndarray:
+        """The other way: where this lens shows a straightened pixel."""
+        if self.lens is None:
+            return px
+        f, cx, cy, k1 = self.lens
+        K = np.array([[f, 0, cx], [0, f, cy], [0, 0, 1.0]])
+        n = np.c_[(px.reshape(-1, 2) - (cx, cy)) / f, np.ones(px.size // 2)]
+        out, _ = cv2.projectPoints(n.reshape(-1, 1, 3), np.zeros(3), np.zeros(3), K, np.array([k1, 0, 0, 0, 0.0]))
+        return out.reshape(px.shape)
 
     def fit(self, fm: FieldModel | None = None) -> float:
         fm = fm or FieldModel.load(self.year)
         names = [n for n in self.points if n in fm.landmarks]
-        src = np.array([self.points[n] for n in names], dtype=np.float64)
+        src = self._straight(np.array([self.points[n] for n in names], dtype=np.float64))
         dst = np.array([fm.landmarks[n] for n in names], dtype=np.float64)
         if len(names) < 4:
             raise ValueError("need >= 4 landmarks")
@@ -124,15 +165,16 @@ class Calibration:
             view=(int(v[0] * sx), int(v[1] * sy), int(v[2] * sx), int(v[3] * sy)),
             points={k: (p[0] * sx, p[1] * sy) for k, p in self.points.items()},
             frame_size=frame_size, reference=self.reference, overlay=None,
+            lens=None if self.lens is None else (self.lens[0] * sx, self.lens[1] * sx, self.lens[2] * sy, self.lens[3]),
         )
 
     def to_field(self, pts) -> np.ndarray:
-        a = np.asarray(pts, dtype=np.float64).reshape(-1, 1, 2)
+        a = self._straight(np.asarray(pts, dtype=np.float64).reshape(-1, 1, 2))
         return cv2.perspectiveTransform(a, self.H).reshape(-1, 2)
 
     def to_image(self, pts) -> np.ndarray:
         a = np.asarray(pts, dtype=np.float64).reshape(-1, 1, 2)
-        return cv2.perspectiveTransform(a, self.H_inv).reshape(-1, 2)
+        return self._bent(cv2.perspectiveTransform(a, self.H_inv)).reshape(-1, 2)
 
     def px_per_meter(self, img_pt) -> float:
         """Approximate image scale (pixels per meter) around an image point."""

@@ -295,3 +295,33 @@ def test_a_bumper_box_inside_a_robot_box_is_not_a_second_robot():
     assert drop_part_boxes([robot, bumpers, neighbour]) == [robot, neighbour]
     assert drop_part_boxes([bumpers]) == [bumpers]
     assert other_alliance in drop_part_boxes([robot, other_alliance])
+
+
+def test_a_wide_angle_lens_is_straightened_before_the_floor_map():
+    # a camera whose lens bends lines: its floor landmarks do not lie on a straight-line map
+    from autoscout.field import Calibration, FieldModel
+    from autoscout.vision.camera3d import Camera, load_event_camera
+
+    fm = FieldModel.load(2026)
+    real = load_event_camera("2026cosp")  # a real broadcast camera's place and aim, with a lens that bends more
+    cam = Camera(f=1200.0, cx=960.0, cy=540.0, k1=-0.3, rvec=real.rvec, tvec=real.tvec, size=(1920, 1080))
+    names = list(fm.landmarks)
+    px = cam.project([(*fm.landmarks[n], 0.0) for n in names])
+    back = lambda P, px: np.hypot(*(cam.floor(px)[:, :2] - np.asarray(P)[:, :2]).T) < 0.05  # noqa: E731  (really in the picture)
+    inside = lambda px: (px[:, 0] >= 0) & (px[:, 0] < 1920) & (px[:, 1] >= 0) & (px[:, 1] < 1080)  # noqa: E731
+    marks = np.array([(*fm.landmarks[n], 0.0) for n in names])
+    points = {n: tuple(p) for n, p, k in zip(names, px, inside(px) & back(marks, px)) if k}
+    assert len(points) >= 6
+    grid = np.array([(x, y, 0.0) for x in np.linspace(1, fm.length - 1, 9) for y in np.linspace(1, fm.width - 1, 5)])
+    seen = cam.project(grid)
+    grid, seen = grid[inside(seen) & back(grid, seen)], seen[inside(seen) & back(grid, seen)]
+    assert len(grid) >= 20
+    plain = Calibration(event_key="t", year=2026, view=(0, 0, 1920, 1080), points=points)
+    bent = Calibration(event_key="t", year=2026, view=(0, 0, 1920, 1080), points=points, lens=(1200.0, 960.0, 540.0, -0.3))
+    off = lambda cal: np.hypot(*(cal.to_field(seen) - grid[:, :2]).T).max()  # noqa: E731
+    assert off(plain) > 0.5  # a straight-line map is off by more than half a metre somewhere
+    assert off(bent) < 0.06
+    assert np.abs(bent.to_image(grid[:, :2]) - seen).max() < 1.5  # and back to the pixel the lens shows
+    half = bent.scaled((960, 540))  # a smaller video of the same event
+    assert half.lens == (600.0, 480.0, 270.0, -0.3)
+    assert np.hypot(*(half.to_field(seen / 2) - grid[:, :2]).T).max() < 0.06

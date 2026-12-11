@@ -43,6 +43,7 @@ class Slot:
 
 
 READ_EVERY = 0.5  # s between bumper reads (and appearance crops) of one tracklet
+READ_SURE = 1.0  # summed bumper read that makes a tracklet surely its team (one clear read)
 APP_SIZE = 96  # px, appearance crop size
 APP_MARGIN = 0.05  # similarity margin over the next team that counts as a confident match
 APP_WEIGHT = 4.0  # cost scale of appearance evidence for a long tracklet
@@ -181,6 +182,7 @@ class RobotTracker:
         self._next = 0
         self.slots: dict[str, Slot] = {f"{a}{i}": Slot(a, i) for a in ("red", "blue") for i in range(3)}
         self.stats: dict = {}
+        self.read_spans: dict = {}  # slot -> [[from, to], ...] video times its robot's number was read (paths.py)
         self._honor_anchors = False  # clear bumper reads carry ANCHOR_COST only during the repair pass
         self.spare: list = []  # boxes no tracklet took: (t, x, y, box, alliance, view, conf)
 
@@ -837,7 +839,7 @@ class RobotTracker:
     def split_conflicts(self, min_read: float = 1.0) -> None:
         """Cut tracklets whose bumper reads name two teams at different times: the tracklet jumped
         from one robot to another (an occlusion, a crossing). It is cut midway between the last
-        confident read of the first team and the first of the next, repeatedly."""
+        confident read of the first team and the first of the next (`_cut_time`), repeatedly."""
         n = 0
         out = []
         todo = list(self.done + self.active)
@@ -847,7 +849,7 @@ class RobotTracker:
             cut = None
             for (ta, a), (tb, b) in zip(conf, conf[1:]):
                 if a != b:
-                    cut = 0.5 * (ta + tb)
+                    cut = self._cut_time(ta, a, tb, b, [o for o in todo + out if o is not tr and o.obs], min_read)
                     break
             if cut is None or not (tr.t0 < cut < tr.t1):
                 out.append(tr)
@@ -872,6 +874,21 @@ class RobotTracker:
             todo += [tr, nt]
         self.done, self.active = out, []
         self.stats["read_splits"] = n
+
+    @staticmethod
+    def _cut_time(ta: float, a: int, tb: float, b: int, others: list, min_read: float) -> float:
+        """When a box read as team a at ta and as team b at tb changed robots: midway, unless other tracklets
+        narrow it. A team is in one place at a time: b was not in this box while a tracklet of its own still
+        followed it elsewhere, and a had left it once a tracklet of its own picked it up. (Cut too early, the
+        stretch that reads as b overlaps b's own tracklet, cannot be given to b, and is named a.)"""
+        def named(o):  # the one team a tracklet's confident reads name
+            teams = {team for _t, team, v in o.read_log if v >= min_read}
+            return teams.pop() if len(teams) == 1 else None
+
+        who = [(o, named(o)) for o in others]
+        lo = max([o.t1 for o, team in who if team == b and ta < o.t1 < tb], default=ta)
+        hi = min([o.t0 for o, team in who if team == a and lo < o.t0 < tb], default=tb)
+        return 0.5 * (lo + hi)
 
     def relabel(self, bank=None, manual=None) -> None:
         self._drop_recovered()
@@ -1027,6 +1044,11 @@ class RobotTracker:
                 s.track = _fill(obs, self.times, self._hidden_at if self.fm is not None else None)
                 if obs:
                     s.last_t = obs[-1][0]
+        # when each slot's robot had its number read: the stretches a path can be sure are that team
+        self.read_spans = {
+            f"{a}{i}": [[round(tr.t0, 2), round(tr.t1, 2)] for tr in self.chains.get(team, [])
+                        if tr.reads.get(team, 0.0) >= READ_SURE and max(tr.reads, key=tr.reads.get) == team]
+            for a in ("red", "blue") for i, team in enumerate(self.teams[a])}
 
     def _hidden_at(self, p) -> bool:
         """Can a robot at field point p be hidden behind a tall field element?"""

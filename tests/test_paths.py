@@ -1,5 +1,7 @@
+import numpy as np
 import pytest
 
+from autoscout import paths
 from autoscout.integration import export_result
 from autoscout.paths import match_paths, path_rows
 
@@ -48,6 +50,18 @@ def test_a_stray_jump_across_the_field_does_not_break_or_bend_the_path():
 def test_a_brief_unreachable_run_is_dropped():
     rows = drive(0, 4, speed=0) + drive(4.2, 4.8, x0=14.0, speed=0) + drive(5, 9, speed=0)
     assert all(x < 200 for _, xy in robot(rows)["runs"] for x in xy[::2])
+
+
+def test_a_long_unreachable_stretch_is_kept_only_where_the_bumper_was_read():
+    # 10 s at x = 1, then at once 6 s at x = 12, which the robot cannot have driven to: without a read the
+    # shorter stretch is another robot's box and is left out
+    rows = drive(0, 10, speed=0) + drive(10.1, 16, x0=12.0, speed=0)
+    assert all(x < 200 for _, xy in robot(rows)["runs"] for x in xy[::2])
+    # with this robot's number read on it, it is the robot: kept from when it could have got there, not linked
+    r = robot(rows, read_spans={"blue0": [[10 + 14.0, 10 + 15.0]]})
+    far = [(k0, xy) for k0, xy in r["runs"] if xy[0] > 1000]
+    assert len(r["runs"]) == 2 and len(far) == 1 and far[0][0] / paths.HZ >= 10 + (11 - paths.JITTER_M) / paths.LINK_SPEED
+    assert r["links"] == [] and r["seen"] > robot(rows)["seen"]
 
 
 def test_bad_positions_off_the_field_are_dropped():
@@ -104,6 +118,17 @@ def test_a_long_gap_or_an_impossible_one_is_not_linked():
     assert len(r["runs"]) == 1 and set(r["runs"][0][1][::2]) == {1400} and r["links"] == [] and r["covered"] == r["seen"]
 
 
+def test_a_robot_found_again_where_it_was_last_seen_stood_there():
+    # parked, hidden for 4 s (longer than a drive is guessed across), seen again on the same spot
+    r = robot(drive(0, 3, speed=0) + drive(7, 10, speed=0))
+    assert len(r["runs"]) == 2 and len(r["links"]) == 1 and r["covered"] > r["seen"]
+    assert set(r["links"][0][1][::2]) == {100}
+    # 2 m from where it was: it drove somewhere unseen, and where is not known
+    assert robot(drive(0, 3, speed=0) + drive(7, 10, x0=3.0, speed=0))["links"] == []
+    # hidden too long to say
+    assert robot(drive(0, 3, speed=0) + drive(9, 12, speed=0))["links"] == []
+
+
 def test_two_boxes_named_one_robot_at_once_do_not_make_a_zigzag():
     # the robot parked at x = 1 for 6 s, and for 2 s of it a second box 3 m away carries its name too
     rows = sorted(drive(0, 6, speed=0) + [(t + 0.05, 4.0, y, seen, v) for t, _, y, seen, v in drive(2, 4, speed=0)])
@@ -139,3 +164,12 @@ def test_a_name_swap_is_moved_to_where_the_two_robots_met():
     out = drivable_timeline({"red0": [(0, 20, 111), (20, 60, 222)], "red1": [(0, 20, 222), (20, 60, 111)]}, tracks)
     assert [m for _, _, m in out["red0"]] == [111, 222] and abs(out["red0"][1][0] - 23) < 1.5
     assert out["red1"][1][0] == out["red0"][1][0]
+
+
+def test_a_robot_is_placed_at_its_middle_not_at_the_bumper_the_camera_sees():
+    # a box meets the floor at the robot's near edge; the robot's middle is further along the same line of sight
+    cam = np.array([8.0, -5.0])
+    assert paths._middle(8.0, 4.0, cam) == (8.0, 4.0 + paths.CENTRE_M)
+    x, y = paths._middle(14.0, 3.0, cam)
+    assert x > 14.0 and y > 3.0 and abs(np.hypot(x - 14.0, y - 3.0) - paths.CENTRE_M) < 1e-9
+    assert paths._middle(8.0, 4.0, None) == (8.0, 4.0)  # an event with no solved camera: left as seen
