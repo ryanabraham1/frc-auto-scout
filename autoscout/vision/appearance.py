@@ -98,21 +98,35 @@ def mean_unit(f: np.ndarray) -> np.ndarray:
 
 
 # ---- per-event bank ------------------------------------------------------------------------------
-def _path(event_key: str) -> Path:
-    return BANK_DIR / (f"{event_key}.npz" if BACKBONE == "detector" else f"{event_key}_{BACKBONE}.npz")
+def _size(p: Path) -> int | None:
+    """Feature length a bank file holds; None when it is missing or empty."""
+    if not p.exists():
+        return None
+    with np.load(p) as z:
+        return next((int(z[k].shape[1]) for k in z.files if k.startswith("t") and len(z[k])), None)
 
 
-def _load(event_key: str) -> dict[int, tuple[np.ndarray, list[str]]]:
-    p = _path(event_key)
+def _path(event_key: str, size: int | None = None) -> Path:
+    """The event's bank file. A file holds features of one length (one detector): when the event's file
+    holds another length, features of length `size` are kept in a file of their own beside it."""
+    stem = event_key if BACKBONE == "detector" else f"{event_key}_{BACKBONE}"
+    p = BANK_DIR / f"{stem}.npz"
+    if size and _size(p) not in (None, size):
+        return BANK_DIR / f"{stem}_{size}.npz"
+    return p
+
+
+def _load(event_key: str, size: int | None = None) -> dict[int, tuple[np.ndarray, list[str]]]:
+    p = _path(event_key, size)
     if not p.exists():
         return {}
-    z = np.load(p)
-    return {int(k[1:]): (z[k], list(z["k" + k[1:]])) for k in z.files if k.startswith("t")}
+    with np.load(p) as z:
+        return {int(k[1:]): (z[k], list(z["k" + k[1:]])) for k in z.files if k.startswith("t")}
 
 
-def load_bank(event_key: str) -> dict[int, np.ndarray]:
-    """{team: (n, D) features} of the event's identified robots."""
-    return {t: f for t, (f, _) in _load(event_key).items() if len(f)}
+def load_bank(event_key: str, size: int | None = None) -> dict[int, np.ndarray]:
+    """{team: (n, D) features} of the event's identified robots; `size` is the feature length in use."""
+    return {t: f for t, (f, _) in _load(event_key, size).items() if len(f)}
 
 
 def add_to_bank(event_key: str, examples: dict[int, list[tuple[str, np.ndarray]]]) -> None:
@@ -123,12 +137,13 @@ def add_to_bank(event_key: str, examples: dict[int, list[tuple[str, np.ndarray]]
 
     BANK_DIR.mkdir(parents=True, exist_ok=True)
     # matches of one event can process in parallel: read-modify-write the bank one at a time
-    with FileLock(str(_path(event_key)) + ".lock"):
+    with FileLock(str(_path(event_key)) + ".lock"):  # one lock for the event, whichever file is written
         _add_to_bank(event_key, examples)
 
 
 def _add_to_bank(event_key: str, examples: dict[int, list[tuple[str, np.ndarray]]]) -> None:
-    bank = _load(event_key)
+    size = next((len(e) for ex in examples.values() for _, e in ex), None)
+    bank = _load(event_key, size)
     new_keys = {k for ex in examples.values() for k, _ in ex}
     out = {}
     for team in set(bank) | set(examples):
@@ -141,9 +156,10 @@ def _add_to_bank(event_key: str, examples: dict[int, list[tuple[str, np.ndarray]
     arrays = {}
     for t, (f, ks) in out.items():
         arrays[f"t{t}"], arrays[f"k{t}"] = f, np.array(ks)
-    tmp = _path(event_key).with_suffix(".tmp.npz")  # replace in one step so readers never see half a file
+    path = _path(event_key, size)
+    tmp = path.with_suffix(".tmp.npz")  # replace in one step so readers never see half a file
     np.savez_compressed(tmp, **arrays)
-    tmp.replace(_path(event_key))
+    tmp.replace(path)
 
 
 def similarity(emb: np.ndarray, bank: dict[int, np.ndarray], teams: list[int], k: int = 5) -> dict[int, float]:

@@ -49,3 +49,17 @@ def test_each_backbone_has_its_own_bank(monkeypatch, tmp_path):
     assert set(appearance.load_bank("2025casj")) == {254}
     monkeypatch.setattr(appearance, "BACKBONE", "detector")
     assert appearance.load_bank("2025casj") == {}
+
+
+def test_a_new_detectors_features_get_their_own_bank_file(monkeypatch, tmp_path):
+    """Features of another length (a different detector) can not be compared with the event's saved ones:
+    they are kept beside them, and neither is lost."""
+    monkeypatch.setattr(appearance, "BANK_DIR", tmp_path)
+    monkeypatch.setattr(appearance, "BACKBONE", "detector")
+    appearance._add_to_bank("2026mttd", {1323: [("qm1:3", np.ones(4, np.float32))]})
+    appearance._add_to_bank("2026mttd", {1323: [("qm10:7", np.ones(6, np.float32))], 2813: [("qm10:9", np.ones(6, np.float32))]})
+    assert appearance.load_bank("2026mttd", 4)[1323].shape == (1, 4)
+    assert {t: f.shape for t, f in appearance.load_bank("2026mttd", 6).items()} == {1323: (1, 6), 2813: (1, 6)}
+    appearance._add_to_bank("2026mttd", {1323: [("qm11:2", np.ones(6, np.float32))]})
+    assert appearance.load_bank("2026mttd", 6)[1323].shape == (2, 6)
+    assert sorted(p.name for p in tmp_path.glob("*.npz")) == ["2026mttd.npz", "2026mttd_6.npz"]

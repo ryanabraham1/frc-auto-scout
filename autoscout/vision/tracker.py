@@ -686,6 +686,10 @@ class RobotTracker:
             k += len(t.crops)
             t.crops = []
 
+    def emb_size(self) -> int | None:
+        """Length of this match's appearance features: the event bank of that length is the one to use."""
+        return next((len(t.emb) for t in self.done + self.active if t.emb is not None), None)
+
     def add_appearance(self, bank: dict) -> None:
         """Evidence from what each team looked like in this event's other labelled matches: how much
         closer a tracklet is to one team's examples than to the best other team of its alliance."""

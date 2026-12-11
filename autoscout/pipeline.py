@@ -396,10 +396,10 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     tracker.embed()
     tracker.finalize(aux_reads, lambda p, view: fm.dist_to_element(p, view) if view in fm.elements else None,
                      aux_boxes=aux_boxes, cams=closeup_calibration(m.event_key) if CALIBRATED_IDENTITY else None,
-                     bank=load_bank(m.event_key), manual=load_labels(match_key))
+                     bank=load_bank(m.event_key, tracker.emb_size()), manual=load_labels(match_key))
     # robots identified for sure (bumper read / labelled) teach the bank; label again with it
     _remember_appearance(m.event_key, match_key, tracker)
-    tracker.relabel(load_bank(m.event_key), load_labels(match_key))
+    tracker.relabel(load_bank(m.event_key, tracker.emb_size()), load_labels(match_key))
     if m.year in FUSED_READ_YEARS:  # after labelling: these reads repair it, they do not re-solve it
         prog.update("identity", 0.8, "reading bumpers across views", force=True)
         tracker.stats["fused_reads"] = add_fused_reads(tracker, video.frame_at)
@@ -641,7 +641,7 @@ def relabel(match_key: str, tba: TBA | None = None) -> dict:
         tracker.split_conflicts()
     tracker.relabel(None, labels)
     _remember_appearance(old["event_key"], match_key, tracker)
-    tracker.relabel(load_bank(old["event_key"]), labels)
+    tracker.relabel(load_bank(old["event_key"], tracker.emb_size()), labels)
     tracks = {s.key: s.track for s in tracker.all_slots()}
     old.update(_track_fields(tracks))
     old["identity_scores"] = {f"{s.key}:{old[s.alliance][s.index]}": TRACKER_EVIDENCE for s in tracker.all_slots()}
