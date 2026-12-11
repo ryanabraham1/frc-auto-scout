@@ -4,6 +4,10 @@ The live reader judges one frame at a time, and each frame must pass its thresho
 bumper in a blurry stream often yields nothing. Here the alliance's teams are scored on a tracklet's
 largest views and the evidence is added up, so several weak frames can agree. Only tracklets with no
 clear read are looked at, after labelling, and the reads feed the targeted repair rather than a re-solve.
+
+Added-up evidence alone is not a read: where no view shows a number, the scores still rank the teams (a
+shorter number scores higher on anything), and the lead grows with every view. So the winning number must
+also be legible, weakly, in a few views of its own.
 """
 from __future__ import annotations
 
@@ -20,6 +24,8 @@ SCALE = 3  # views are enlarged before the recognizer's windows are cut
 FRAME_CLIP = 4.0  # one frame can move a team's evidence this far at most
 MARGIN = 15.0  # lead over the next team needed to accept a read
 READ_WEIGHT = 2.5  # bumper evidence of an accepted read
+LEGIBLE_P = 0.15  # per-character probability at which a view shows a number at all (a live read needs 0.25)
+LEGIBLE_VIEWS = 2  # views that must show the winning number
 
 
 def best_views(tr, n: int = VIEWS) -> list:
@@ -47,9 +53,9 @@ def _windows(frame: np.ndarray, box) -> list[np.ndarray]:
     return bumper_windows(big, ((x0 - xa) * SCALE, (y0 - ya) * SCALE, (x1 - xa) * SCALE, (y1 - ya) * SCALE))
 
 
-def fused_scores(frames: list, teams: list[int], reader) -> dict[int, float]:
+def fused_scores(frames: list, teams: list[int], reader, legible: dict | None = None) -> dict[int, float]:
     """{team: evidence} over [(frame, box)]: each frame adds each team's best window relative to the
-    teams' mean, clipped."""
+    teams' mean, clipped. `legible` is filled with {team: views that show its number}."""
     wins, owner = [], []
     for k, (frame, box) in enumerate(frames):
         ws = _windows(frame, box)
@@ -62,6 +68,9 @@ def fused_scores(frames: list, teams: list[int], reader) -> dict[int, float]:
         for k in sorted(set(owner.tolist())):
             best = scores[owner == k].max(0)
             total += np.clip(best - best.mean(), -FRAME_CLIP, FRAME_CLIP)
+            if legible is not None:
+                for t, b in zip(teams, best):
+                    legible[t] = legible.get(t, 0) + int(np.exp(b / len(str(t))) >= LEGIBLE_P)
     return {t: float(v) for t, v in zip(teams, total)}
 
 
@@ -77,8 +86,8 @@ def _candidates(tracker, tr) -> list[int]:
 
 
 def add_fused_reads(tracker, frame_at, reader=None) -> int:
-    """Add a read to every long tracklet with no clear read whose best team leads by MARGIN. frame_at(t)
-    returns the video frame at time t. Returns the reads added."""
+    """Add a read to every long tracklet with no clear read whose best team leads by MARGIN and is legible
+    in LEGIBLE_VIEWS of the views. frame_at(t) returns the video frame at time t. Returns the reads added."""
     if reader is None:
         from .bumper_ocr import reader as shared_reader
 
@@ -94,8 +103,9 @@ def add_fused_reads(tracker, frame_at, reader=None) -> int:
                 frames.append((frame, o[3]))
         if not frames:
             continue
-        ranked = sorted(fused_scores(frames, _candidates(tracker, tr), reader).items(), key=lambda x: -x[1])
-        if ranked[0][1] - ranked[1][1] >= MARGIN:
+        legible: dict = {}
+        ranked = sorted(fused_scores(frames, _candidates(tracker, tr), reader, legible).items(), key=lambda x: -x[1])
+        if ranked[0][1] - ranked[1][1] >= MARGIN and legible.get(ranked[0][0], 0) >= LEGIBLE_VIEWS:
             team = ranked[0][0]
             tr.reads[team] = tr.reads.get(team, 0.0) + READ_WEIGHT
             added += 1

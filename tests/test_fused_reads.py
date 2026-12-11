@@ -75,3 +75,20 @@ def test_views_are_the_largest_and_spread_out():
     t = Tracklet(1, obs=[(0.0, 0, 0, (0, 0, 50, 50), "red"), (0.1, 0, 0, (0, 0, 40, 40), "red"),
                          (0.5, 0, 0, (0, 0, 30, 30), "red")])
     assert [o[0] for o in fused_reads.best_views(t)] == [0.0, 0.5]
+
+
+def test_a_lead_over_views_that_show_no_number_is_not_a_read():
+    """With nothing legible the scores still rank the teams, and ten views of that add up to a wide lead."""
+    tr, t = tracker_with()
+    assert fused_reads.add_fused_reads(tr, frame_at, FakeReader({111: -12.0, 222: -15.0, 333: -15.0})) == 0
+    assert t.reads == {}
+
+
+def test_a_read_between_two_look_alike_numbers_is_declined():
+    """The recognizer's own text decides nothing when it is as close to another roster number."""
+    from autoscout.vision.bumper_ocr import lookalike
+
+    roster = ["2102", "401", "4191"]
+    assert lookalike("491", roster, 1)  # one edit from 401 and from 4191
+    assert not lookalike("401", roster, 1) and not lookalike("4191", roster, 2)
+    assert not lookalike("", roster, 1) and not lookalike("ARMY", roster, 1)
