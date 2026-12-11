@@ -22,6 +22,7 @@ H_IN, W_IN = 32, 128  # PARSeq input size
 # PARSeq fine-tuned on our bumper crops (train/bumper_digits.py), used when present. Only
 # scripts/train_bumper_reader.py promote puts it there, after it read more held-out crops and
 # whole bumper strips right, with no higher share of strips read wrong. Delete the file to go back.
+LOOKALIKE = True  # decline a read the recognizer's own text leaves between two look-alike numbers
 FINETUNED = None  # resolved lazily: config.DATA_DIR / "models" / "bumper_parseq.pt"
 
 
@@ -152,13 +153,34 @@ def _recognize_with_memory(m, x):
     return greedy, encoded[0] if encoded else m.model.encode(x)
 
 
+def _edits(a: str, b: str) -> int:
+    """Digits to change, add or drop to turn one number into the other."""
+    row = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        prev, row[0] = row[0], i
+        for j, cb in enumerate(b, 1):
+            prev, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, prev + (ca != cb))
+    return row[-1]
+
+
+def lookalike(free: str | None, cands: list[str], top: int) -> bool:
+    """Is what the recognizer read on its own one digit from another team in the match, and no further
+    from it than from the team picked? Then the pick is a coin toss between two numbers that look alike
+    on this bumper ("491" on 4191's bumper, in a match with 401: the picker took 401), and it is no read."""
+    digits = "".join(ch for ch in free or "" if ch.isdigit())
+    if not digits:
+        return False
+    mine = _edits(digits, cands[top])
+    return any(k != top and _edits(digits, c) <= min(1, mine) for k, c in enumerate(cands))
+
+
 class BumperReader:
     def __init__(self, batch: int = 256):
         self.batch = batch
 
-    def score(self, crops: list[np.ndarray], candidates: list[str]):
+    def score(self, crops: list[np.ndarray], candidates: list[str], free: list | None = None):
         """(n_crops, n_cand) teacher-forced log-probabilities of each candidate string in each crop,
-        and (n_crops,) log-probability of the recognizer's own greedy read."""
+        and (n_crops,) log-probability of the recognizer's own greedy read (its text is added to `free`)."""
         import torch
 
         m, dev = model()
@@ -179,6 +201,8 @@ class BumperReader:
                 greedy = greedy.log_softmax(-1)  # (B, T, C)
                 # greedy read's log-prob up to and including its EOS
                 G += _greedy_logprobs(greedy, tok.eos_id)
+                if free is not None:
+                    free += tok.decode(greedy.exp())[0]
                 B = mem.shape[0]
                 memk = mem.repeat_interleave(K, 0)
                 tin = tgt_in.repeat(B, 1)
@@ -205,7 +229,8 @@ class BumperReader:
         out: list[dict[int, float]] = [{} for _ in items]
         if not wins:
             return out
-        S, G = self.score(wins, cands)
+        free: list[str] = []
+        S, G = self.score(wins, cands, free)
         owner = np.array(owner)
         for k in range(len(items)):
             sel = owner == k
@@ -222,6 +247,8 @@ class BumperReader:
             vs_next = best_w[top] - (best_w[second] if second is not None else -30.0)
             p = float(np.exp(best_w[top] / max(len(cands[top]), 1)))  # per-character confidence
             if vs_next < 2.0 or vs_free < -4.0 or p < 0.25:
+                continue
+            if LOOKALIKE and lookalike(free[int(np.flatnonzero(sel)[w])], cands, int(top)):
                 continue
             out[k][teams[top]] = float(min(1.0, vs_next / 6.0) * min(1.0, p / 0.6))
         return out
