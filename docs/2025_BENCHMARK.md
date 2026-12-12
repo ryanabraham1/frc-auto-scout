@@ -58,6 +58,7 @@ scouted robot (an equal three-way split scores 44%):
 | Late posts keep the coral's time, new REEF reader | 86.3% | 90.6% | 60.0% |
 | Hidden robots, L1 trough credit | 89.0% | 91.2% | 75.3% |
 | Close-up cameras refined, AUTO branches take AUTO coral | 88.8% | 91.2% | 74.1% |
+| Branches timed by the branch-state classifier (2026-12-11, all 62 matches) | 93.2% | 95.9% | 75.9% |
 
 Eighteen matches that were never used to tune anything (qm45 to qm62) score 88.1% (L2-L4 89.8%, L1
 76.7%), and 99 of their 102 plays with a known scorer go to the right robot. On the first fourteen of
@@ -66,6 +67,19 @@ them, turning the 3D branch credit off drops 88.0% to 79.5%.
 The last row is within noise of the one above it on this measure; those two changes were kept for what
 they fixed directly (camera error at the branches from 15 and 21 px to 6 and 5 px, and the
 user-verified qm1 L4 at 0:53).
+
+**Timing each branch by its own picture was the biggest single gain.** `scripts/spot_states.py` cuts
+every official branch out of the wide shot and the REEF close-up, labels those patches for free from
+the official node maps (all empty before AUTO; `autoReef` just after AUTO; `teleopReef` just after the
+match), trains a small full/empty CNN (`vision/spot_state.py`), and fits each filled branch's
+empty-to-full step through the match. Matches are split in three folds and each is scanned by the
+model that never saw it. Held-out patch accuracy is 98.9 to 99.0%, in both views and at every level.
+The last table row is over all 62 matches (the rows above it are the 43-match set; on all 62 the row
+before was 89.0% / 91.2% / 75.0%). On the 19 matches never used for tuning (qm45 to qm63): coral 88.4%
+to 94.6%, L2-L4 89.9% to 96.9%. User-checked plays stay 6/6.
+It fixed the failure behind most of the remaining L2-L4 misses: a branch with no clean detector box
+was chosen partly by which robot stood near it, so a hidden scorer made the timing wrong as well
+(qm1 blue L L3: boxes said 137.7 s; the close-up shows it empty at 145.5 s and full at 146.5 s).
 
 Per team, the average coral a match now sits 0.45 from the scouts' average (0.62 before), and the top
 scorers are no longer short: 1323 gets 22.9 a match (scouts 23.2, OPR 24.4; 21.1 before), 581 gets
@@ -87,6 +101,13 @@ check of the geometry, not of the credit.
 
 ## What is still wrong
 
+- **L1 (trough), about 76%.** FMS only counts trough coral, so there are no per-face labels for a
+  trough classifier. Most remaining L1 misses are single coral credited to a robot seen at that face;
+  whether scouts or vision are right needs footage per play.
+- **Two robots at the same face as a branch fills** (qm43 red A L3 at 41.8 s: 8048 and 2643 both at
+  the spot): the credit is split.
+- **Branches no view shows** (qm11 red H L2): never timed, so they fall back to the score's time.
+
 - **Identity when robots are packed at the REEF.** Their tracklets are cut short there and the
   labelling has least to go on; several of the remaining wrong calls are a partner standing in for the
   scorer (qm4 blue: a box labelled 2643 whose bumper reads 581).
@@ -100,6 +121,10 @@ check of the geometry, not of the credit.
 - **Algae** is untouched by any of this: NET and PROCESSOR credit still follows the score's time.
 
 ## Tried and not kept
+
+- **With classifier-timed branches, judging the robot at the fill time instead of the score's time
+  when a score is paired with a branch that filled after it posted:** 93.2% to 92.6% on all 62 (worse
+  on the never-tuned matches too). The score's own moment still says something about its coral.
 
 - **More bumper reading does not fix the identity errors.** Reading bumpers across each unread
   tracklet's best views (the 2026 fused reads) added 228 reads on the 43 matches and relabelled 124

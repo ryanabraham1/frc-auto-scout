@@ -95,6 +95,17 @@ TROUGH_TRUST = 0.8  # weight of a trough arrival next to a branch's (the trough 
 TROUGH_UNPAIRED = 0.0  # pairing cost of leaving an L1 score without a trough arrival
 # Robots the wide shot can't see at a branch (far side of the REEF) are placed from the REEF close-up
 # instead: direction from where the box is in the picture, distance from how wide it is.
+# Branch fill times from the branch-state classifier (vision/spot_state.py, scripts/spot_states.py): each official
+# branch is timed by its own patches, not by detector boxes. "off": not used; "fill": only branches the
+# boxes did not time; "replace": wherever the classifier is sure. SPOT_MIN_SHARP: share of the step's
+# posterior within 1.5 s it needs. Matches with no <match>_spots.json are not affected.
+# On 2025casj (62 matches, each scanned by a fold model that never saw it): coral 89.0% -> 93.2%, L2-L4
+# 91.2% -> 95.9%; on the 19 never-tuned matches 88.4% -> 94.6% (docs/2025_BENCHMARK.md).
+SPOT_MODE = "replace"
+SPOT_MIN_SHARP = 0.6
+SPOT_ANY_GAP = True  # a classifier-timed branch keeps its own time whichever score it pairs with
+SPOT_EARLY_COST = 0.5  # pairing cost per s that a score posts before the classifier saw its branch fill
+
 NODE_CAM = True
 NODE_SIGMA_CAM = 0.6  # m: a close-up position is rougher than a wide-shot one
 NODE_ROBOT_WIDTH = 0.9  # m across a robot with bumpers, for distance from box width
@@ -892,6 +903,7 @@ class Reefscape2025(GamePlugin):
         idx = [i for i, A in enumerate(actions) if A["cat"] in reef3d.LEVELS]
         nodes = reef3d.node_fills(obs, cams, a, reef3d.official_nodes(bd),
                                   ctx.clock.auto_end_vt if ctx.clock is not None else None)
+        nodes = self._spot_times(ctx, a, nodes)
         for n in nodes:
             if "t" in n and n["fit"] < NODE_MIN_FIT:
                 n.pop("t")
@@ -908,6 +920,17 @@ class Reefscape2025(GamePlugin):
             """(cost, time the coral went on, robot fits, timed by the coral itself?) of score i filling node."""
             tj = actions[i]["t"]
             gap = tj - node["t"] if "t" in node else None
+            if gap is not None and "spot_sharp" in node and SPOT_ANY_GAP:
+                # The branch-state classifier saw this branch fill: that is when its coral went on, whichever
+                # score claims it (scores post late, in bursts, and are sometimes decoded at the wrong level
+                # or phase). Prefer pairings in time order, but credit by the branch's own moment.
+                key = (node["branch"], node["level"])
+                if key not in seen_at:
+                    seen_at[key] = at_spot(node, node["t"] - NODE_PRE, node["t"] + NODE_POST)
+                w = seen_at[key][0]
+                cost = (0.5 * abs(min(gap, NODE_GAP[1]) - 1.0) + NODE_LAG_COST * max(gap - NODE_GAP[1], 0.0)
+                        + SPOT_EARLY_COST * max(NODE_GAP[0] - gap, 0.0))
+                return cost - NODE_SPOT_GAIN * max(w.values()), node["t"], seen_at[key], True
             if gap is not None and NODE_GAP[0] <= gap <= NODE_LAG_MAX:
                 key = (node["branch"], node["level"])
                 if key not in seen_at:
@@ -940,6 +963,31 @@ class Reefscape2025(GamePlugin):
                                  "timed": "coral" if timed else "score",
                                  "at_spot": {str(tm): round(v, 2) for tm, v in w.items()}}
                     self._credit_spot(ctx, a, teams, A, tp, w, where, timed, 1.0 if timed else NODE_SCORE_TRUST)
+
+    @staticmethod
+    def _spot_times(ctx: MatchContext, a: str, nodes: list[dict]) -> list[dict]:
+        """Nodes timed by the branch-state classifier where SPOT_MODE says so (see SPOT_MODE)."""
+        spots = getattr(ctx, "spot_states", None)
+        if SPOT_MODE == "off" or not spots or ctx.clock is None:
+            return nodes
+        from ..vision import reef3d, spot_state
+
+        series = {}
+        for sp in spots["spots"]:
+            if sp["alliance"] == a:
+                series.setdefault((sp["branch"], sp["level"]), []).append((sp["p"], sp["cover"]))
+        start, auto_end = ctx.clock.auto_end_vt - ctx.clock.auto_len, ctx.clock.auto_end_vt
+        out = []
+        for n in nodes:
+            got = series.get((n["branch"], n["level"]))
+            if got and (SPOT_MODE == "replace" or "t" not in n):
+                lo, hi = ((start - 1.0, auto_end + reef3d.AUTO_SLACK[1]) if n["phase"] == "auto"
+                          else (auto_end - reef3d.AUTO_SLACK[0], ctx.clock.teleop_end_vt + 3.0))
+                t, sharp = spot_state.series_fill(spots["times"], got, lo, hi)
+                if t is not None and sharp >= SPOT_MIN_SHARP:
+                    n = dict(n, t=t, views=["spots"], fit=1.0, alts=[], spot_sharp=round(sharp, 2))
+            out.append(n)
+        return out
 
     def _credit_spot(self, ctx: MatchContext, a: str, teams: list[int], A: dict, tp: float, w: dict, where: dict,
                      timed: bool, trust: float) -> None:

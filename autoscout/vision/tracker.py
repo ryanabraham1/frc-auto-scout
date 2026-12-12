@@ -1212,3 +1212,18 @@ def slot_position_at(track, t, ts: np.ndarray | None = None):
     # make a moving robot's launch region lag behind it for a whole second, and callers
     # treated that old box as a current detection. Project missing boxes in robot_box.
     return r[1], r[2], r[3], r[4] if r[3] else None
+
+
+def saved_read_spans(saved: dict) -> dict:
+    """RobotTracker.read_spans rebuilt from saved tracklets (tracker.to_dict()), for results written
+    before read_spans were stored: each slot's stretches where its own tracklet clearly read its team."""
+    out = {}
+    for a in ("red", "blue"):
+        for i, team in enumerate(int(t) for t in saved["teams"][a]):
+            spans = []
+            for x in saved["tracklets"]:
+                reads = {int(k): v for k, v in (x.get("reads") or {}).items()}
+                if x.get("team") == team and x["obs"] and reads.get(team, 0.0) >= READ_SURE and max(reads, key=reads.get) == team:
+                    spans.append([round(x["obs"][0][0], 2), round(x["obs"][-1][0], 2)])
+            out[f"{a}{i}"] = sorted(spans)
+    return out

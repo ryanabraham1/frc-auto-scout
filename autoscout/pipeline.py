@@ -26,7 +26,7 @@ from .vision.identity import IdentityEvidence, drivable_timeline, identity_timel
 from .vision.appearance import add_to_bank, load_bank
 from .vision.fused_reads import add_fused_reads
 from .vision.bumper_ocr import reader
-from .vision.tracker import FAINT_CONF, WEAK_CONF, RobotTracker
+from .vision.tracker import FAINT_CONF, WEAK_CONF, RobotTracker, saved_read_spans
 from .vision.element_changes import HZ as HZ_ELEMENTS, ElementWatcher, element_region
 from .vision.launches import LaunchExtractor, StreamingExtractor
 from .vision.trajectories import Launch, LaunchDetector, ParallelSteps
@@ -40,6 +40,7 @@ CALIBRATED_IDENTITY = True  # close-up bumper reads name the wide-shot robot at 
 MULTICAM = True  # track robots through the close-up cameras too (vision/multicam.py)
 PRE_MATCH_S = 4.0  # s tracked before AUTO starts
 TRACKER_EVIDENCE = 8.0  # the tracker labels robots by team, so its station slots are the identity
+SPOTS_NAME = "spots"  # per-spot fill states read from RESULTS_DIR/<match>_<SPOTS_NAME>.json (scripts/spot_states.py scan)
 
 
 def load_labels(match_key: str) -> dict[int, int]:
@@ -618,6 +619,9 @@ def _attach_3d(ctx, match_key: str, saved: dict, video=None) -> None:
     side = RESULTS_DIR / f"{match_key}_coral.json"
     if side.exists():
         ctx.coral_obs = json.loads(side.read_text())
+    spots = RESULTS_DIR / f"{match_key}_{SPOTS_NAME}.json"
+    if spots.exists():
+        ctx.spot_states = json.loads(spots.read_text())
 
 
 def _json_default(o):
@@ -694,7 +698,11 @@ def reanalyze(match_key: str, tba: TBA | None = None, save: bool = True) -> dict
     evidence.timed = [tuple(x) for x in old.get("identity_timed", [])]
     ov = overrides_for(match_key)
     ov.update(_db_overrides(match_key))
-    solved = _solve_identity(ctx, evidence, m, clock, ov, old.get("read_spans"))
+    read_spans = old.get("read_spans")
+    tp = RESULTS_DIR / f"{match_key}_tracklets.json"
+    if read_spans is None and tp.exists():  # saved before read spans were kept: rebuild them from the tracklets
+        read_spans = saved_read_spans(json.loads(tp.read_text()))
+    solved = _solve_identity(ctx, evidence, m, clock, ov, read_spans)
     old["fused_sightings"] = fuse_closeups(ctx, m.event_key)
     old["fused_rows"] = getattr(ctx, "fused_rows", [])
     ctx.event_matches = _event_matches(tba, m)

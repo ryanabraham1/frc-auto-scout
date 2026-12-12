@@ -31,6 +31,26 @@ Week 0 / week 1:
 What 2025 taught, measured in `docs/2025_BENCHMARK.md`. Build the plugin around these from the start;
 the 2025 plugin grew them late, on top of older logic that did worse.
 
+- **Label every scoring spot for free from the official end states, and time pieces by their spot.**
+  This was the single biggest gain of 2025 (coral 89.0% to 93.2%, L2-L4 91.2% to 95.9%; 88.4% to 94.6%
+  on matches never used for tuning), and it needs
+  no hand labels. If FMS publishes which spots are filled (2025: every REEF branch at the end of AUTO and
+  at the end of the match), then before AUTO every spot is empty and at those two moments every spot's
+  state is known. Project each spot into each fixed camera (3D cameras from AprilTags), cut a small patch
+  there, and train a full/empty CNN on those labels (`vision/spot_state.py`; the 2025 driver is
+  `scripts/spot_states.py`: `samples`, `train`, `scan`). Then fit each filled spot's one empty-to-full
+  step through the match. Held-out patch accuracy was 98.9 to 99.0% in both views at every level.
+  - It replaces timing pieces by detector boxes, which failed where two pieces shared a box (front and
+    back branch), where a piece was only boxed after the robot left, and where nothing was boxed at all.
+  - It decouples *when* from *who*: before it, a branch with no clean box was often chosen partly by
+    which robot stood near it, so a hidden scorer made the timing wrong too.
+  - Train with folds by match and score each match with a model that never saw it
+    (`train --folds 3`), or the benchmark flatters itself.
+  - Check how few matches it needs (`train --first N`): that is how early in a season it can be used.
+  - Frames where a robot covers the patch (robot boxes in the same view) are left out of training and
+    down-weighted in the step fit.
+  - If FMS only counts a location (2025 trough), this does not apply directly; that is where 2025 is
+    still weakest (L1 about 70%).
 - **Credit the piece, not the score.** Scores entered by people post up to 20 s late and in bursts.
   Find when each piece came to rest on its scoring location in the video, and credit the robot standing
   at that location's scoring spot then. Use the score's jumps only to keep the counts right.
@@ -46,6 +66,11 @@ the 2025 plugin grew them late, on top of older logic that did worse.
 - **The pieces to write:** the 3D position of every scoring location and of a robot scoring there
   (`reef3d.coral_ends`, `node_pose`), a detector for the new piece (needs real match footage), and
   the point values.
+- **Keep the tracker's sure reads when re-solving identity.** Name changes found on a coarse grid
+  can land seconds away from the real swap; spans where a tracklet clearly read its own team
+  (`read_spans`, rebuilt from saved tracklets by `tracker.saved_read_spans`) pin them (2025 qm16).
+- **Don't judge credit on the simulator.** Sim robots score evenly, so an equal three-way split
+  already scores about 88% there; use real matches with FMS-confirmed scout cells.
 - **Build the benchmark in week 1.** `scripts/bench2025.py` is the pattern: read the scoring
   locations with the score hidden and compare with FMS; use scout sheets only in cells where the
   scouts' sum equals the FMS count. Without it, constants get tuned to noise.
