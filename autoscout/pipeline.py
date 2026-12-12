@@ -42,6 +42,7 @@ CALIBRATED_IDENTITY = True  # close-up bumper reads name the wide-shot robot at 
 MULTICAM = True  # track robots through the close-up cameras too (vision/multicam.py)
 PRE_MATCH_S = 4.0  # s tracked before AUTO starts
 TRACKER_EVIDENCE = 8.0  # the tracker labels robots by team, so its station slots are the identity
+SLOT_CLOSEUP_EVIDENCE = True  # also re-weigh close-up bumper reads per slot after the tracker has used them
 SPOTS_NAME = "spots"  # per-spot fill states read from RESULTS_DIR/<match>_<SPOTS_NAME>.json (scripts/spot_states.py scan)
 
 
@@ -724,6 +725,11 @@ def reanalyze(match_key: str, tba: TBA | None = None, save: bool = True) -> dict
         cal = base
         old["calibration"] = {"view": list(cal.view), "points": {k: list(map(float, v)) for k, v in cal.points.items()}}
         old.update(_track_fields(tracks))  # saved with the calibration they now match
+        if isinstance(old.get("tracker"), dict):
+            old["tracker"]["foot_depth"] = 0.0  # re-mapped from the boxes' bottom edges
+    # positions saved under another FOOT_DEPTH (vision/tracker.py), or re-mapped from boxes above (depth 0)
+    from .vision import tracker as _trk
+    tracks = _trk.at_event_depth(tracks, m.event_key, float((old.get("tracker") or {}).get("foot_depth", 0.0)))
     if base is not None and tuple(base.view) == tuple(cal.view):
         cal.aux_watch = base.aux_watch
     launches = {}
@@ -955,7 +961,9 @@ def _solve_identity(ctx, evidence: IdentityEvidence, m: MatchInfo, clock, ov: di
     ev.t = None
     cams = closeup_calibration(m.event_key)
     calibrated = {b[1] for b in ctx.aux_boxes} & set(cams)
-    if calibrated and CALIBRATED_IDENTITY:
+    if not SLOT_CLOSEUP_EVIDENCE:
+        pass
+    elif calibrated and CALIBRATED_IDENTITY:
         # reads in calibrated close-ups name the exact robot; other close-ups keep the nearest-element rule
         add_calibrated_closeup_evidence(ctx, ev, cams)
         keep = ctx.aux_reads
@@ -967,6 +975,16 @@ def _solve_identity(ctx, evidence: IdentityEvidence, m: MatchInfo, clock, ov: di
     for a in ("red", "blue"):
         keys = [f"{a}{i}" for i in range(3)]
         mapping, conf = ev.solve(keys, m.teams(a), ov)
+        if read_spans is not None:
+            # The tracker's labels already used these close-up reads, one track piece at a time and only
+            # where one robot was clearly the one read. Here they are matched per slot to whichever robot
+            # is nearest the element, so a robot hidden behind it hands its reads to a teammate. That may
+            # time a swap (identity_timeline) but must not overturn the tracker's slots for the whole match:
+            # on a 2025 sim that flipped two robots' labels for a whole match, with 0.4 m moved positions.
+            kept, kept_conf = evidence.solve(keys, m.teams(a), ov)
+            if kept != mapping:
+                ev.notes.append(f"{a}: close-up reads per slot disagree with the tracker's labels; kept the tracker's")
+                mapping, conf = kept, kept_conf
         ctx.identity.update(mapping)
         ctx.identity_conf.update(conf)
         # the tracker's slot i is the alliance's i-th team: its read stretches hold while the slot keeps that team
@@ -1143,14 +1161,19 @@ def fuse_closeups(ctx, event_key: str) -> int:
 def calibrate_closeups(event_key: str) -> dict:
     """Fit every close-up camera of an event from its processed matches and save it."""
     from .vision.fusion import calibrate_views
+    from .vision.tracker import at_event_depth
 
     results = [json.loads(p.read_text()) for p in sorted(RESULTS_DIR.glob(f"{event_key}_*.json"))
                if p.stem.count("_") == 1]
     base = Calibration.load(event_key)
     for result in results:
         saved = result.get("calibration", {})
+        had = float((result.get("tracker") or {}).get("foot_depth", 0.0))
         if _stale_calibration(saved, base):
             result["raw_tracks"] = remap_tracks(result["raw_tracks"], base)
+            had = 0.0  # re-mapped from the boxes' bottom edges
+        # fitted to wide-shot positions at the depth the tracker uses now (fit_foot_depth.py runs first)
+        result["raw_tracks"] = at_event_depth(result["raw_tracks"], event_key, had)
     views = calibrate_views(results)
     (CAMS_DIR / f"{event_key}_cams.json").write_text(json.dumps(views, indent=1))
     return views
