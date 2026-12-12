@@ -1,12 +1,16 @@
 """Run the whole 2025 scouter on a sim match rendered like the 2025casj broadcast (scripts/sim/simcap.mjs) and grade it
 against what the sim itself recorded: where every robot was, and which robot placed each CORAL.
-usage (cwd = a checkout, AUTOSCOUT_DATA and TBA_API_KEY set): python scripts/sim/match2025.py SIM_DIR OUT_DIR [--grade-only]
-SIM_DIR comes from scripts/sim/simcap.mjs; its name must end in two digits (they become the fake match number qm9NN)."""
-import sys, json, dataclasses, collections, numpy as np
+usage (cwd = a checkout, AUTOSCOUT_DATA and TBA_API_KEY set): python scripts/sim/match2025.py SIM_DIR OUT_DIR [--grade-only | --reanalyze]
+SIM_DIR comes from scripts/sim/simcap.mjs; its name must end in two digits (they become the fake match number qm9NN).
+SIM_EVENT=<event> grades a broadcast-studio render (scripts/sim/broadcastcap.mjs) under that event's own calibration,
+made from the picture by scripts/sim/calibrate2025.py; by default the sim was drawn through 2025casj's solved cameras."""
+import os, sys, json, dataclasses, collections, numpy as np
 from pathlib import Path
 d, out = Path(sys.argv[1]), Path(sys.argv[2]); out.mkdir(parents=True, exist_ok=True)
 truth = json.loads((d / "truth.json").read_text()); fps = truth["fps"]; frames = truth["frames"]; final = truth["final"]
-EVENT, KEY = "2025casj", f"2025casj_qm9{d.name[-2:]}"  # a match number the event never had; the event's cameras drew the sim
+EVENT = os.environ.get("SIM_EVENT", "2025casj")
+KEY = f"{EVENT}_qm9{d.name[-2:]}"  # a match number the event never had
+DRAWN_THROUGH_EVENT = EVENT == "2025casj"  # simcap.mjs drew the sim through this event's solved cameras
 from autoscout import pipeline, progress, overlay, games
 from autoscout.field import Calibration
 from autoscout.paths import match_paths
@@ -74,16 +78,19 @@ tl = overlay.ScoreTimeline(samples=samples, clock=clock, blue=np.array([s.blue f
                            counters={f"{a}_algae": np.array([algae(state(t), a) for t in ts], float) for a in ("red", "blue")})
 overlay.read_timeline = lambda *a, **k: tl
 overlay.shown_qual = lambda *a, **k: None
-pipeline.reference_frame = lambda cal: None  # the sim is drawn through the event's solved camera: nothing to align
-_load = Calibration.load
-def sim_cal(event):
-    cal = _load(event); cam = c3.load_event_camera(event)
-    px = {n: tuple(float(v) for v in cam.project(np.array([(*fm.landmarks[n], 0.0)]))[0]) for n in cal.points if n in fm.landmarks}
-    return dataclasses.replace(cal, points={**cal.points, **px}, reference=None)
-Calibration.load = staticmethod(sim_cal)
+if DRAWN_THROUGH_EVENT:
+    pipeline.reference_frame = lambda cal: None  # the sim is drawn through the event's solved camera: nothing to align
+    _load = Calibration.load
+    def sim_cal(event):
+        cal = _load(event); cam = c3.load_event_camera(event)
+        px = {n: tuple(float(v) for v in cam.project(np.array([(*fm.landmarks[n], 0.0)]))[0]) for n in cal.points if n in fm.landmarks}
+        return dataclasses.replace(cal, points={**cal.points, **px}, reference=None)
+    Calibration.load = staticmethod(sim_cal)
 
 res_path = pipeline.RESULTS_DIR / f"{KEY}.json"
-if "--grade-only" not in sys.argv:
+if "--reanalyze" in sys.argv:  # after calibrate-cams / fit_reef_model: the event's second pass, no video work
+    pipeline.reanalyze(KEY, tba=SimTBA())
+elif "--grade-only" not in sys.argv:
     pipeline.process_match(KEY, pipeline.Options(log=True), tba=SimTBA(), video_path=str(d / "match.mp4"))
 r = json.loads(res_path.read_text())
 
