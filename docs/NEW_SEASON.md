@@ -119,6 +119,20 @@ the 2025 plugin grew them late, on top of older logic that did worse.
   4 s, even though 7338's bumper had been read clearly. At 0.35 s (`tracker.OVERLAP_TOL`) the sim's
   wrong labels fell from 4.2% to 2.5% of observations. Relabelling all 62 real 2025casj matches changed
   124 pieces in 25 matches and left every benchmark number the same.
+- **When a fix makes accuracy drop, hold everything else fixed and find the step that moved.** The
+  position fix above cost the sim 2-4 points of coral credit. Reanalyzing the same track labels with
+  and without the position shift pinned it on a later step that re-decides identity per slot from
+  close-up bumper reads, using the rule "the robot nearest the REEF is the one read". A robot hidden
+  behind the REEF hands its reads to a teammate in view. That step was barely holding before (15.8
+  against 18.6 for the wrong answer), and moving positions 0.4 m flipped two robots for a whole match.
+  It now only times short swaps and can no longer overturn the tracker's labels, which used the same
+  reads one track piece at a time. Real 2025casj stayed identical (it never overturned them there).
+  Turning the step off entirely cost real matches about 2 plays, so it stays for short swaps. The
+  general rule: a late, coarse step must not override an earlier step that saw more.
+- **Grade credit per play as well as per team.** The sim grade compares per-team totals at each
+  level, so a coral given to the wrong robot still counts as right if that robot scored another at
+  that level. One "lost" coral was such a lucky call in the older run. Look at the plays that changed
+  before believing a 1-2 coral difference.
 - **Build the benchmark in week 1.** `scripts/bench2025.py` is the pattern: read the scoring
   locations with the score hidden and compare with FMS; use scout sheets only in cells where the
   scouts' sum equals the FMS count. Without it, constants get tuned to noise.
