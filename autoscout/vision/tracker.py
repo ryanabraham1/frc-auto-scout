@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import bisect
 import itertools
+import os
 from dataclasses import dataclass, field
 
 import cv2
@@ -52,6 +53,7 @@ APP_WEIGHT = 4.0  # cost scale of appearance evidence for a long tracklet
 # apart this way about 6 times in 7, which motion alone can't do when they meet.
 MATCH_APP_MARGIN = 0.02  # similarity margin over the next teammate that counts as a confident match
 MATCH_APP_WEIGHT = 8.0
+NEAREST_GALLERY = os.getenv("AUTOSCOUT_NEAREST_GALLERY") == "1"
 MATCH_APP_CAP = 30  # observations at which the evidence stops growing
 MATCH_APP_TOP = 3  # a team's similarity: mean of its closest anchors
 ANCHOR_COST = 10.0  # cost per unit of clear bumper read for labelling that tracklet as anyone else
@@ -505,7 +507,8 @@ class RobotTracker:
         if anchor is not None and anchor != team:  # a clear bumper read outweighs a smooth trajectory
             c += ANCHOR_COST * tr.reads[anchor]
         c -= APP_WEIGHT * min(n, 30) / 30 * tr.app.get(team, 0.0)  # looks like that team's robot
-        c -= MATCH_APP_WEIGHT * min(n, MATCH_APP_CAP) / 30 * tr.mapp.get(team, 0.0)  # ... as seen in this match
+        weight = MATCH_APP_WEIGHT * (2 if NEAREST_GALLERY and not tr.reads else 1)
+        c -= weight * min(n, MATCH_APP_CAP) / 30 * tr.mapp.get(team, 0.0)
         return c
 
     @staticmethod
@@ -738,6 +741,13 @@ class RobotTracker:
     def add_match_appearance(self) -> None:
         """Evidence from what each team's surely-identified tracklets look like in this match: how much
         closer a tracklet is to one team's anchors than to the best teammate's (never to itself)."""
+        if NEAREST_GALLERY:
+            from .gallery import score_gallery
+
+            self.stats["match_appearance_scored"] = score_gallery(
+                self.done + self.active, self.teams, self._anchor_team, MATCH_APP_MARGIN, MATCH_APP_TOP)
+            self.stats["nearest_gallery"] = True
+            return
         trs = [t for t in self.done + self.active if t.emb is not None]
         anchors: dict[int, list] = {}
         for t in trs:
