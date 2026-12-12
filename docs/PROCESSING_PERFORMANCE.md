@@ -31,6 +31,84 @@ training and match workers were saturating the RTX 3060 and its memory during
 verification. These component measurements do not establish a 3× full-match
 speedup.
 
+## A match's frames on a line of threads
+
+Before, every frame waited for all of the work on it: decode, find the airborne
+pieces, detect robots, detect people, look at the close-up cameras, track, read
+bumpers. Now each of those has a thread and a frame moves down the line
+(`_FrameLine` in `pipeline.py`, `InOrder` in `workers.py`, `ParallelSteps` in
+`vision/trajectories.py`). The work, the frames and the order each step sees
+them in are the same, so the results are the same file for file.
+
+What makes that hold:
+
+* A step that carries something from frame to frame (the tracker, the furniture
+  suppressors, the close-up cameras' aim) runs its frames one at a time, first
+  in first out, on one thread.
+* A frame's detections do not depend on the tracking of the frame before, so
+  the detectors run ahead of the tracker.
+* Bumper reads are used only when the match is labelled, so they run behind the
+  tracker, in the order they were asked for.
+* A frame's piece mask depends on that frame alone and its moving pieces on two
+  masks, so those run on a small pool and are collected in frame order.
+* Launches are linked as the frames come in (`StreamingExtractor`). The one
+  thing linking needs from the whole match, the blob frame rate, is guessed
+  from the video's and checked at the end, along with the blobs that were
+  linked; if either differs the match is linked again the old way.
+* The piece step itself does the same arithmetic with less copying (the mask of
+  moving components is filled per component instead of through a lookup over
+  the whole picture): 22 ms to 9 ms a frame, same blobs in the same order.
+* The codec check reads the codec from the file with OpenCV and starts
+  `ffprobe` only when OpenCV cannot name it. On this PC `ffprobe` takes 10 to
+  18 s to start, once per downloaded video.
+
+Whole matches, one at a time on an idle RTX 3060, old code and new code back to
+back (seconds, `processing_s`):
+
+| Match | Before | After | Speedup |
+| --- | ---: | ---: | ---: |
+| 2026casnd_qm14 (60 fps, no close-up cameras) | 426 | 270 | 1.58× |
+| 2026mttd_qm10 (close-up cameras solved) | 489 | 377 | 1.30× |
+| 2025casj_qm1 (30 fps, close-up reads) | 328 | 268 | 1.22× |
+
+For each, the result JSON (all but the timings and the checkout's path to the
+weights), the tracklets, the saved blobs and the robot thumbnails were compared
+and are identical. `scripts/same_results.py` makes the two runs and the
+comparison; run it for any change that is meant to leave results alone. Times
+move by about a tenth from run to run.
+
+The 2025 match gains least: its close-up reader thread has a minute of GPU work
+left when the frames are done (`closeup_wait`), which the old loop hid by being
+slower than it.
+
+### Why not more
+
+After this change a match takes about as long as its models take on the GPU.
+On 2026casnd_qm14 the frame loop is about 200 s; the wide detector (1690 calls
+at 20 ms), the people detector (13 ms), the bumper reader (1198 calls at 65 to
+100 ms) and the close-up reader thread add up to about the same. Measured on an
+idle GPU, the three models run side by side finish 8% sooner than one after
+the other on threads, and no sooner in separate processes: they are waiting on
+the GPU, not on Python.
+
+Tried, and left out:
+
+* Robot detection in batches of frames: faster per frame, but the boxes are not
+  the same numbers (0 of 32 frames identical at batch 2 or 4; half precision
+  picks other kernels per batch size).
+* Finding moving pieces in a crop around the changed pixels: same blobs, in
+  another order within a frame.
+* Calling the detector's stages without `predict()`'s per-call setup: same
+  boxes, under 1 ms saved of 19.
+* Decoding the scoreboard pass in several runs at once, and seeking for fused
+  reads on several decoders: same frames, no faster (the decoder already uses
+  every core).
+
+What is left costs numbers that are not bit-identical, so each needs its own
+accuracy check before it is used: half precision for the bumper reader (its
+encoder is 2.3 times faster, a whole read about 1.4), detector batches, and
+TensorRT engines (not installed here).
+
 New results include `processing_stages_s`, also printed in the processing log,
 to distinguish decoding/tracking, identity, scoring, and other elapsed time.
 `closeup_wait` measures only the remaining wait after the main pass; close-up
