@@ -149,3 +149,182 @@ def test_encoder_hook_removed_on_error():
     with pytest.raises(ValueError, match='failed'):
         _recognize_with_memory(model, torch.ones(2, 3))
     assert not model.model.encoder._forward_hooks
+
+
+# ---- a match's frames worked on by several threads: the same results as one frame at a time ----------
+
+def _piece_frames(n=90, seed=3):
+    """Small frames with a few yellow balls flying over a grey field, and some that sit still."""
+    import cv2
+
+    rng = np.random.default_rng(seed)
+    balls = [(rng.uniform(10, 200), rng.uniform(20, 100), rng.uniform(-9, 9), rng.uniform(-7, 2), int(rng.integers(0, n - 20)))
+             for _ in range(14)]
+    frames = []
+    for k in range(n):
+        f = np.full((120, 220, 3), 90, np.uint8)
+        cv2.circle(f, (30, 100), 6, (0, 220, 255), -1)  # a piece on the floor: never moves
+        for x, y, vx, vy, k0 in balls:
+            if k0 <= k < k0 + 20:
+                d = k - k0
+                cv2.circle(f, (int(x + vx * d), int(y + vy * d + 0.35 * d * d)), 4, (0, 220, 255), -1)
+        frames.append(f)
+    return frames
+
+
+def _detector(lag):
+    from autoscout.vision.trajectories import LaunchDetector
+
+    d = LaunchDetector((18, 90, 110), (38, 255, 255), (0, 0, 220, 120), lag=lag)
+    d.online = False
+    return d
+
+
+@pytest.mark.parametrize("lag", [1, 2, 3])
+def test_parallel_blob_steps_match_one_frame_at_a_time(lag):
+    from autoscout.vision.trajectories import ParallelSteps
+
+    frames = _piece_frames()
+    cuts = {17, 18, 40, 71}  # frames skipped at a camera cut: the next frame starts over
+    plain, piped = _detector(lag), _detector(lag)
+    fed = []
+    with ThreadPoolExecutor(4) as pool:
+        steps = ParallelSteps(piped, pool, ahead=5)
+        steps.each = fed.append
+        for k, f in enumerate(frames):
+            if k in cuts:
+                plain.prev = None
+                steps.reset()
+                continue
+            plain.step(k / 30, f)
+            steps.step(k / 30, f)
+        steps.finish()
+    assert len(plain.blobs) > 50
+    assert piped.blobs == plain.blobs
+    assert [type(v) for b in piped.blobs for v in b] == [type(v) for b in plain.blobs for v in b]
+    # each frame's blobs were also handed on, in frame order, as the rows the saved array holds
+    assert np.array_equal(np.concatenate(fed), np.array(plain.blobs, dtype=np.float32).reshape(-1, 6))
+    assert all(len(set(rows[:, 0].tolist())) == 1 for rows in fed)
+
+
+def test_parallel_blob_steps_refuse_a_detector_that_links_as_it_goes():
+    from autoscout.vision.trajectories import LaunchDetector, ParallelSteps
+
+    with pytest.raises(ValueError):
+        ParallelSteps(LaunchDetector((18, 90, 110), (38, 255, 255), (0, 0, 220, 120)), None)
+
+
+def _flight_blobs(n=40, seed=5, rate=30.0):
+    """Blob rows (t, x, y, area, w, h) of balls thrown in arcs (60 px to the metre), several in the air at
+    once, with stray blobs and a gap with nothing in view."""
+    rng = np.random.default_rng(seed)
+    rows = []
+    for _ in range(n):
+        k0, x0, y0 = int(rng.integers(0, 260)), rng.uniform(100, 800), rng.uniform(300, 420)
+        vx, vy = rng.uniform(-240, 240), rng.uniform(-420, -260)
+        for d in range(int(rng.integers(9, 22))):
+            k = k0 + d
+            if 120 <= k < 131 or rng.random() < 0.06:  # nothing seen at all for a while; a frame missed
+                continue
+            h = d / rate
+            rows.append((k / rate, x0 + vx * h + rng.normal(0, 0.4), y0 + vy * h + 0.5 * 9.8 * 60 * h * h + rng.normal(0, 0.4),
+                         150.0 + rng.normal(0, 8), 14.0, 14.0))
+    for _ in range(150):  # strays, and slivers the size filter drops
+        rows.append((int(rng.integers(0, 280)) / rate, rng.uniform(0, 900), rng.uniform(0, 500),
+                     float(rng.choice([150.0, 12.0])), 14.0, float(rng.choice([14.0, 3.0]))))
+    rows.sort(key=lambda r: r[0])
+    return np.array(rows, dtype=np.float32)
+
+
+def _launch_dump(launches):
+    return [(l.to_dict(), l.pts) for l in launches]
+
+
+@pytest.mark.parametrize("rate, used", [(30.0, True), (12.0, False)])
+def test_launches_linked_frame_by_frame_are_extract_s(rate, used):
+    """Linking while the frames come in gives extract()'s launches; a wrong guess of the frame rate is
+    noticed at the end and the match is linked again the plain way."""
+    from autoscout.vision.launches import LaunchExtractor, StreamingExtractor
+
+    B = _flight_blobs()
+    plain = LaunchExtractor((0, 0, 900, 500))
+    want = plain.extract(B)
+    assert want  # there are flights to compare
+    ex = LaunchExtractor((0, 0, 900, 500))
+    stream = StreamingExtractor(ex, rate)
+    for t in np.unique(B[:, 0]):
+        stream.feed(B[B[:, 0] == t])
+    got = stream.finish(B)
+    assert stream.used is used
+    assert _launch_dump(got) == _launch_dump(want)
+    assert ex.stats == plain.stats and (ex.max_miss, ex.min_dur) == (plain.max_miss, plain.min_dur)
+
+
+def test_launches_fed_out_of_order_fall_back_to_extract():
+    from autoscout.vision.launches import LaunchExtractor, StreamingExtractor
+
+    B = _flight_blobs()
+    want = LaunchExtractor((0, 0, 900, 500)).extract(B)
+    stream = StreamingExtractor(LaunchExtractor((0, 0, 900, 500)), 30.0)
+    times = np.unique(B[:, 0])
+    for t in list(times[:40]) + [times[10]] + list(times[40:]):
+        stream.feed(B[B[:, 0] == t])
+    assert _launch_dump(stream.finish(B)) == _launch_dump(want) and stream.used is False
+
+
+def test_in_order_runs_jobs_first_in_first_out_and_holds_the_caller_back():
+    import time
+
+    from autoscout.workers import InOrder
+
+    line = InOrder("test", ahead=2)
+    seen, gate = [], threading.Event()
+    line(lambda: (gate.wait(5), seen.append(0)))
+    line(seen.append, 1)
+    late = threading.Thread(target=lambda: line(seen.append, 2))  # a third job: no room until one ends
+    late.start()
+    time.sleep(0.05)
+    assert late.is_alive() and seen == []
+    gate.set()
+    late.join(5)
+    line.wait()
+    assert seen == [0, 1, 2]
+    line.close()
+
+
+def test_in_order_raises_a_job_s_error_in_the_caller():
+    from autoscout.workers import InOrder
+
+    line = InOrder("test")
+    line(lambda: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        line.wait()
+    line(lambda: 1 / 0).exception()  # wait for it to fail
+    with pytest.raises(ZeroDivisionError):
+        line(print)  # the next job handed in reports it
+    line.close()
+
+
+def test_codec_read_from_the_file_without_starting_ffprobe(tmp_path, monkeypatch):
+    import cv2
+
+    from autoscout import video
+
+    path = tmp_path / "v.mp4"
+    w = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 30.0, (64, 48))
+    for _ in range(5):
+        w.write(np.zeros((48, 64, 3), np.uint8))
+    w.release()
+    monkeypatch.setattr(video.subprocess, "run", lambda *a, **k: pytest.fail("ffprobe started"))
+    assert video._codec(path) == "mpeg4"
+
+
+def test_codec_asks_ffprobe_about_a_file_opencv_cannot_name(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from autoscout import video
+
+    path = tmp_path / "v.webm"
+    path.write_bytes(b"not a video")
+    monkeypatch.setattr(video.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="av1\n"))
+    assert video._codec(path) == "av1"

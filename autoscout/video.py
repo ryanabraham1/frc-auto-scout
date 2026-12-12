@@ -74,7 +74,24 @@ def download(youtube_id: str, out_dir: Path | None = None, height: int = 720) ->
     raise RuntimeError(f"download failed for {youtube_id}: {last_err}")
 
 
+# What OpenCV's decoder calls the codecs it reads everywhere (its "fourcc"), as ffprobe names them.
+_OPENCV_CODECS = {"h264": "h264", "avc1": "h264", "x264": "h264", "hevc": "hevc", "hvc1": "hevc", "hev1": "hevc",
+                  "h265": "hevc", "mp4v": "mpeg4", "fmp4": "mpeg4", "xvid": "mpeg4", "divx": "mpeg4"}
+
+
 def _codec(path: Path) -> str:
+    """The video stream's codec, as ffprobe names it. A file OpenCV opens and names as one of the codecs
+    it decodes everywhere needs no ffprobe: starting that program can take many seconds (18 s on one
+    Windows PC, per match), and the answer is the same."""
+    cap = cv2.VideoCapture(str(path))
+    try:
+        if cap.isOpened():
+            code = int(cap.get(cv2.CAP_PROP_FOURCC))
+            name = "".join(chr((code >> 8 * i) & 0xFF) for i in range(4)).strip("\x00 ").lower()
+            if name in _OPENCV_CODECS:
+                return _OPENCV_CODECS[name]
+    finally:
+        cap.release()
     res = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name",
          "-of", "csv=p=0", str(path)], capture_output=True, text=True)

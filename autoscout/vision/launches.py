@@ -64,6 +64,119 @@ def fit_flight(P: np.ndarray):
     return cx, cy, float(np.sqrt(np.mean(res ** 2)))
 
 
+class _Linker:
+    """Step 1, one frame at a time: `feed` the kept blobs of each frame in time order, then `tracks`.
+    Linking a frame needs only the frames before it, so it can also run while a match is still being
+    read (StreamingExtractor)."""
+
+    def __init__(self, extractor: "LaunchExtractor"):
+        self.ex = extractor
+        self.live: list[_Trk] = []
+        self.done: list[_Trk] = []
+
+    def feed(self, t: float, D: np.ndarray) -> None:
+        ex = self.ex
+        vx0, vy0 = ex.view[0], ex.view[1]
+        live, done = self.live, self.done
+        # Empty frames aren't represented in B. Expire tracks before assignment,
+        # otherwise a camera cut can join unrelated balls seconds apart.
+        expired = [tr for tr in live if t - tr.pts[-1][0] > ex.max_gap]
+        done.extend(expired)
+        live = [tr for tr in live if t - tr.pts[-1][0] <= ex.max_gap]
+        if live and len(D):
+            cost = np.full((len(live), len(D)), 1e9)
+            flow = ex._flow(live) if ex.flow else None
+            for i, tr in enumerate(live):
+                px, py = tr.predict(t)
+                ppm = ex.ppm(px + vx0, py + vy0)
+                gate_m = ex.gate_est if len(tr.pts) >= 3 else ex.gate_new
+                if flow is not None and len(tr.pts) == 1:
+                    v = ex._flow_at(flow, tr.pts[-1][1], tr.pts[-1][2], 1.5 * ppm)
+                    if v is not None:  # moving with the volley around it: predict like an established track
+                        h = t - tr.pts[-1][0]
+                        px, py = px + v[0] * h, py + v[1] * h
+                        gate_m = 0.5 * (ex.gate_est + ex.gate_new)
+                gate = gate_m * ppm + 6 * (tr.miss + 1)
+                d = np.hypot(D[:, 1] - px, D[:, 2] - py)
+                ok = d < gate
+                # Similar-sized crossing balls should keep their own trajectories.
+                ratio = np.maximum(D[:, 3], 1) / max(tr.pts[-1][3], 1)
+                cost[i, ok] = d[ok] + 3.0 * np.abs(np.log(ratio[ok]))
+            ri, ci = linear_sum_assignment(cost)
+            used_t, used_d = set(), set()
+            for i, j in zip(ri, ci):
+                if cost[i, j] < 1e9:
+                    live[i].pts.append(tuple(D[j]))
+                    live[i].miss = 0
+                    used_t.add(i)
+                    used_d.add(j)
+        else:
+            used_t, used_d = set(), set()
+        nxt = []
+        for i, tr in enumerate(live):
+            if i not in used_t:
+                tr.miss += 1
+            (done if tr.miss > ex.max_miss else nxt).append(tr)
+        live = nxt
+        for j in range(len(D)):
+            if j not in used_d:
+                live.append(_Trk([tuple(D[j])]))
+        self.live = live
+
+    def tracks(self) -> list[_Trk]:
+        return self.done + self.live
+
+
+class StreamingExtractor:
+    """extract(), with the linking done frame by frame while the blobs are still being found.
+
+    Linking is most of an extraction and needs nothing from later frames, except one knob: how many
+    frames a track may go unseen, which extract() takes from the frame rate of all the blobs. It is
+    guessed here from the video's frame rate, and `finish` checks the guess (and the frame-by-frame
+    blob filter) against what extract() works out from the whole match. When either differs the match is
+    linked again the plain way, so the result is always extract()'s."""
+
+    def __init__(self, extractor: "LaunchExtractor", frame_rate: float):
+        import copy
+
+        self.real = extractor
+        self.guess = max(2, int(round(0.09 * frame_rate))) if extractor.max_miss is None else extractor.max_miss
+        self.ex = copy.copy(extractor)  # links with the guess; `extractor` keeps its knobs unset until finish
+        self.ex.max_miss, self.ex.stats = self.guess, {}
+        self.linker = _Linker(self.ex)
+        self.kept: list[np.ndarray] = []  # the blobs linked, frame by frame
+        self.last = None  # time of the last frame fed
+        self.used = None  # after finish: whether the links made frame by frame were the ones used
+        self.in_order = True
+
+    def feed(self, rows: np.ndarray) -> None:
+        """One frame's blobs: (n, 6) float32 rows (t, x, y, area, w, h), all with the same t."""
+        B = np.asarray(rows, dtype=np.float64)
+        B = B[np.isfinite(B).all(axis=1)]
+        if not len(B) or not self.in_order:
+            return
+        t = B[0, 0]
+        if (self.last is not None and t <= self.last) or (B[:, 0] != t).any():
+            self.in_order = False  # extract() sorts by time; frame by frame cannot
+            return
+        self.last = t
+        B = self.ex.filter_blobs(B)
+        if len(B):
+            self.kept.append(B)
+            self.linker.feed(t, B)
+
+    def finish(self, blobs: np.ndarray) -> list[Launch]:
+        """extract(blobs), where `blobs` holds every frame fed. Uses the links made so far when they are
+        the ones extract() would make."""
+        real = self.real
+        B = real.prepare(blobs)
+        if B is None:
+            return []
+        linked = np.concatenate(self.kept) if self.kept else np.zeros((0, 6))
+        self.used = bool(self.in_order and real.max_miss == self.guess and np.array_equal(B, linked))
+        return real.flights(self.linker.tracks() if self.used else real.link(B))
+
+
 class LaunchExtractor:
     def __init__(self, view, cal=None, field_model=None, targets: dict | None = None):
         """targets: name -> (x, y, radius_px) full-frame image location of scoring openings."""
@@ -124,60 +237,15 @@ class LaunchExtractor:
 
     # ---- 1. linking ---------------------------------------------------------------------------
     def link(self, B: np.ndarray) -> list[_Trk]:
-        vx0, vy0 = self.view[0], self.view[1]
         order = np.argsort(B[:, 0], kind="stable")
         B = B[order]
         times = np.unique(B[:, 0])
         idx = np.searchsorted(B[:, 0], times)
         idx = np.r_[idx, len(B)]
-        live: list[_Trk] = []
-        done: list[_Trk] = []
+        linker = _Linker(self)
         for k, t in enumerate(times):
-            D = B[idx[k]: idx[k + 1]]
-            # Empty frames aren't represented in B. Expire tracks before assignment,
-            # otherwise a camera cut can join unrelated balls seconds apart.
-            expired = [tr for tr in live if t - tr.pts[-1][0] > self.max_gap]
-            done.extend(expired)
-            live = [tr for tr in live if t - tr.pts[-1][0] <= self.max_gap]
-            if live and len(D):
-                cost = np.full((len(live), len(D)), 1e9)
-                flow = self._flow(live) if self.flow else None
-                for i, tr in enumerate(live):
-                    px, py = tr.predict(t)
-                    ppm = self.ppm(px + vx0, py + vy0)
-                    gate_m = self.gate_est if len(tr.pts) >= 3 else self.gate_new
-                    if flow is not None and len(tr.pts) == 1:
-                        v = self._flow_at(flow, tr.pts[-1][1], tr.pts[-1][2], 1.5 * ppm)
-                        if v is not None:  # moving with the volley around it: predict like an established track
-                            h = t - tr.pts[-1][0]
-                            px, py = px + v[0] * h, py + v[1] * h
-                            gate_m = 0.5 * (self.gate_est + self.gate_new)
-                    gate = gate_m * ppm + 6 * (tr.miss + 1)
-                    d = np.hypot(D[:, 1] - px, D[:, 2] - py)
-                    ok = d < gate
-                    # Similar-sized crossing balls should keep their own trajectories.
-                    ratio = np.maximum(D[:, 3], 1) / max(tr.pts[-1][3], 1)
-                    cost[i, ok] = d[ok] + 3.0 * np.abs(np.log(ratio[ok]))
-                ri, ci = linear_sum_assignment(cost)
-                used_t, used_d = set(), set()
-                for i, j in zip(ri, ci):
-                    if cost[i, j] < 1e9:
-                        live[i].pts.append(tuple(D[j]))
-                        live[i].miss = 0
-                        used_t.add(i)
-                        used_d.add(j)
-            else:
-                used_t, used_d = set(), set()
-            nxt = []
-            for i, tr in enumerate(live):
-                if i not in used_t:
-                    tr.miss += 1
-                (done if tr.miss > self.max_miss else nxt).append(tr)
-            live = nxt
-            for j in range(len(D)):
-                if j not in used_d:
-                    live.append(_Trk([tuple(D[j])]))
-        return done + live
+            linker.feed(t, B[idx[k]: idx[k + 1]])
+        return linker.tracks()
 
     @staticmethod
     def _flow(live: list) -> np.ndarray | None:
@@ -351,21 +419,28 @@ class LaunchExtractor:
 
     # ---- main ---------------------------------------------------------------------------------------
     def extract(self, blobs: np.ndarray) -> list[Launch]:
+        B = self.prepare(blobs)
+        return [] if B is None else self.flights(self.link(B))
+
+    def prepare(self, blobs: np.ndarray) -> np.ndarray | None:
+        """The blobs worth linking (None when there are none), with the frame-rate knobs set from them."""
         self.stats = {}
         if blobs is None or len(blobs) == 0:
-            return []
+            return None
         B = np.asarray(blobs, dtype=np.float64)
         B = B[np.isfinite(B).all(axis=1)]
         if not len(B):
-            return []
+            return None
         ts = np.unique(B[:, 0])
         fps = 1.0 / float(np.median(np.diff(ts))) if len(ts) > 2 else 30.0
         if self.max_miss is None:
             self.max_miss = max(2, int(round(0.09 * fps)))
         if self.min_dur is None:
             self.min_dur = max(0.08, 4.0 / fps)
-        B = self.filter_blobs(B)
-        tracks = self.link(B)
+        return self.filter_blobs(B)
+
+    def flights(self, tracks: list[_Trk]) -> list[Launch]:
+        """Launches from linked tracks (steps 2-6)."""
         # Occlusion can leave both halves shorter than the flight minimum. Join
         # their measured fragments before rejecting them for being too short.
         fragments = [(tr.arr(), fit_flight(tr.arr())) for tr in tracks if len(tr.pts) >= 3]

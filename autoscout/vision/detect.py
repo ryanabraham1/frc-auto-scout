@@ -284,8 +284,14 @@ class PersonVeto:
     def __call__(self, image: np.ndarray, dets: list[Det]) -> list[Det]:
         if not dets:
             return dets
-        ppl = self.people(image)
-        return [d for d in dets if not any(is_person_box(d, p) for p in ppl)]
+        return self.drop(dets, self.people(image))
+
+    @staticmethod
+    def drop(dets: list[Det], people: list[Det]) -> list[Det]:
+        """`dets` without the ones that are `people` (found ahead of time, or beside the robot detector)."""
+        if not dets:
+            return dets
+        return [d for d in dets if not any(is_person_box(d, p) for p in people)]
 
 
 @lru_cache(maxsize=2)

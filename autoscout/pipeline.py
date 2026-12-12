@@ -7,6 +7,7 @@ import re
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -27,8 +28,9 @@ from .vision.fused_reads import add_fused_reads
 from .vision.bumper_ocr import reader
 from .vision.tracker import FAINT_CONF, WEAK_CONF, RobotTracker
 from .vision.element_changes import HZ as HZ_ELEMENTS, ElementWatcher, element_region
-from .vision.launches import LaunchExtractor
-from .vision.trajectories import Launch, LaunchDetector
+from .vision.launches import LaunchExtractor, StreamingExtractor
+from .vision.trajectories import Launch, LaunchDetector, ParallelSteps
+from .workers import InOrder
 
 RESULTS_DIR = config.DATA_DIR / "results"
 AUX_CONF = 0.15  # robot detection threshold in close-up views
@@ -166,6 +168,51 @@ def _event_matches(tba: TBA, m: MatchInfo) -> list[MatchInfo]:
     return [x for x in ms if PRIOR_MATCH_KEYS is None or x.key in PRIOR_MATCH_KEYS or x.key == m.key]
 
 
+
+class _FrameLine:
+    """The threads a tracked frame passes through (see the frame loop in _process).
+
+    The wide detector, the people detector and the close-up cameras each look at a frame on a thread of
+    their own; `tracked` then gives the frame to the tracker, one frame at a time in frame order; bumper
+    reads follow on `reads`. `pieces` works out the airborne pieces of every frame. Each step holds back
+    the ones before it once a few frames wait, so memory stays at a handful of frames.
+
+    The models share one GPU and gain little from running side by side (measured: under a tenth). What
+    the line buys is that decoding, the airborne pieces and the tracker no longer wait for the models,
+    nor the models for them."""
+
+    def __init__(self, own_closeups: bool, ahead: int = 6):
+        import os
+
+        self.wide = InOrder("wide-detector", ahead)
+        self.people = InOrder("people-detector", ahead)
+        # a close-up detector that could not be copied shares the wide shot's model, and so its thread
+        self.closeups = InOrder("closeup-detector", ahead) if own_closeups else self.wide
+        self.tracked = InOrder("tracker", ahead)
+        self.reads = InOrder("bumper-reader", 4 * ahead)
+        self.launches = InOrder("launch-linker", 512)  # a frame's few blobs each: cheap to let wait
+        self.pieces = ThreadPoolExecutor(max(2, min(6, (os.cpu_count() or 4) // 3)), thread_name_prefix="pieces")
+
+    def robot_frame(self, t, frame, aux_frame, view, cal_now, det, veto, look, wide_boxes, track) -> None:
+        from .vision.tracker import FAINT_CONF
+
+        found = self.wide(det, view, conf=FAINT_CONF)
+        # people are looked for only where the detector found something to veto, as one frame at a time does
+        people = self.people(lambda: veto.people(view) if found.result() else [])
+        looked = self.closeups(look, frame, aux_frame, t) if look is not None else None
+
+        def job():
+            af, seen = looked.result() if looked is not None else (aux_frame, None)
+            track(t, frame, af, wide_boxes(frame, found.result(), people.result()), seen, cal_now)
+
+        self.tracked(job)
+
+    def close(self) -> None:
+        for step in (self.wide, self.people, self.closeups, self.tracked, self.reads, self.launches):
+            step.close()
+        self.pieces.shutdown(wait=True, cancel_futures=True)
+
+
 def process_match(match_key: str, opts: Options | None = None, tba: TBA | None = None,
                   video_path: str | None = None, detector: RobotDetector | None = None) -> dict:
     opts = opts or Options()
@@ -179,13 +226,14 @@ def process_match(match_key: str, opts: Options | None = None, tba: TBA | None =
 
     prog = Progress(match_key)
     try:
-        return _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin, fm, prog)
+        with ExitStack() as cleanup:
+            return _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin, fm, prog, cleanup)
     except Exception as e:
         prog.done(error=str(e)[:300])
         raise
 
 
-def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin, fm, prog):
+def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin, fm, prog, cleanup):
     stage_timings = {}
     stage_started = time.perf_counter()
 
@@ -300,9 +348,53 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
             if len(aims) > 1:
                 log(f"close-up camera {name} was moved during the match: at " + ", ".join(f"{a['t']:.0f}s" for a in aims[1:]))
     # the panels are looked at while the wide shot is: with their own copy of the model, in their own thread
-    closeup_pool = ThreadPoolExecutor(1) if closeups is not None and closeups.own_detector() else None
+    own_closeups = closeups is not None and closeups.own_detector()
     wide_watch = MoveWatch(cal, own_ref)
     faint_static = StaticSuppressor(frac=plugin.static_frac, expected_frames=static.expected_frames)  # faint furniture
+
+    def wide_boxes(frame, found, people):
+        """The wide shot's robot boxes in frame pixels, from what the detector found in the view: people
+        and the field's own furniture taken out, each box given its alliance."""
+        dets = PersonVeto.drop(found, people)
+        dets = [d for d in dets if d.conf >= WEAK_CONF or not is_ghost(d, wide_ghosts)]
+        for d in dets:
+            d.x0 += x; d.x1 += x; d.y0 += y; d.y1 += y
+            if not d.alliance:
+                d.alliance, _ = alliance_from_pixels(frame, d)
+        return dets
+
+    def look(frame, aux_frame, t):
+        """(the close-up panels put where the event's layout has them, what the close-up cameras saw)."""
+        af = normalize_aux(frame) if aux_frame is None else aux_frame
+        return af, closeups.detect(af, t)
+
+    def track(t, frame, aux_frame, dets, seen, cal_now):
+        """One tracked frame. Called in frame order: the tracker and the suppressors count frames."""
+        tracker.cal = cal_now
+        # weak ones only extend tracked robots; faint ones only join two sightings of one robot
+        firm = [d for d in dets if d.alliance and d.conf >= WEAK_CONF]
+        tracker.update(t, frame if aux_frame is None else aux_frame, static(firm),
+                       closeups=(lambda wide, xy: closeups.sightings(wide, xy, seen)) if closeups is not None else None,
+                       faint=faint_static([d for d in dets if not (d.alliance and d.conf >= WEAK_CONF)]))
+
+    # Decoding, the pieces in the air, the robot detector, the people detector, the close-up cameras, the
+    # tracker and the bumper reader each wait on something else (a CPU core, the GPU, Python), so each
+    # gets a thread and a frame moves down the line: the same work on the same frames in the same order,
+    # without every frame waiting for all of it. The debug video draws the tracker's state on each frame
+    # as it is decoded, so it keeps to one frame at a time.
+    line = None if opts.debug_video else _FrameLine(own_closeups)
+    if line is not None:
+        cleanup.callback(line.close)  # its threads end with the match, however the match ends
+        tracker.reads_later = line.reads
+        steps = {name: ParallelSteps(L, line.pieces) for name, L in launchers.items()}
+    # pieces in the air are linked into flights as their frames come in, where the frames are not held up
+    extractor = LaunchExtractor(lview, cal, fm, targets=launch_targets(cal, fm))
+    linking = {}
+    if line is not None:
+        for name, st in steps.items():
+            linking[name] = StreamingExtractor(extractor, fps / launch_step)
+            st.each = lambda rows, feed=linking[name].feed: line.launches(feed, rows)
+    cal_now = cal
     cut = False
     n_frames = n_cut = 0
     finish_stage("model_and_tracking_setup")
@@ -314,12 +406,14 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
                 cut = view_similarity(frame, own_ref, cal.view) < 0.45
             if cut:
                 n_cut += 1
-                for L in launchers.values():
+                for name, L in launchers.items():
                     L.prev = None
+                    if line is not None:
+                        steps[name].reset()
                 continue
             if (moved := wide_watch.check(t, frame)) is not None:
                 # robots are placed with the calibration that fits from here on (their boxes stay frame pixels)
-                tracker.cal = moved
+                cal_now = moved
                 log(f"wide camera moved {wide_watch.moves[-1][1]:.0f} px during the match, at {t:.0f}s: robot positions follow it")
             aux_frame = None  # the close-up panels put where the event's layout has them: only when used
             if watcher is not None:
@@ -327,29 +421,18 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
                 watcher.step(t, aux_frame)
             view = frame[y: y + h, x: x + w]
             lv = frame[lview[1]: lview[1] + lview[3], lview[0]: lview[0] + lview[2]]
-            for L in launchers.values():
-                L.step(t, lv)
+            for name, L in launchers.items():
+                (L if line is None else steps[name]).step(t, lv)
             if (i * launch_step) % robot_every < launch_step:
-                seen = None
-                if closeups is not None:
-                    def look(frame=frame, aux_frame=aux_frame, t=t):
-                        af = normalize_aux(frame) if aux_frame is None else aux_frame
-                        closeups.detect(af, t)
-                        return af
-                    seen = closeup_pool.submit(look) if closeup_pool is not None else look
-                # weak ones only extend tracked robots; faint ones only join two sightings of one robot
-                dets = veto(view, det(view, conf=FAINT_CONF))
-                dets = [d for d in dets if d.conf >= WEAK_CONF or not is_ghost(d, wide_ghosts)]
-                for d in dets:
-                    d.x0 += x; d.x1 += x; d.y0 += y; d.y1 += y
-                    if not d.alliance:
-                        d.alliance, _ = alliance_from_pixels(frame, d)
-                aux_frame = frame if seen is None and aux_frame is None else aux_frame
-                if seen is not None:
-                    aux_frame = seen.result() if closeup_pool is not None else seen()
-                firm = [d for d in dets if d.alliance and d.conf >= WEAK_CONF]
-                tracker.update(t, aux_frame, static(firm), closeups=closeups.sightings if closeups is not None else None,
-                               faint=faint_static([d for d in dets if not (d.alliance and d.conf >= WEAK_CONF)]))
+                if line is None:
+                    seen = None
+                    if closeups is not None:
+                        aux_frame, seen = look(frame, aux_frame, t)
+                    found = det(view, conf=FAINT_CONF)
+                    track(t, frame, aux_frame, wide_boxes(frame, found, veto.people(view) if found else []), seen, cal_now)
+                else:
+                    line.robot_frame(t, frame, aux_frame, view, cal_now, det, veto, look if closeups is not None else None,
+                                     wide_boxes, track)
             if writer is not None:
                 vis = view.copy()
                 for tid, al, b in tracker.live_boxes(t):
@@ -364,8 +447,10 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
                 ph, rem = clock.phase(t)
                 cv2.putText(vis, f"{ph} {rem:5.1f}", (10, 30), 0, 1.0, (255, 255, 255), 2)
                 writer.write(vis)
-    if closeup_pool is not None:
-        closeup_pool.shutdown()
+    if line is not None:
+        for st in steps.values():
+            st.finish()
+        line.tracked.wait()  # every frame is in the tracker; bumper reads may still be running
     finish_stage("frames")
     if writer is not None:
         writer.release()
@@ -373,10 +458,11 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     blobs = {k: np.array(L.blobs, dtype=np.float32).reshape(-1, 6) for k, L in launchers.items()}
     np.savez_compressed(RESULTS_DIR / f"{match_key}_blobs.npz", **blobs, view=np.array(lview))
-    extractor = LaunchExtractor(lview, cal, fm, targets=launch_targets(cal, fm))
+    if line is not None:
+        line.launches.wait()
     launches = {}
     for name, B in blobs.items():
-        launches[name] = extractor.extract(B)
+        launches[name] = linking[name].finish(B) if name in linking else extractor.extract(B)
         launchers[name].rejected_ground = extractor.stats.get("not_ballistic", 0)
     log(f"frames {n_frames} (camera cuts skipped {n_cut}); launches " +
         ", ".join(f"{k}={len(v)} ({sum(l.n_pieces for l in v):.0f} pieces)" for k, v in launches.items()) +
@@ -393,6 +479,10 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     if aux_reads:
         log(f"close-up views: {len(aux_reads)} team reads")
     prog.update("identity", 0.5, "labelling robots with teams", force=True)
+    if line is not None:
+        tracker.wait_reads()  # they ran on behind the tracker, through the launch extraction too
+        line.close()
+        tracker.reads_later = None
     tracker.embed()
     tracker.finalize(aux_reads, lambda p, view: fm.dist_to_element(p, view) if view in fm.elements else None,
                      aux_boxes=aux_boxes, cams=closeup_calibration(m.event_key) if CALIBRATED_IDENTITY else None,

@@ -185,6 +185,10 @@ class RobotTracker:
         self.read_spans: dict = {}  # slot -> [[from, to], ...] video times its robot's number was read (paths.py)
         self._honor_anchors = False  # clear bumper reads carry ANCHOR_COST only during the repair pass
         self.spare: list = []  # boxes no tracklet took: (t, x, y, box, alliance, view, conf)
+        # Bumper reads are only used once the match has played (finalize), and they are the slowest part
+        # of an update. Set to a workers.InOrder, each frame's reads run behind the tracker on its thread,
+        # in frame order; `wait_reads` before anything looks at them. None: read inside update.
+        self.reads_later = None
 
     # ---- stage 1: tracklets ----------------------------------------------------------------
     def _is_solid_skirt(self, d: Det) -> bool:
@@ -338,10 +342,15 @@ class RobotTracker:
         # bumper reads (batched: every robot due for a read in this frame at once)
         due = [tr for tr in self.active if tr.obs[-1][0] == t and t - tr.last_read >= READ_EVERY
                and tr.obs[-1][3][2] - tr.obs[-1][3][0] >= 24]
-        for tr, got in zip(due, read_team_numbers_many(frame, [tr.obs[-1][3] for tr in due], self.all_teams)):
-            for team, v in got.items():
-                tr.reads[team] = tr.reads.get(team, 0.0) + v
-                tr.read_log.append((t, team, v))
+
+        def read(boxes=[tr.obs[-1][3] for tr in due]):
+            for tr, got in zip(due, read_team_numbers_many(frame, boxes, self.all_teams)):
+                for team, v in got.items():
+                    tr.reads[team] = tr.reads.get(team, 0.0) + v
+                    tr.read_log.append((t, team, v))
+
+        if due:
+            read() if self.reads_later is None else self.reads_later(read)
         for tr in due:
             o = tr.obs[-1]
             tr.last_read = t
@@ -354,6 +363,11 @@ class RobotTracker:
                     th = frame[max(0, y0 - m): y1 + m, max(0, x0 - m): x1 + m]
                     tr.thumb = cv2.resize(th, (max(1, int(th.shape[1] * 160 / th.shape[0])), 160))
                     tr.thumb_area = (x1 - x0) * (y1 - y0)
+
+    def wait_reads(self) -> None:
+        """Until every bumper read handed to `reads_later` is in its tracklet."""
+        if self.reads_later is not None:
+            self.reads_later.wait()
 
     def _confirm_weak(self, t, frame, dets, foot, used, live) -> None:
         """Start a robot from weak boxes that keep agreeing with each other."""

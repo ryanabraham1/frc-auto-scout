@@ -15,7 +15,7 @@ wide camera would see it, so one robot seen by two cameras lands on one spot.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -350,7 +350,9 @@ class Closeups:
         self.detector = RobotDetector(self.detector.weights, conf=self.detector.conf, imgsz=self.detector.imgsz)
         return True
 
-    def detect(self, frame: np.ndarray, t: float = 0.0) -> None:
+    def detect(self, frame: np.ndarray, t: float = 0.0) -> tuple:
+        """Find the robots in each panel of `frame`. Returns what was seen, for `sightings`: the caller
+        that looks at the next frame before the tracker has used this one passes it back in."""
         self.dets = {}
         live = []
         for v in self.views:
@@ -374,9 +376,14 @@ class Closeups:
                 d.x0 += v.rect[0]; d.x1 += v.rect[0]; d.y0 += v.rect[1]; d.y1 += v.rect[1]
                 keep.append(d)
             self.dets[v.name] = self.static[v.name](keep)
+        # the cameras as they were aimed for this frame (`at` re-aims them for the next)
+        self.seen = ([replace(v) for v in self.views], self.dets)
+        return self.seen
 
-    def sightings(self, wide: list[Det], wide_xy) -> list[Det]:
-        out = closeup_sightings(self.views, self.dets, wide, wide_xy, self.wide_centre)
+    def sightings(self, wide: list[Det], wide_xy, seen: tuple | None = None) -> list[Det]:
+        """`seen`: what `detect` returned for the frame (default: the last frame looked at)."""
+        views, dets = seen if seen is not None else (self.views, self.dets)
+        out = closeup_sightings(views, dets, wide, wide_xy, self.wide_centre)
         self.used += len(out)
         return out
 

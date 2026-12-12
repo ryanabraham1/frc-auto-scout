@@ -7,6 +7,7 @@ A track that rises before falling is a launch; its first point is the release lo
 """
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, field
 
 import cv2
@@ -84,6 +85,7 @@ class LaunchDetector:
         self.min_area = min_area
         self.piece_area_fn = piece_area_fn  # (x, y) full-frame -> expected blob area of one piece
         self.kernel = np.ones((5, 5), np.uint8)
+        self._open = np.ones((2, 2), np.uint8)
         self.ignore = None  # mask of regions to ignore (e.g. people/crowd); view coords
         self.cal = cal
         self.fm = field_model
@@ -104,8 +106,42 @@ class LaunchDetector:
         # LaunchExtractor over self.blobs), and linking every frame costs more than finding blobs
         self.online = True
 
+    def mask(self, frame_view: np.ndarray) -> np.ndarray:
+        """Piece-coloured pixels of one frame."""
+        return cv2.inRange(cv2.cvtColor(frame_view, cv2.COLOR_BGR2HSV), self.lo, self.hi)
+
+    def moving(self, m: np.ndarray, ref: np.ndarray) -> list[tuple]:
+        """[(x, y, area, w, h)] of the pieces in mask `m` that are not where `ref` (an earlier mask, or
+        the background) has piece colour. Reads nothing that changes while a match is processed, so
+        frames can be worked out side by side (ParallelSteps)."""
+        mv = cv2.bitwise_and(m, cv2.bitwise_not(cv2.dilate(ref, self.kernel)))
+        # Differencing finds motion, but its centroid is the leading crescent of
+        # an overlapping ball. Recover the whole current component so slow balls
+        # near their apex keep their size and trajectory. Large connected colour
+        # regions (graphics, shirts, piles) cannot grow from a tiny motion seed.
+        seeded = cv2.findNonZero(mv)
+        if seeded is None:
+            return []  # nothing moved: no component has a seed
+        _, labels, stats, _ = cv2.connectedComponentsWithStats(m)
+        seeded = seeded.reshape(-1, 2)
+        seeds = np.bincount(labels[seeded[:, 1], seeded[:, 0]], minlength=len(stats))
+        area = stats[:, cv2.CC_STAT_AREA]
+        active = (seeds >= 2) & (seeds >= 0.05 * area) & (area <= 4096)
+        active[0] = False
+        # Only the components that moved are drawn, each inside its own box: a handful of small
+        # patches, where relabelling every pixel of the picture cost more than the rest of the step.
+        mv = np.zeros_like(m)
+        for i in np.flatnonzero(active):
+            x, y, w, h = stats[i, :4]
+            mv[y: y + h, x: x + w][labels[y: y + h, x: x + w] == i] = 255
+        mv = cv2.morphologyEx(mv, cv2.MORPH_OPEN, self._open)
+        if self.ignore is not None:
+            mv[self.ignore > 0] = 0
+        n, _, st, c = cv2.connectedComponentsWithStats(mv)
+        return [(c[i][0], c[i][1], st[i, 4], st[i, 2], st[i, 3]) for i in range(1, n) if st[i, 4] >= self.min_area]
+
     def step(self, t: float, frame_view: np.ndarray) -> None:
-        m = cv2.inRange(cv2.cvtColor(frame_view, cv2.COLOR_BGR2HSV), self.lo, self.hi)
+        m = self.mask(frame_view)
         if self.prev is None:  # reset (start or after a camera cut)
             self.history = []
             self.bg_hist, self.bg_count = [], None
@@ -126,26 +162,11 @@ class LaunchDetector:
             if len(self.history) <= self.lag:
                 return
             ref = self.history.pop(0)
-        mv = cv2.bitwise_and(m, cv2.bitwise_not(cv2.dilate(ref, self.kernel)))
-        # Differencing finds motion, but its centroid is the leading crescent of
-        # an overlapping ball. Recover the whole current component so slow balls
-        # near their apex keep their size and trajectory. Large connected colour
-        # regions (graphics, shirts, piles) cannot grow from a tiny motion seed.
-        _, labels, stats, _ = cv2.connectedComponentsWithStats(m)
-        seeds = np.bincount(labels[mv > 0], minlength=len(stats))
-        area = stats[:, cv2.CC_STAT_AREA]
-        active = (seeds >= 2) & (seeds >= 0.05 * area) & (area <= 4096)
-        active[0] = False
-        mv = np.where(active[labels], 255, 0).astype(np.uint8)
-        mv = cv2.morphologyEx(mv, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
-        if self.ignore is not None:
-            mv[self.ignore > 0] = 0
-        n, _, st, c = cv2.connectedComponentsWithStats(mv)
-        keep = [i for i in range(1, n) if st[i, 4] >= self.min_area]
-        for i in keep:
-            self.blobs.append((t, c[i][0], c[i][1], st[i, 4], st[i, 2], st[i, 3]))
+        found = self.moving(m, ref)
+        for x, y, a, w, h in found:
+            self.blobs.append((t, x, y, a, w, h))
         if self.online:
-            self._associate(t, [(c[i][0], c[i][1], st[i, 4]) for i in keep])
+            self._associate(t, [(x, y, a) for x, y, a, _w, _h in found])
 
     def _associate(self, t, dets):
         live = self.tracks
@@ -307,3 +328,47 @@ class LaunchDetector:
             if np.median(sp) > 9.0:
                 return True
         return False
+
+
+class ParallelSteps:
+    """LaunchDetector.step with each frame's work done on worker threads.
+
+    A frame's mask depends on that frame alone, and its moving pieces on two masks, so frames need not
+    wait for each other. The blobs still join `detector.blobs` in frame order, exactly as step() leaves
+    them. Not for a detector that links tracks as it goes (`online`) or keeps a background
+    (`bg_frames`): those carry more from frame to frame than the last few masks."""
+
+    def __init__(self, detector: LaunchDetector, pool, ahead: int = 32):
+        if detector.online or detector.bg_frames:
+            raise ValueError("ParallelSteps needs a detector with online and bg_frames off")
+        self.detector, self.pool, self.ahead = detector, pool, ahead
+        self.masks: deque = deque()  # masks being worked out since the last reset (at most `lag`)
+        self.each = None  # called with each frame's blobs, in frame order: (n, 6) float32 rows, n > 0
+        self.pending: deque = deque()  # (t, the frame's blobs being worked out), oldest first
+
+    def reset(self) -> None:
+        """A camera cut: the next frame starts over, as `detector.prev = None` does for step()."""
+        self.masks.clear()
+
+    def step(self, t: float, frame_view: np.ndarray) -> None:
+        d = self.detector
+        m = self.pool.submit(d.mask, frame_view)
+        self.masks.append(m)
+        if len(self.masks) > d.lag:
+            ref = self.masks.popleft()
+            # both masks were queued before this job, and a mask job waits for nothing: no deadlock
+            self.pending.append((t, self.pool.submit(lambda: d.moving(m.result(), ref.result()))))
+        while self.pending and (len(self.pending) > self.ahead or self.pending[0][1].done()):
+            self._collect()
+
+    def _collect(self) -> None:
+        t, job = self.pending.popleft()
+        rows = [(t, x, y, a, w, h) for x, y, a, w, h in job.result()]
+        self.detector.blobs.extend(rows)
+        if rows and self.each is not None:
+            self.each(np.array(rows, dtype=np.float32).reshape(-1, 6))
+
+    def finish(self) -> None:
+        """Wait for every frame handed in; `detector.blobs` is complete after this."""
+        while self.pending:
+            self._collect()
