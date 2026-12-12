@@ -79,6 +79,46 @@ the 2025 plugin grew them late, on top of older logic that did worse.
   93-95% (equal split about 80%), 2025 coral 80-88% (equal split 70-72%). The 2025 sim is held back by
   our detectors on rendered robots and coral (right robot about 65% of the time, a third of filled
   branches read), not by the credit logic; real matches remain the measure.
+- **Grade on a sim that looks like the stream, set up like a new event.** December 2026: the same
+  detectors on the sim's broadcast-studio render (stream camera layout, lens, blur, H.264) went from
+  80-88% coral to 89-95% and from 62-66% to 70-72% of moments on the right robot, so most of the old
+  gap was the old render's look. With the position and box-size fixes below, the right robot including
+  coasting is 91-95% of the match and coral credit 87-92% (two matches: a play or two either way). `scripts/sim/broadcastcap.mjs` films it; `calibrate2025.py` calibrates
+  it from the picture as a new event is (AprilTags plus clicked tag centres: only 2-4 decode per
+  camera, as at 2025casj); `event2025.sh` processes and grades. Render from a frozen copy of the sim:
+  an edit to the sim reloads the page and kills the capture.
+- **Measure where the robot is, not where its box ends.** A box's bottom edge is the robot's near
+  bumper, so its floor point sits short of the robot toward the camera. How far depends on the floor
+  calibration (0.40 m on an AprilTag-only calibration, 0.15 m on 2025casj's hand-placed one), so
+  measure it per event, where the official record pins a robot down: the robot at a scoring location
+  when FMS says its piece landed (`scripts/fit_foot_depth.py`, `tracker.foot_depth`). On the sim that
+  found the same 0.40 m the ground truth gives, and the median position error fell from 0.41 m to 0.12 m.
+  Measure it before anything else is fitted to wide-shot positions: the close-up cameras' floor maps are
+  fitted to them, and a map made before the change puts every close-up bumper read 0.4 m off its robot
+  (`tracker.at_event_depth` moves saved positions to the current depth; `event2025.sh` has the order).
+- **A box too big to be one robot is not one.** A low-confidence detector box round the refs,
+  volunteers and scoring table at the near rail, cut off by the bottom of the view, got a team number
+  (2/3 of the sim's wrongly placed positions). The 3D camera says how big a robot can look where a box
+  stands (`tracker._robot_sized`); on 103,357 real 2025casj boxes none were 1.5x that, and two real
+  matches reprocessed with the check came out identical.
+- **Check a fixed camera's lens before trusting its 3D.** The REEF close-ups are action cameras with a
+  strong barrel lens. Solved as pinholes they fit the tags to 1.7 px yet sit 1.6 m low, so anything
+  well off the tags (coral height, robots at the panel edges) maps wrong. Fit the lens (k1, k2) for
+  close-ups, or keep to what sits near the tags. On the sim, bumper reads placed through these
+  close-ups' floor maps put more track on the wrong robot (2.2-3.3% of observations without them,
+  3.9-4.2% with them).
+- **Grade tracking the way it is used, and find out which stage failed.** Count positions the tracker
+  coasted through (right place, robot hidden) as well as seen ones: on the sim that is 91-95% of the
+  match on the right robot, not 70%. Then split the misses by stage against the truth: no detection,
+  a detection that is not a robot, a track piece that jumped robots, or a clean piece the labeller gave
+  the wrong team. On the 2025 sim after the fixes above, nearly all of what is left is the last kind,
+  between robots of one alliance 1-2 m apart.
+- **Let one robot's track pieces overlap a little.** When the detector hands a robot from one box to
+  the next, the two pieces can overlap by 0.2-0.4 s. With only 0.15 s allowed, the labeller could not
+  give both pieces to the same robot. In one sim match that left 7338's path under 6833's label for
+  4 s, even though 7338's bumper had been read clearly. At 0.35 s (`tracker.OVERLAP_TOL`) the sim's
+  wrong labels fell from 4.2% to 2.5% of observations. Relabelling all 62 real 2025casj matches changed
+  124 pieces in 25 matches and left every benchmark number the same.
 - **Build the benchmark in week 1.** `scripts/bench2025.py` is the pattern: read the scoring
   locations with the score hidden and compare with FMS; use scout sheets only in cells where the
   scouts' sum equals the FMS count. Without it, constants get tuned to noise.

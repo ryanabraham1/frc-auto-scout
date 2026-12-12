@@ -1,6 +1,6 @@
 """Run the whole 2025 scouter on a sim match rendered like the 2025casj broadcast (scripts/sim/simcap.mjs) and grade it
 against what the sim itself recorded: where every robot was, and which robot placed each CORAL.
-usage (cwd = a checkout, AUTOSCOUT_DATA and TBA_API_KEY set): python scripts/sim/match2025.py SIM_DIR OUT_DIR [--grade-only | --reanalyze]
+usage (cwd = a checkout, AUTOSCOUT_DATA and TBA_API_KEY set): python scripts/sim/match2025.py SIM_DIR OUT_DIR [--grade-only | --reanalyze | --relabel]
 SIM_DIR comes from scripts/sim/simcap.mjs; its name must end in two digits (they become the fake match number qm9NN).
 SIM_EVENT=<event> grades a broadcast-studio render (scripts/sim/broadcastcap.mjs) under that event's own calibration,
 made from the picture by scripts/sim/calibrate2025.py; by default the sim was drawn through 2025casj's solved cameras."""
@@ -88,7 +88,9 @@ if DRAWN_THROUGH_EVENT:
     Calibration.load = staticmethod(sim_cal)
 
 res_path = pipeline.RESULTS_DIR / f"{KEY}.json"
-if "--reanalyze" in sys.argv:  # after calibrate-cams / fit_reef_model: the event's second pass, no video work
+if "--relabel" in sys.argv:  # re-label the saved tracklets (labeller changes), then reanalyze: no video work
+    pipeline.relabel(KEY, tba=SimTBA())
+elif "--reanalyze" in sys.argv:  # after calibrate-cams / fit_reef_model: the event's second pass, no video work
     pipeline.reanalyze(KEY, tba=SimTBA())
 elif "--grade-only" not in sys.argv:
     pipeline.process_match(KEY, pipeline.Options(log=True), tba=SimTBA(), video_path=str(d / "match.mp4"))

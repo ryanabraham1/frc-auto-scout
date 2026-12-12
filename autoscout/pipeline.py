@@ -669,6 +669,11 @@ def reanalyze(match_key: str, tba: TBA | None = None, save: bool = True) -> dict
         cal = base
         old["calibration"] = {"view": list(cal.view), "points": {k: list(map(float, v)) for k, v in cal.points.items()}}
         old.update(_track_fields(tracks))  # saved with the calibration they now match
+        if isinstance(old.get("tracker"), dict):
+            old["tracker"]["foot_depth"] = 0.0  # re-mapped from the boxes' bottom edges
+    # positions saved under another FOOT_DEPTH (vision/tracker.py), or re-mapped from boxes above (depth 0)
+    from .vision import tracker as _trk
+    tracks = _trk.at_event_depth(tracks, m.event_key, float((old.get("tracker") or {}).get("foot_depth", 0.0)))
     if base is not None and tuple(base.view) == tuple(cal.view):
         cal.aux_watch = base.aux_watch
     launches = {}
@@ -1073,14 +1078,19 @@ def fuse_closeups(ctx, event_key: str) -> int:
 def calibrate_closeups(event_key: str) -> dict:
     """Fit every close-up camera of an event from its processed matches and save it."""
     from .vision.fusion import calibrate_views
+    from .vision.tracker import at_event_depth
 
     results = [json.loads(p.read_text()) for p in sorted(RESULTS_DIR.glob(f"{event_key}_*.json"))
                if p.stem.count("_") == 1]
     base = Calibration.load(event_key)
     for result in results:
         saved = result.get("calibration", {})
+        had = float((result.get("tracker") or {}).get("foot_depth", 0.0))
         if _stale_calibration(saved, base):
             result["raw_tracks"] = remap_tracks(result["raw_tracks"], base)
+            had = 0.0  # re-mapped from the boxes' bottom edges
+        # fitted to wide-shot positions at the depth the tracker uses now (fit_foot_depth.py runs first)
+        result["raw_tracks"] = at_event_depth(result["raw_tracks"], event_key, had)
     views = calibrate_views(results)
     (CAMS_DIR / f"{event_key}_cams.json").write_text(json.dumps(views, indent=1))
     return views
