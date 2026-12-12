@@ -186,14 +186,26 @@ class IdentityEvidence:
 
 
 def identity_timeline(timed, slot_keys, teams, global_map, t0, t1, overrides=None,
-                      step: float = 5.0, tau: float = 8.0, prior: float = 1.0):
+                      step: float = 5.0, tau: float = 8.0, prior: float = 1.0,
+                      read: dict | None = None, read_prior: float = 8.0):
     """Time-varying slot->team mapping.
 
     The tracker can swap two robots' slots during a collision, so one mapping per match smears
     one robot's stats into another's. Every `step` seconds the permutation is re-solved from
     bumper reads near that time (weight exp(-|dt|/tau)) plus a small pull toward the global
     mapping. Returns {slot: [(t_start, t_end, team), ...]}.
+
+    read: {slot: [(from, to), ...]} when the slot's own track carried reads of its team's number. There
+    the pull is read_prior: the tracker named that stretch from the robot's own bumper, and a few reads
+    placed on it from another camera do not rename it (a close-up read landing on the robot beside the
+    one it belongs to once traded two well-read robots' names for 30 s).
     """
+    read = read or {}
+
+    def pull(k, ts):
+        mine = any(a < ts + step / 2 and b > ts - step / 2 for a, b in read.get(k, ()))
+        return prior + (read_prior if mine else 0.0)
+
     overrides = overrides or {}
     perms = [dict(zip(slot_keys, p)) for p in itertools.permutations(teams)]
     perms = [m for m in perms if all(m.get(k) == v for k, v in overrides.items() if k in m)] or perms
@@ -207,7 +219,7 @@ def identity_timeline(timed, slot_keys, teams, global_map, t0, t1, overrides=Non
             if w > 0.02:
                 score[(s, tm)] += v * w
         best = max(perms, key=lambda m: sum(score[(k, m[k])] for k in slot_keys)
-                   + prior * sum(m[k] == global_map.get(k) for k in slot_keys)
+                   + sum(pull(k, ts) for k in slot_keys if m[k] == global_map.get(k))
                    + 0.5 * prior * (prev is not None and m == prev))
         for k in slot_keys:
             seg = out[k]

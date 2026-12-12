@@ -430,7 +430,7 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
         plugin.identity_evidence(ctx, evidence)
     ov = overrides_for(match_key)
     ov.update(_db_overrides(match_key))
-    solved = _solve_identity(ctx, evidence, m, clock, ov)
+    solved = _solve_identity(ctx, evidence, m, clock, ov, tracker.read_spans)
     log("identity " + ", ".join(f"{k}={v}" for k, v in ctx.identity.items()) + f" conf {ctx.identity_conf}")
 
     finish_stage("identity")
@@ -604,7 +604,7 @@ def reanalyze(match_key: str, tba: TBA | None = None, save: bool = True) -> dict
     evidence.timed = [tuple(x) for x in old.get("identity_timed", [])]
     ov = overrides_for(match_key)
     ov.update(_db_overrides(match_key))
-    solved = _solve_identity(ctx, evidence, m, clock, ov)
+    solved = _solve_identity(ctx, evidence, m, clock, ov, old.get("read_spans"))
     old["fused_sightings"] = fuse_closeups(ctx, m.event_key)
     old["fused_rows"] = getattr(ctx, "fused_rows", [])
     ctx.event_matches = _event_matches(tba, m)
@@ -793,9 +793,11 @@ def relaunch(match_key: str, tba: TBA | None = None) -> dict:
     return reanalyze(match_key, tba)
 
 
-def _solve_identity(ctx, evidence: IdentityEvidence, m: MatchInfo, clock, ov: dict) -> IdentityEvidence:
+def _solve_identity(ctx, evidence: IdentityEvidence, m: MatchInfo, clock, ov: dict,
+                    read_spans: dict | None = None) -> IdentityEvidence:
     """Best slot->team mapping per alliance into ctx. Close-up reads are added to a copy, so the stored
-    identity scores stay the re-derivable OCR + station evidence; returns that copy (for its notes)."""
+    identity scores stay the re-derivable OCR + station evidence; returns that copy (for its notes).
+    read_spans: the tracker's {slot: [[from, to], ...]} when its robot's own number was read."""
     ev = copy.deepcopy(evidence)
     ev.t = None
     cams = closeup_calibration(m.event_key)
@@ -814,8 +816,10 @@ def _solve_identity(ctx, evidence: IdentityEvidence, m: MatchInfo, clock, ov: di
         mapping, conf = ev.solve(keys, m.teams(a), ov)
         ctx.identity.update(mapping)
         ctx.identity_conf.update(conf)
+        # the tracker's slot i is the alliance's i-th team: its read stretches hold while the slot keeps that team
+        read = {k: (read_spans or {}).get(k, []) for i, k in enumerate(keys) if mapping.get(k) == m.teams(a)[i]}
         ctx.identity_tl.update(drivable_timeline(identity_timeline(
-            ev.timed, keys, m.teams(a), mapping, clock.start_vt, clock.teleop_end_vt + 4, ov), ctx.tracks))
+            ev.timed, keys, m.teams(a), mapping, clock.start_vt, clock.teleop_end_vt + 4, ov, read=read), ctx.tracks))
     return ev
 
 

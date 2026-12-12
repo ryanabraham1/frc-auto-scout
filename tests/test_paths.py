@@ -173,3 +173,17 @@ def test_a_robot_is_placed_at_its_middle_not_at_the_bumper_the_camera_sees():
     x, y = paths._middle(14.0, 3.0, cam)
     assert x > 14.0 and y > 3.0 and abs(np.hypot(x - 14.0, y - 3.0) - paths.CENTRE_M) < 1e-9
     assert paths._middle(8.0, 4.0, None) == (8.0, 4.0)  # an event with no solved camera: left as seen
+
+
+def test_reads_from_another_camera_do_not_rename_a_stretch_named_by_its_own_bumper():
+    from autoscout.vision.identity import identity_timeline
+
+    # close-up reads put team 222 on red0 for the first 20 s; red0's own track read 111 the whole time
+    timed = [(t, "red0", 222, 0.6) for t in range(0, 20)]
+    keys, teams, glob = ["red0", "red1"], [111, 222], {"red0": 111, "red1": 222}
+    assert len(identity_timeline(timed, keys, teams, glob, 0, 60)["red0"]) == 2  # unread: the reads rename it
+    held = identity_timeline(timed, keys, teams, glob, 0, 60, read={"red0": [(0, 40)], "red1": [(0, 40)]})
+    assert held == {"red0": [(-2.5, 62.5, 111)], "red1": [(-2.5, 62.5, 222)]}
+    # where the track had no read of its own, the same reads still rename it
+    late = [(t, "red0", 222, 0.6) for t in range(40, 60)]
+    assert len(identity_timeline(late, keys, teams, glob, 0, 60, read={"red0": [(0, 20)], "red1": [(0, 20)]})["red0"]) == 2
