@@ -331,7 +331,7 @@ def test_closeup_trough_change_cannot_consume_a_high_coral_post():
 
 def test_joint_credit_compares_placement_times_with_estimated_placement_times():
     actions = [{"t": 20., "t_place": 17.5, "piece": "coral", "cat": "L3", "p": {1: .95, 2: .05}},
-               {"t": 21.2, "piece": "coral", "cat": "L4", "p": {1: .6, 2: .4}}]
+               {"t": 20.2, "piece": "coral", "cat": "L4", "p": {1: .6, 2: .4}}]
     credit = Reefscape2025.assign_actions(actions, [1, 2])
     assert credit[0][1] > credit[0][2]
     assert credit[1][2] > credit[1][1]
