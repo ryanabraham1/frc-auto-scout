@@ -3,6 +3,38 @@ import numpy as np
 from autoscout.vision.lift import lift_score, reach_above
 
 
+def test_packed_masks_preserve_every_reach_sample():
+    from autoscout.vision.lift import collect, prepare
+
+    class Video:
+        fps = 30
+        closed = False
+
+        def frame_at(self, stamp):
+            return None
+
+        def iter_frames(self, start, stop, step):
+            for index in range(18):
+                frame = np.zeros((180, 249, 3), np.uint8)
+                frame[5:70, 50 + index:55 + index] = 255
+                frame[96:156, 34 + index:40 + index] = 255
+                yield index * step / self.fps, frame
+
+        def close(self):
+            self.closed = True
+
+    clock = {"auto_end_vt": 18, "auto_len": 15, "teleop_end_vt": 160, "teleop_len": 135}
+    video = Video()
+    view, panels = (0, 0, 246, 90), {"side": (0, 90, 234, 90)}
+    result = {"clock": clock, "aux_boxes": [[index / 6, "side", 20, 138, 80, 167] for index in range(18)],
+              "raw_tracks": {"blue0": [(index / 6, 0, 0, True, (30, 55, 90, 85)) for index in range(18)]}}
+    expected = collect(video, result, view, panels, normalize_aux=True)
+    packed = prepare(video, clock, view, panels)
+    assert video.closed and len(packed) == 18
+    assert expected[0]["blue0"] and any(value is not None for value in expected[1])
+    assert collect(None, result, view, panels, prepared=packed) == expected
+
+
 def test_lift_requires_nearby_distinct_frames_and_rejects_a_spike():
     assert lift_score([(1, 1), (3, 1)], 0, 4, 0) is None
     assert lift_score([(1, 1), (1, 1)], 0, 4, 0) is None

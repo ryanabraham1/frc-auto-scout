@@ -49,6 +49,11 @@ def model():
     tuned = FINETUNED or config.DATA_DIR / "models" / "bumper_parseq.pt"
     if tuned.exists():
         m.load_state_dict(torch.load(tuned, map_location="cpu"))
+    if dev == "cuda" and os.getenv("AUTOSCOUT_OCR_REUSE", "1") == "1":
+        from .parseq_attention import ImageAttention
+
+        for layer in m.model.decoder.layers:
+            layer.cross_attn = ImageAttention(layer.cross_attn)
     return m.to(dev), dev
 
 
@@ -147,6 +152,8 @@ def _recognize_with_memory(m, x):
     Wide-shot and close-up reads share a model, so only capture this thread's
     output. Remove the observation hook even if recognition fails.
     """
+    from .parseq_attention import image_projections
+
     encoded = []
     owner = threading.get_ident()
 
@@ -156,7 +163,8 @@ def _recognize_with_memory(m, x):
 
     hook = m.model.encoder.register_forward_hook(capture)
     try:
-        greedy = m(x)
+        with image_projections():
+            greedy = m(x)
     finally:
         hook.remove()
     return greedy, encoded[0] if encoded else m.model.encode(x)
@@ -186,21 +194,44 @@ def lookalike(free: str | None, cands: list[str], top: int) -> bool:
 class BumperReader:
     def __init__(self, batch: int = 256):
         self.batch = batch
+        self.local = threading.local()
 
     def score(self, crops: list[np.ndarray], candidates: list[str], free: list | None = None):
         """(n_crops, n_cand) teacher-forced log-probabilities of each candidate string in each crop,
         and (n_crops,) log-probability of the recognizer's own greedy read (its text is added to `free`)."""
-        import torch
-
         m, dev = model()
-        tok = m.tokenizer
         if not crops:
             return np.zeros((0, len(candidates))), np.zeros(0)
+        if dev == "cuda":
+            import torch
+
+            if not hasattr(self.local, "stream"):
+                self.local.stream = torch.cuda.Stream()
+                self.local.stream.wait_stream(torch.cuda.current_stream())
+            with torch.cuda.stream(self.local.stream):
+                return self._score(m, dev, crops, candidates, free)
+        return self._score(m, dev, crops, candidates, free)
+
+    def _targets(self, tok, candidates, dev):
+        import torch
+
+        key = tok, tuple(candidates), dev
+        if getattr(self.local, "key", None) == key:
+            return self.local.targets
         tgt = tok.encode(candidates, dev)  # (K, L): bos, chars, eos, pad
         tgt_in, tgt_out = tgt[:, :-1], tgt[:, 1:]
         L = tgt_in.shape[1]
         mask = torch.triu(torch.ones((L, L), dtype=torch.bool, device=dev), 1)
         pad = (tgt_in == tok.pad_id) | (tgt_in == tok.eos_id)
+        self.local.key = key
+        self.local.targets = tgt_in, tgt_out, mask, pad
+        return self.local.targets
+
+    def _score(self, m, dev, crops, candidates, free):
+        import torch
+
+        tok = m.tokenizer
+        tgt_in, tgt_out, mask, pad = self._targets(tok, candidates, dev)
         K = len(candidates)
         S, G = [], []
         with torch.no_grad():

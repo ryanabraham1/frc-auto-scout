@@ -3,6 +3,36 @@
 The processing optimizations preserve the detector, inference precision, image
 sizes, frame rates, OCR windows, team candidates, and scoring rules.
 
+## 2025 CUDA video processing
+
+Run one match per GPU for latency measurements. Use the same video, weights,
+roster, prior qualification references and identity mode for both runs.
+Start with fresh result and camera-shift directories; in particular do not
+reuse the match's coral detections. The seven-minute and four-minute goals
+refer to full videos, not saved-tracklet replay.
+
+* Record fixed-shape detector operations on the GPU before starting worker
+  threads. Check the captured prediction against the original, and fall back
+  to normal inference on incompatible models, shapes or options. The same
+  preprocessor and NMS still run on every image. `AUTOSCOUT_CUDA_REPLAY=0`
+  disables graph capture.
+* Run close-up detection ahead of its ordered OCR queue. Keep the original
+  window batches and give each OCR thread a CUDA stream and its own cached
+  candidate tokens. During PARSeq's greedy read, reuse the projected image
+  keys and values for every digit in that call only. `AUTOSCOUT_OCR_REUSE=0`
+  disables this projection cache.
+* Prepare reach masks and wide-camera alignment alongside tracking. Pack
+  the binary masks losslessly until the robot boxes are known. Start the
+  coral pass after the tracking frames, while the remaining OCR completes.
+
+To check equivalence, run `python -m scripts.same_results compare BEFORE AFTER 2025casj_qm11`.
+Also compare the two `*_coral.json` and camera-shift files, and the arrays
+in the match's `results/ridge/*.npz` if using ridge identities. The stage
+durations reflect overlapping work: the close-up and analysis stages show
+residual waits, not the entire cost of those jobs.
+
+## Earlier optimizations
+
 * Identity interval search uses indexed slices and cached overlap checks instead
   of repeatedly filtering and sorting whole chains. It evaluates the same
   intervals in the same order and uses the original cost calculations.

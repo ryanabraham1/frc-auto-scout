@@ -73,26 +73,56 @@ def _mask(bg, img):
     return cv2.morphologyEx(fg, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
 
 
-def collect(video, result: dict, view, aux_views: dict | None = None, normalize_aux: bool = False) -> tuple[dict[str, list], list]:
-    """({slot: [[t, reach], ...]} for the wide shot's observed boxes, [reach or None per aux_boxes entry])."""
+def _masks(video, clk, view, aux_views, normalize_aux):
     vx, vy, vw, vh = view
-    clk = result["clock"]
     t0, t1 = clk["auto_end_vt"] - clk["auto_len"] - 3, clk["teleop_end_vt"] + 1
     wide_bg = _subtractor()
+    cam_bg = {name: _subtractor() for name in (aux_views or {})}
+    step = max(1, int(round(video.fps / HZ)))
+    from .aux_views import AuxViewNormalizer
+    normalize = AuxViewNormalizer(video.frame_at(clk["teleop_end_vt"] - clk["teleop_len"] + 20),
+                                  aux_views if normalize_aux else None)
+    for stamp, frame in video.iter_frames(t0, t1, step=step):
+        frame = normalize(frame)
+        wide = _mask(wide_bg, frame[vy: vy + vh, vx: vx + vw])
+        panels = {name: _mask(cam_bg[name], frame[top:top + height, left:left + width])
+                  for name, (left, top, width, height) in (aux_views or {}).items()}
+        yield stamp, wide, panels
+
+
+def prepare(video, clock, view, aux_views):
+    """Save the binary foreground, not full video frames, while waiting for robot identities."""
+    def pack(mask):
+        return mask.shape, np.packbits(mask)
+
+    try:
+        return [(stamp, pack(wide), {name: pack(mask) for name, mask in panels.items()})
+                for stamp, wide, panels in _masks(video, clock, view, aux_views, True)]
+    finally:
+        video.close()
+
+
+def _unpack(prepared):
+    def restore(packed):
+        shape, bits = packed
+        return np.unpackbits(bits, count=shape[0] * shape[1]).reshape(shape) * 255
+
+    for stamp, wide, panels in prepared:
+        yield stamp, restore(wide), {name: restore(mask) for name, mask in panels.items()}
+
+
+def collect(video, result: dict, view, aux_views: dict | None = None, normalize_aux: bool = False,
+            prepared=None) -> tuple[dict[str, list], list]:
+    """({slot: [[t, reach], ...]} for the wide shot's observed boxes, [reach or None per aux_boxes entry])."""
+    vx, vy = view[:2]
     rows = {s: [r for r in tr if r[3] and r[4] is not None] for s, tr in result["raw_tracks"].items()}
     ts = {s: np.array([r[0] for r in rr]) for s, rr in rows.items()}
     out = {s: [] for s in rows}
     aux = result.get("aux_boxes", []) if aux_views else []
     aux_t = np.array([b[0] for b in aux]) if aux else np.zeros(0)
     aux_reach: list = [None] * len(aux)
-    cam_bg = {k: _subtractor() for k in (aux_views or {})}
-    step = max(1, int(round(video.fps / HZ)))
-    from .aux_views import AuxViewNormalizer
-    normalize = AuxViewNormalizer(video.frame_at(clk["teleop_end_vt"] - clk["teleop_len"] + 20),
-                                  aux_views if normalize_aux else None)
-    for t, frame in video.iter_frames(t0, t1, step=step):
-        frame = normalize(frame)
-        fg = _mask(wide_bg, frame[vy: vy + vh, vx: vx + vw])
+    frames = _unpack(prepared) if prepared is not None else _masks(video, result["clock"], view, aux_views, normalize_aux)
+    for t, fg, masks in frames:
         now = {}
         for s, rr in rows.items():
             if len(ts[s]):
@@ -103,8 +133,7 @@ def collect(video, result: dict, view, aux_views: dict | None = None, normalize_
             v = reach_above(fg, box, (vx, vy), others=[b for k, b in now.items() if k != s])
             if v is not None:
                 out[s].append([round(t, 2), v])
-        if cam_bg:
-            masks = {k: _mask(cam_bg[k], frame[y: y + h, x: x + w]) for k, (x, y, w, h) in aux_views.items()}
+        if masks:
             if len(aux_t):
                 idx = np.nonzero(np.abs(aux_t - t) <= 0.09)[0]
                 for i in idx:
