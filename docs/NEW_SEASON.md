@@ -72,8 +72,13 @@ the 2025 plugin grew them late, on top of older logic that did worse.
 - **Keep the tracker's sure reads when re-solving identity.** Name changes found on a coarse grid
   can land seconds away from the real swap; spans where a tracklet clearly read its own team
   (`read_spans`, rebuilt from saved tracklets by `tracker.saved_read_spans`) pin them (2025 qm16).
-- **Don't judge credit on the simulator.** Sim robots score evenly, so an equal three-way split
-  already scores about 88% there; use real matches with FMS-confirmed scout cells.
+- **Make sim robots uneven before grading credit on the sim.** With every bot driving alike, an equal
+  three-way split already scored 80-93%, so the grade meant nothing. `scripts/sim/simcap.mjs` now gives
+  each alliance a strong, a middling and a weak driver and sometimes a breakdown (`EVEN=1` turns it off);
+  `bash scripts/sim/run.sh OUT 25:31 26:14` renders and grades. December 2026, uneven: 2026 teleop FUEL
+  93-95% (equal split about 80%), 2025 coral 80-88% (equal split 70-72%). The 2025 sim is held back by
+  our detectors on rendered robots and coral (right robot about 65% of the time, a third of filled
+  branches read), not by the credit logic; real matches remain the measure.
 - **Build the benchmark in week 1.** `scripts/bench2025.py` is the pattern: read the scoring
   locations with the score hidden and compare with FMS; use scout sheets only in cells where the
   scouts' sum equals the FMS count. Without it, constants get tuned to noise.
