@@ -14,7 +14,8 @@ def panels(frame, band):
     y, h = band
     margin = max(1, int(h * .04))
     hsv = cv2.cvtColor(frame[y + margin:y + h - margin], cv2.COLOR_BGR2HSV)
-    saturated = ((hsv[..., 1] > 120) & (hsv[..., 2] > 120)).mean(0)
+    mask = cv2.inRange(hsv, (0, 121, 121), (255, 255, 255))
+    saturated = cv2.reduce(mask, 0, cv2.REDUCE_SUM, dtype=cv2.CV_32S).ravel() / (255 * len(mask))
     cols = np.flatnonzero(saturated > .85)
     groups = np.split(cols, np.flatnonzero(np.diff(cols) > 3) + 1) if len(cols) else []
     separators = [int(g.mean()) for g in groups if 0 < len(g) <= 12]
@@ -49,13 +50,14 @@ class AuxViewNormalizer:
             bottom = max(r[1] + r[3] for _, r in self.views)
             self.band = y, bottom - y
 
-    def __call__(self, frame):
+    def __call__(self, frame, *, render=True):
+        """Learn transforms even on frames the element watcher won't sample."""
         if self.band is None:
             return frame
         regions = panels(frame, self.band)
         if len(regions) <= 2:
             return frame
-        out = frame.copy()
+        out = frame.copy() if render else frame
         for (name, (x, y, w, h)), region in zip(self.views, (regions[0], regions[-1])):
             rx, ry, rw, rh = region
             pane = frame[ry:ry + rh, rx:rx + rw]
@@ -65,6 +67,7 @@ class AuxViewNormalizer:
                 matrix = match_view(pane, self.reference[y:y + h, x:x + w])
                 if matrix is not None:
                     self.transforms[key] = matrix
-            out[y:y + h, x:x + w] = (cv2.warpAffine(pane, matrix, (w, h))
-                                     if matrix is not None else 0)
+            if render:
+                out[y:y + h, x:x + w] = (cv2.warpAffine(pane, matrix, (w, h))
+                                         if matrix is not None else 0)
         return out

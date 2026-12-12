@@ -301,22 +301,23 @@ def read_timeline(video: Video, layout: OverlayLayout, auto_len: int, teleop_len
     raw_counters = {k: [] for k in counters or {}}
     step = max(1, int(round(video.fps * interval)))
     dr = DigitReader()
-    for t, img in video.iter_frames(t0, t1, step=step):
-        for k, box in (counters or {}).items():
-            c = dr.read(_crop(img, tuple(box)), "counter")
-            raw_counters[k].append(int(c) if c and len(c) <= 2 else None)
-        tt = dr.read(_crop(img, layout.timer), "timer")
-        b = dr.read(_crop(img, layout.blue_score), "score")
-        r = dr.read(_crop(img, layout.red_score), "score")
-        timer = None
-        if tt and len(tt) in (2, 3):
-            m, ss = (int(tt[0]), int(tt[1:])) if len(tt) == 3 else (0, int(tt))
-            timer = m * 60 + ss if ss < 60 else None
-        samples.append(ScoreSample(
-            t=t, timer=timer,
-            blue=int(b) if b and len(b) <= 3 else None,
-            red=int(r) if r and len(r) <= 3 else None,
-        ))
+    with video.prefetched_frames(t0, t1, step=step) as frames:
+        for t, img in frames:
+            for k, box in (counters or {}).items():
+                c = dr.read(_crop(img, tuple(box)), "counter")
+                raw_counters[k].append(int(c) if c and len(c) <= 2 else None)
+            tt = dr.read(_crop(img, layout.timer), "timer")
+            b = dr.read(_crop(img, layout.blue_score), "score")
+            r = dr.read(_crop(img, layout.red_score), "score")
+            timer = None
+            if tt and len(tt) in (2, 3):
+                m, ss = (int(tt[0]), int(tt[1:])) if len(tt) == 3 else (0, int(tt))
+                timer = m * 60 + ss if ss < 60 else None
+            samples.append(ScoreSample(
+                t=t, timer=timer,
+                blue=int(b) if b and len(b) <= 3 else None,
+                red=int(r) if r and len(r) <= 3 else None,
+            ))
     clock = fit_clock(samples, auto_len, teleop_len)
     tl = ScoreTimeline(samples=samples, clock=clock)
     # Only trust scores within the match window (+ a few seconds of post-match counting).

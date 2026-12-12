@@ -18,7 +18,10 @@ import threading
 import cv2
 import numpy as np
 
+from .cuda_replay import cuda_work
+
 H_IN, W_IN = 32, 128  # PARSeq input size
+_model_lock = threading.Lock()
 # PARSeq fine-tuned on our bumper crops (train/bumper_digits.py), used when present. Only
 # scripts/train_bumper_reader.py promote puts it there, after it read more held-out crops and
 # whole bumper strips right, with no higher share of strips read wrong. Delete the file to go back.
@@ -123,11 +126,11 @@ def _greedy_logprobs(greedy, eos_id: int) -> list[float]:
 
     g = greedy.max(-1)
     ids = g.indices.cpu().numpy()
-    sums = []
-    for b in range(len(ids)):
-        e = np.flatnonzero(ids[b] == eos_id)
-        n = int(e[0]) + 1 if len(e) else ids.shape[1]
-        sums.append(g.values[b, :n].sum())
+    if not ids.shape[1]:
+        return [0.0] * len(ids)
+    endings = ids == eos_id
+    lengths = np.where(endings.any(axis=1), endings.argmax(axis=1) + 1, ids.shape[1])
+    sums = [row[:length].sum() for row, length in zip(g.values.unbind(), lengths)]
     return torch.stack(sums).cpu().tolist() if sums else []
 
 
@@ -156,12 +159,14 @@ class BumperReader:
     def __init__(self, batch: int = 256):
         self.batch = batch
 
+    @cuda_work.shared
     def score(self, crops: list[np.ndarray], candidates: list[str]):
         """(n_crops, n_cand) teacher-forced log-probabilities of each candidate string in each crop,
         and (n_crops,) log-probability of the recognizer's own greedy read."""
         import torch
 
-        m, dev = model()
+        with _model_lock:
+            m, dev = model()
         tok = m.tokenizer
         if not crops:
             return np.zeros((0, len(candidates))), np.zeros(0)
@@ -170,6 +175,8 @@ class BumperReader:
         L = tgt_in.shape[1]
         mask = torch.triu(torch.ones((L, L), dtype=torch.bool, device=dev), 1)
         pad = (tgt_in == tok.pad_id) | (tgt_in == tok.eos_id)
+        target_pad = tgt_out == tok.pad_id
+        target_ids = tgt_out.masked_fill(target_pad, 0)
         K = len(candidates)
         S, G = [], []
         with torch.no_grad():
@@ -182,12 +189,10 @@ class BumperReader:
                 B = mem.shape[0]
                 memk = mem.repeat_interleave(K, 0)
                 tin = tgt_in.repeat(B, 1)
-                tout = tgt_out.repeat(B, 1)
                 out = m.model.decode(tin, memk, mask, pad.repeat(B, 1), tgt_query_mask=mask)
                 logp = m.model.head(out).log_softmax(-1)
-                is_pad = tout == tok.pad_id  # the head has no BOS/PAD outputs
-                ll = logp.gather(-1, tout.masked_fill(is_pad, 0).unsqueeze(-1)).squeeze(-1)
-                ll = ll.masked_fill(is_pad, 0.0).sum(-1)
+                ll = logp.view(B, K, L, -1).gather(-1, target_ids.expand(B, -1, -1).unsqueeze(-1)).squeeze(-1)
+                ll = ll.masked_fill(target_pad, 0.0).view(B * K, L).sum(-1)
                 S.append(ll.view(B, K).float().cpu().numpy())
         return np.vstack(S), np.array(G)
 

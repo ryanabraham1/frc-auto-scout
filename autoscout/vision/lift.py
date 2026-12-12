@@ -90,23 +90,24 @@ def collect(video, result: dict, view, aux_views: dict | None = None, normalize_
     from .aux_views import AuxViewNormalizer
     normalize = AuxViewNormalizer(video.frame_at(clk["teleop_end_vt"] - clk["teleop_len"] + 20),
                                   aux_views if normalize_aux else None)
-    for t, frame in video.iter_frames(t0, t1, step=step):
+
+    def measure(timestamp, frame):
         frame = normalize(frame)
         fg = _mask(wide_bg, frame[vy: vy + vh, vx: vx + vw])
         now = {}
         for s, rr in rows.items():
             if len(ts[s]):
-                i = int(np.argmin(np.abs(ts[s] - t)))
-                if abs(ts[s][i] - t) <= 0.12:
+                i = int(np.argmin(np.abs(ts[s] - timestamp)))
+                if abs(ts[s][i] - timestamp) <= 0.12:
                     now[s] = rr[i][4]
         for s, box in now.items():
             v = reach_above(fg, box, (vx, vy), others=[b for k, b in now.items() if k != s])
             if v is not None:
-                out[s].append([round(t, 2), v])
+                out[s].append([round(timestamp, 2), v])
         if cam_bg:
             masks = {k: _mask(cam_bg[k], frame[y: y + h, x: x + w]) for k, (x, y, w, h) in aux_views.items()}
             if len(aux_t):
-                idx = np.nonzero(np.abs(aux_t - t) <= 0.09)[0]
+                idx = np.nonzero(np.abs(aux_t - timestamp) <= 0.09)[0]
                 for i in idx:
                     b = aux[i]
                     if b[1] not in masks:
@@ -114,6 +115,10 @@ def collect(video, result: dict, view, aux_views: dict | None = None, normalize_
                     x, y = aux_views[b[1]][:2]
                     others = [aux[j][2:6] for j in idx if j != i and aux[j][1] == b[1]]
                     aux_reach[i] = reach_above(masks[b[1]], b[2:6], (x, y), others=others)
+
+    with video.prefetched_frames(t0, t1, step=step) as frames:
+        for timestamp, image in frames:
+            measure(timestamp, image)
     return out, aux_reach
 
 

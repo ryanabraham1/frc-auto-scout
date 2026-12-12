@@ -5,12 +5,174 @@ import itertools
 from concurrent.futures import ThreadPoolExecutor
 import threading
 
+import cv2
 import numpy as np
 import pytest
 import torch
 
+from autoscout import games
+from autoscout.games.base import track_window
+from autoscout.digits import DigitReader
+from autoscout.pipeline import _launch_steps
+from autoscout.vision.cuda_replay import _CudaWork, _ReplayInference, cuda_work
+from autoscout.vision.trajectories import _moving_components
 from autoscout.vision.bumper_ocr import _greedy_logprobs, _recognize_with_memory, _prep, _prep_many
 from autoscout.vision.tracker import RobotTracker, Tracklet
+
+
+def test_capture_defers_when_another_worker_is_active():
+    work = _CudaWork()
+
+    @work.shared
+    def attempt():
+        with work.capture() as ready:
+            return ready
+
+    @work.shared
+    def concurrent():
+        with ThreadPoolExecutor(1) as pool:
+            assert not pool.submit(attempt).result(timeout=5)
+        assert not attempt()
+
+    with work.capture() as ready:
+        assert not ready
+    concurrent()
+    assert attempt()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason='requires CUDA graphs')
+def test_replay_retains_each_scale_and_returns_independent_predictions():
+    class Predictor:
+        anchors = None
+        strides = None
+
+        def inference(self, image):
+            if self.anchors is None or self.anchors.shape != image.shape:
+                self.anchors = torch.full_like(image, image.shape[-1])
+                self.strides = torch.full_like(image, 2)
+            return (image + self.anchors) * self.strides, None
+
+    predictor = Predictor()
+    replay = _ReplayInference(predictor.inference, predictor)
+    run = cuda_work.shared(replay)
+    with torch.inference_mode():
+        for width in (16, 32):
+            run(torch.zeros((1, width), device='cuda'))
+        assert len(replay.graphs) == 2 and all(replay.graphs.values())
+        for width in (16, 32, 16, 32):
+            image = torch.randn((1, width), device='cuda')
+            result = run(image)
+            run(torch.zeros_like(image))
+            assert torch.equal(result, (image + width) * 2)
+        batch = torch.zeros((2, 16), device='cuda')
+        assert torch.equal(run(batch)[0], (batch + 16) * 2)
+
+
+def test_digit_scores_match_scalar_after_learning():
+    reader = DigitReader()
+    random = np.random.default_rng(42)
+    glyph = random.random((30, 20), dtype=np.float32)
+    templates = reader.templates['score'] = []
+    assert reader._match('score', glyph, 0.5) == (None, -1.0)
+    for index in range(12):
+        template = glyph if index >= 10 else random.random(glyph.shape, dtype=np.float32)
+        templates.append((str(index), template, 0.5))
+        for aspect in (0.5, 0.75, 0.751):
+            best = None, -1.0
+            for label, candidate, ratio in templates:
+                if abs(ratio - aspect) > 0.25:
+                    continue
+                query = glyph - glyph.mean()
+                centered = candidate - candidate.mean()
+                norm = np.sqrt((query * query).sum() * (centered * centered).sum())
+                score = float((query * centered).sum() / (norm + 1e-6))
+                if score > best[1]:
+                    best = label, score
+            assert reader._match('score', glyph, aspect) == best
+
+
+@pytest.mark.parametrize('spacing', [0, 5, 30])
+def test_moving_components_match_full_lookup(spacing):
+    mask = np.zeros((120, 120), np.uint8)
+    if spacing:
+        for top in range(0, 120, spacing):
+            for left in range(0, 120, spacing):
+                mask[top:top + 2, left:left + 2] = 255
+        cv2.rectangle(mask, (24, 24), (36, 36), 255, 1)
+    motion = mask.copy()
+    motion[:10] = 0
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+    seeds = np.bincount(labels[motion > 0], minlength=count)
+    area = stats[:, cv2.CC_STAT_AREA]
+    active = (seeds >= 2) & (seeds >= 0.05 * area) & (area <= 4096)
+    active[0] = False
+    expected = np.where(active[labels], 255, 0).astype(np.uint8)
+    actual = _moving_components(mask, motion)
+    if actual is None:
+        assert not expected.any()
+    else:
+        np.testing.assert_array_equal(actual, expected)
+
+
+@pytest.mark.parametrize('debug', [True, False])
+def test_launch_steps_preserve_cuts_and_drain(debug):
+    seen = []
+
+    class Recorder:
+        prev = None
+
+        def step(self, timestamp, view):
+            seen.append((timestamp, self.prev))
+            self.prev = view
+
+    with _launch_steps([Recorder()], debug) as submit:
+        for timestamp in range(20):
+            submit(timestamp, None if timestamp == 9 else timestamp)
+    assert seen == [(timestamp, None if timestamp in (0, 10) else timestamp - 1)
+                    for timestamp in range(20) if timestamp != 9]
+
+
+@pytest.mark.parametrize('debug', [True, False])
+def test_element_steps_follow_order_and_ignore_cuts(debug):
+    seen = []
+
+    class Watcher:
+        def due(self, timestamp):
+            return len(seen) % 2 == 0
+
+        def step(self, timestamp, normalized):
+            seen.append((timestamp, normalized))
+
+    with _launch_steps([], debug, Watcher(), lambda frame, render: (frame, render)) as submit:
+        submit(0, 0, 'first')
+        submit(1, None)
+        submit(2, 2, 'last')
+    assert seen == [(0, ('first', True)), (2, ('last', False))]
+
+
+def test_track_window_includes_duplicate_boundaries():
+    track = [(timestamp, index) for index, timestamp in enumerate([0, 1, 1, 2, 3, 3, 4])]
+    assert track_window(track, 1, 3) == track[1:-1]
+    assert track_window(track, 1, 1) == track[1:3]
+    assert not track_window(track, 4, 2)
+
+
+@pytest.mark.parametrize('name', ['blue_reef', 'red_processor', 'blue_net_zone'])
+def test_field_distances_match_scalar(name):
+    field = games.get(2025).field
+    points = np.random.default_rng(25).uniform(-1, 18, (2048, 2))
+    expected = [field.dist_to_element(point, name) for point in points]
+    np.testing.assert_array_equal(field.distances_to_element(points, name), expected)
+
+
+def test_launch_steps_propagate_worker_error():
+    class Broken:
+        def step(self, timestamp, view):
+            raise ValueError('mask failure')
+
+    with pytest.raises(ValueError, match='mask failure'):
+        with _launch_steps([Broken()], False) as submit:
+            submit(0, object())
 
 
 def legacy_swap(self, chains, max_rounds=30, max_span=45.0):
@@ -86,6 +248,7 @@ def test_greedy_sums_are_bit_exact(dtype):
         n = int(e[0]) + 1 if len(e) else g.indices.shape[1]
         expected.append(float(g.values[b, :n].sum()))
     assert _greedy_logprobs(greedy, 0) == expected
+    assert _greedy_logprobs(greedy[:, :0], 0) == [0.0] * len(greedy)
 
 
 @pytest.mark.parametrize('count', [1, 8, 64, 256])

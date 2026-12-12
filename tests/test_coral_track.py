@@ -15,6 +15,18 @@ def frames(n=600, hz=5., extra=()):
     return [[i / hz, [box(*e[:2]) for e in extra if e[2] <= i / hz < e[3]]] for i in range(n)]
 
 
+def test_link_boundary_starts_new_cluster_and_ties_favor_first_seen():
+    obs = [[0, [box(112, 800), box(98, 800), box(105, 800)]]]
+    obs.extend([[index / 5, [box(112, 800), box(98, 800)]] for index in range(1, 25)])
+    assert [rest["seen"] for rest in C.rests(obs, "blue")] == [26, 25]
+
+
+def test_cluster_follows_its_mean_across_grid_cells():
+    centers = [111, 123] + [129] * 25
+    obs = [[index / 5, [box(center, 800)]] for index, center in enumerate(centers)]
+    assert [rest["seen"] for rest in C.rests(obs, "blue")] == [len(centers)]
+
+
 def test_a_resting_coral_is_found_when_it_appears_and_a_passing_one_is_not():
     obs = frames(extra=[(300, 800, 10, 200), (500, 800, 5, 12)])  # the second leaves long before the end
     found = C.rests(obs, "blue")

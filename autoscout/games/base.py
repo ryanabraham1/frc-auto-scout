@@ -10,7 +10,9 @@ package. A season plugin only declares:
 """
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
+from operator import itemgetter
 from typing import Any
 
 import numpy as np
@@ -296,9 +298,16 @@ class GamePlugin:
         return out
 
 
+def track_window(track: list, start: float, end: float) -> list:
+    """Inclusive time slice of a chronological tracker history."""
+    timestamp = itemgetter(0)
+    first = bisect_left(track, start, key=timestamp)
+    return track[first:bisect_right(track, end, lo=first, key=timestamp)]
+
+
 def slot_positions_between(ctx: MatchContext, slot: str, t0: float, t1: float) -> np.ndarray:
     tr = ctx.tracks.get(slot, [])
-    return np.array([(r[1], r[2]) for r in tr if t0 <= r[0] <= t1]).reshape(-1, 2)
+    return np.array([(r[1], r[2]) for r in track_window(tr, t0, t1)]).reshape(-1, 2)
 
 
 def add_station_evidence(ctx: MatchContext, evidence, per_station: dict[str, list[bool | None]],

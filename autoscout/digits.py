@@ -77,19 +77,32 @@ def _norm(mask: np.ndarray, box) -> np.ndarray:
 class DigitReader:
     def __init__(self, min_score: float = 0.8):
         self.templates: dict[str, list[tuple[str, np.ndarray, float]]] = {}
+        self._prepared = {}
         self.min_score = min_score
         self.ocr_calls = 0
 
     def _match(self, key: str, g: np.ndarray, aspect: float) -> tuple[str | None, float]:
-        best, best_s = None, -1.0
-        for label, tpl, asp in self.templates.get(key, []):
-            if abs(asp - aspect) > 0.25:
-                continue
-            a, b = g - g.mean(), tpl - tpl.mean()
-            s = float((a * b).sum() / (np.sqrt((a * a).sum() * (b * b).sum()) + 1e-6))
-            if s > best_s:
-                best, best_s = label, s
-        return best, best_s
+        """Score the append-only templates with the original per-glyph reduction order."""
+        templates = self.templates.get(key)
+        if not templates:
+            return None, -1.0
+        prepared = self._prepared.get(key)
+        if prepared is None or len(prepared[0]) != len(templates):
+            aspects = np.array([entry[2] for entry in templates], dtype=np.float64)
+            centered = np.stack([tpl - tpl.mean() for _, tpl, _ in templates]).reshape(len(templates), -1)
+            energy = (centered * centered).sum(axis=1)
+            prepared = self._prepared[key] = aspects, centered, energy
+        aspects, centered, energy = prepared
+        glyph = (g - g.mean()).ravel()
+        numerator = (glyph * centered).sum(axis=1)
+        norms = np.sqrt((glyph * glyph).sum() * energy)
+        scalar_dtype = (norms[0] + 1e-6).dtype
+        scores = numerator / (norms.astype(scalar_dtype, copy=False) + 1e-6)
+        scores[np.abs(aspects - aspect) > 0.25] = -1.0
+        winner = int(scores.argmax())
+        if scores[winner] <= -1.0:
+            return None, -1.0
+        return templates[winner][0], float(scores[winner])
 
     def _learn(self, key: str, crop: np.ndarray, mask: np.ndarray, box) -> str | None:
         x, y, w, h = box

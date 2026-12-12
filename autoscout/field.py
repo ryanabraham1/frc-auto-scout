@@ -71,6 +71,18 @@ class FieldModel:
         d = np.maximum(np.abs(np.asarray(p) - c) - half, 0)
         return float(np.linalg.norm(d))
 
+    def distances_to_element(self, points: np.ndarray, name: str) -> np.ndarray:
+        """Batch dist_to_element with the same two-value dot product as each scalar norm."""
+        element = self.elements[name]
+        offsets = points - self.element_center(name)
+        if "radius" not in element:
+            half = np.asarray(element["size"], dtype=float) / 2
+            offsets = np.maximum(np.abs(offsets) - half, 0)
+        lengths = np.sqrt((offsets[:, None, :] @ offsets[:, :, None]).ravel())
+        if "radius" in element:
+            return np.fmax(0.0, lengths - element["radius"])
+        return lengths
+
     def in_field(self, p, margin: float = 0.3) -> bool:
         return -margin <= p[0] <= self.length + margin and -margin <= p[1] <= self.width + margin
 

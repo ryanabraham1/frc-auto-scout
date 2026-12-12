@@ -16,6 +16,19 @@ ROBOT_HALF_DEPTH = 0.42  # m from the bumper edge nearest the camera to the robo
 HUB_ANCHOR_SIGMA = 0.45  # m: a ball tracked into a HUB ends this close to the HUB's centre
 
 
+def robot_centres(cam: Camera, boxes: list) -> np.ndarray:
+    """Batch the camera work, retaining single-row rotations and per-robot norms."""
+    if not boxes:
+        return np.empty((0, 2))
+    if type(cam) is not Camera:
+        return np.stack([robot_centre(cam, box) for box in boxes])
+    feet = [((box[0] + box[2]) / 2.0, box[3]) for box in boxes]
+    centre, directions = cam.rays(feet, independent=True)
+    points = cam.floor_from_rays(centre, directions)
+    lengths = np.array([max(np.linalg.norm(row[:2]), 1e-9) for row in directions])
+    return points + ROBOT_HALF_DEPTH * (directions[:, :2] / lengths[:, None])
+
+
 def robot_centre(cam: Camera, box) -> np.ndarray:
     """Field (x, y) of a robot's centre from its box. The bottom middle of the box is the bumper edge
     nearest the camera, on the carpet; the centre is half a robot further along the line of sight."""

@@ -10,11 +10,13 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from pathlib import Path
 from functools import lru_cache
+import os
 
 import cv2
 import numpy as np
 
 from .. import config
+from .cuda_replay import cuda_work, enable_replay
 
 
 @dataclass
@@ -96,6 +98,7 @@ class RobotDetector:
                 self.cls_alliance[k] = ""
         self.half = self.device == "cuda"
 
+    @cuda_work.shared
     def __call__(self, images: list[np.ndarray] | np.ndarray, conf: float | None = None,
                  imgsz: int | None = None) -> list[list[Det]]:
         single = isinstance(images, np.ndarray)
@@ -104,10 +107,12 @@ class RobotDetector:
             return []
         res = self.model.predict(batch, conf=self.conf if conf is None else conf, imgsz=imgsz or self.imgsz, verbose=False,
                                  classes=list(self.cls_alliance), device=self.device, **precision_args(self.half))
+        if single and self.device == 'cuda' and self.weights.suffix == '.pt' and 'rtdetr' not in str(self.weights).lower():
+            enable_replay(self.model)
         out = []
         for r in res:
             dets = []
-            for (x0, y0, x1, y1), c, k in zip(r.boxes.xyxy.tolist(), r.boxes.conf.tolist(), r.boxes.cls.tolist()):
+            for x0, y0, x1, y1, *_, c, k in r.boxes.data.tolist():
                 dets.append(Det(x0, y0, x1, y1, c, self.cls_alliance.get(int(k), "")))
             out.append(nms_merge(dets))
         return out[0] if single else out
@@ -157,7 +162,6 @@ class MultiScaleDetector:
 def _robot_detector(weights, conf, imgsz=None, multiscale=None):
     detector = RobotDetector(weights, conf=conf, imgsz=imgsz)
     if multiscale is None:
-        import os
         multiscale = os.environ.get("AUTOSCOUT_MULTISCALE", "1") != "0"
     if multiscale and detector.device in ("cuda", "mps") and detector.weights.suffix == ".pt" and detector.imgsz > 1280:
         return MultiScaleDetector(detector, sizes=(1280, detector.imgsz))
@@ -244,9 +248,12 @@ class PersonVeto:
         self.conf, self.imgsz = conf, imgsz
         self.device = config.device()
 
+    @cuda_work.shared
     def people(self, image: np.ndarray) -> list[Det]:
         r = self.model.predict(image, conf=self.conf, classes=[0], imgsz=self.imgsz, verbose=False,
                                device=self.device, **precision_args(self.device == "cuda"))[0]
+        if self.device == 'cuda':
+            enable_replay(self.model)
         return [Det(*b, 0.0, "") for b in r.boxes.xyxy.tolist()]
 
     def __call__(self, image: np.ndarray, dets: list[Det]) -> list[Det]:

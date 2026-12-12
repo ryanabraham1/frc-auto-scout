@@ -22,6 +22,34 @@ def _camera(k1=0.0):
                      size=(1920, 1080))
 
 
+def test_robot_centres_match_independent_projections():
+    from autoscout.vision.shooters import robot_centre, robot_centres
+
+    camera = _camera(-0.1)
+    boxes = np.random.default_rng(25).uniform(0, 1080, (256, 4)).tolist()
+    expected = np.stack([robot_centre(camera, box) for box in boxes])
+    np.testing.assert_array_equal(robot_centres(camera, boxes), expected)
+    assert robot_centres(camera, []).shape == (0, 2)
+
+
+@pytest.mark.parametrize('view, alliance, top, left', [('wide', 'blue', 240, 240),
+                                                     ('cam', 'red', 720, 960),
+                                                     ('cam', 'blue', 720, 240)])
+def test_partitioned_reef_tracks_keep_frame_timing(view, alliance, top, left):
+    frames = []
+    for index in range(48):
+        boxes = []
+        if index >= 8:
+            shift = min(index - 8, 5) - 1
+            boxes = [[left + shift - 4, top + shift - 4, left + shift + 4, top + shift + 4, 0.8],
+                     [left - 4, top - 4, left + 4, top + 4, 0.9]]
+        frames.append((index // 2, boxes))
+    expected = reef3d.rests(frames, lambda xpos, ypos: reef3d.in_view(view, alliance, xpos, ypos))
+    assert len(expected) == 2
+    prepared = reef3d.ViewObservations(frames)
+    assert reef3d._view_rests(prepared, view, alliance, (0, 0, 1920, 1080)) == expected
+
+
 def test_tag_layouts_match_the_field():
     tags26, size = c3.tag_layout(2026)
     assert len(tags26) == 32 and size == pytest.approx(0.1651)

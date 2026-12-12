@@ -14,6 +14,29 @@ import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 
+def _moving_components(mask, motion):
+    """Recover seeded components without a full-frame lookup on sparse scenes."""
+    if cv2.countNonZero(motion) < 2:
+        return None
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+    seeds = np.bincount(labels[motion > 0], minlength=count)
+    area = stats[:, cv2.CC_STAT_AREA]
+    active = (seeds >= 2) & (seeds >= 0.05 * area) & (area <= 4096)
+    active[0] = False
+    indices = np.flatnonzero(active)
+    if not len(indices):
+        return None
+    if len(indices) > 128:
+        return active.astype(np.uint8)[labels] * 255
+    result = np.zeros_like(mask)
+    for index in indices:
+        left, top, width, height = stats[index, :4]
+        region = np.s_[top:top + height, left:left + width]
+        target = result[region]
+        cv2.bitwise_or(target, cv2.inRange(labels[region], int(index), int(index)), dst=target)
+    return result
+
+
 @dataclass
 class Track:
     id: int
@@ -131,17 +154,16 @@ class LaunchDetector:
         # an overlapping ball. Recover the whole current component so slow balls
         # near their apex keep their size and trajectory. Large connected colour
         # regions (graphics, shirts, piles) cannot grow from a tiny motion seed.
-        _, labels, stats, _ = cv2.connectedComponentsWithStats(m)
-        seeds = np.bincount(labels[mv > 0], minlength=len(stats))
-        area = stats[:, cv2.CC_STAT_AREA]
-        active = (seeds >= 2) & (seeds >= 0.05 * area) & (area <= 4096)
-        active[0] = False
-        mv = np.where(active[labels], 255, 0).astype(np.uint8)
+        mv = _moving_components(m, mv)
+        if mv is None:
+            if self.online:
+                self._associate(t, [])
+            return
         mv = cv2.morphologyEx(mv, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
         if self.ignore is not None:
             mv[self.ignore > 0] = 0
         n, _, st, c = cv2.connectedComponentsWithStats(mv)
-        keep = [i for i in range(1, n) if st[i, 4] >= self.min_area]
+        keep = np.flatnonzero(st[1:, 4] >= self.min_area) + 1
         for i in keep:
             self.blobs.append((t, c[i][0], c[i][1], st[i, 4], st[i, 2], st[i, 3]))
         if self.online:

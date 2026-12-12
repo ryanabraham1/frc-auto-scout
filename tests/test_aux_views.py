@@ -16,12 +16,21 @@ def test_cropped_reef_panels_keep_their_coordinates_and_exclude_the_barge():
     frame[60:, 846:850] = (255, 0, 255)
     assert len(panels(frame, (60, 240))) == 3
     normalize = AuxViewNormalizer(reference, views)
+    assert normalize(frame, render=False) is frame
+    assert len(normalize.transforms) == 2
     fixed = normalize(frame)
     assert len(normalize.transforms) == 2
     assert np.array_equal(fixed[:60], reference[:60])
     for x in (160, 760):
         assert np.abs(fixed[100:240, x:x + 150].astype(float) - reference[100:240, x:x + 150]).mean() < 8
     assert not fixed[60:, :90].any()  # cropped-out pixels are unknown, never barge imagery
+
+
+def test_panel_separator_requires_strictly_more_than_85_percent():
+    frame = np.zeros((22, 200, 3), np.uint8)
+    frame[1:18, 50] = (255, 0, 255)
+    frame[1:19, 150] = (255, 0, 255)
+    assert panels(frame, (0, 22)) == [(0, 0, 150, 22), (150, 0, 50, 22)]
 
 
 def test_regular_layout_and_single_views_are_unchanged():

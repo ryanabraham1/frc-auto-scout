@@ -33,7 +33,7 @@ def element_region(cal, fm, name: str, height_k: float = 0.95, pad: float = 0.12
 def piece_mask(crop: np.ndarray) -> np.ndarray:
     """CORAL: white PVC (bright, unsaturated)."""
     hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
-    return (hsv[..., 1] < 60) & (hsv[..., 2] > 180)
+    return cv2.inRange(hsv, (0, 0, 181), (255, 59, 255)).view(bool)
 
 
 class ElementWatcher:
@@ -46,8 +46,11 @@ class ElementWatcher:
         self.masks: dict[str, list[np.ndarray]] = {k: [] for k in self.regions}
         self._next = -1e9
 
+    def due(self, t: float) -> bool:
+        return t >= self._next
+
     def step(self, t: float, frame: np.ndarray) -> None:
-        if t < self._next:
+        if not self.due(t):
             return
         self._next = t + 1.0 / HZ - 1e-3
         self.t.append(t)
@@ -61,8 +64,11 @@ class ElementWatcher:
             return out
         for k, (x0, y0, x1, y1) in self.regions.items():
             w = x1 - x0
-            M = np.unpackbits(np.array(self.masks[k]), axis=-1, count=w).astype(np.float32)  # (n, h, w)
-            C = np.concatenate([np.zeros((1,) + M.shape[1:], np.float32), np.cumsum(M, 0)])
+            M = np.unpackbits(np.array(self.masks[k]), axis=-1, count=w)
+            dtype = np.uint16 if len(T) <= 65535 else np.float32
+            C = np.zeros((len(T) + 1,) + M.shape[1:], dtype)
+            for index, mask in enumerate(M):
+                np.add(C[index], mask, out=C[index + 1])
             best = np.zeros(M.shape[1:], np.float32)
             best_t = np.zeros(M.shape[1:], np.float32)
             closed = np.zeros(M.shape[1:], bool)
@@ -72,16 +78,22 @@ class ElementWatcher:
                 # the full windows must exist (start and end of the match can't show a placement)
                 if T[b0] > t + BEFORE[0] + 1.0 or a1 >= len(T) or b1 - b0 < 4 or a1 - a0 < 8:
                     continue
-                before = (C[b1] - C[b0]) / (b1 - b0)
-                after = (C[a1] - C[a0]) / (a1 - a0)
-                s = np.where((before <= CLEAR) & (after >= PRESENT), after - before, 0)
+                before = C[b1] - C[b0]
+                after = C[a1] - C[a0]
+                valid = (before <= int(CLEAR * (b1 - b0))) & (after >= int(np.ceil(PRESENT * (a1 - a0))))
                 # Keep the first persistent appearance. A robot can later hide
                 # and uncover an already-scored coral with greater contrast;
                 # choosing the strongest transition over the whole match would
                 # move that original placement to the later robot's visit.
-                closed |= (best > 0) & (s == 0)
-                upd = (s > best) & ~closed
-                best[upd], best_t[upd] = s[upd], t
+                closed |= (best > 0) & ~valid
+                candidates = np.flatnonzero(valid & ~closed)
+                if not len(candidates):
+                    continue
+                scores = (after.ravel()[candidates].astype(np.float32) / (a1 - a0)
+                          - before.ravel()[candidates].astype(np.float32) / (b1 - b0))
+                improved = scores > best.ravel()[candidates]
+                updated = candidates[improved]
+                best.ravel()[updated], best_t.ravel()[updated] = scores[improved], t
             on = (best > 0).astype(np.uint8)
             on &= cv2.morphologyEx(on, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))  # (even kernels shift: keep within)
             area_min = min_area if min_area is not None else max(15.0, (0.05 * w) ** 2)

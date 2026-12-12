@@ -15,7 +15,7 @@ from collections import defaultdict
 
 import numpy as np
 
-from .base import GamePlugin, MatchContext, add_station_evidence, slot_positions_between
+from .base import GamePlugin, MatchContext, add_station_evidence, slot_positions_between, track_window
 
 AUTO_VALUES = {"L1": 3, "L2": 4, "L3": 6, "L4": 7, "net": 4, "processor": 6}
 TELE_VALUES = {"L1": 2, "L2": 3, "L3": 4, "L4": 5, "net": 4, "processor": 6}
@@ -238,41 +238,46 @@ class Reefscape2025(GamePlugin):
             cache[slot] = (len(tr), out)
         return cache[slot][1]
 
-    def _elem_dists(self, ctx: MatchContext, slot: str, t0: float, t1: float, alliance: str, team=None):
-        """Min distance of a slot to each of its alliance's scoring elements during [t0, t1]."""
-        best = {"reef": 9e9, "net": 9e9, "processor": 9e9}
-        tr = self._fresh(ctx, slot)
-        for r in tr:
-            if t0 <= r[0] <= t1 and (team is None or ctx.team_at(slot, r[0]) == team):
-                p = (r[1], r[2])
-                best["reef"] = min(best["reef"], self.field.dist_to_element(p, f"{alliance}_reef"))
-                best["net"] = min(best["net"], self.field.dist_to_element(p, f"{alliance}_net_zone"))
-                best["processor"] = min(best["processor"], self.field.dist_to_element(p, f"{alliance}_processor"))
-        return best
+    def _element_rows(self, ctx, slot, alliance):
+        track = self._fresh(ctx, slot)
+        cache = ctx.__dict__.setdefault("_element_rows", {})
+        key = slot, alliance
+        if key not in cache or cache[key][0] is not track:
+            points = np.array([(row[1], row[2]) for row in track], dtype=float).reshape(-1, 2)
+            distances = [self.field.distances_to_element(points, f"{alliance}_{name}").tolist()
+                         for name in ("reef", "net_zone", "processor")]
+            cache[key] = track, [(row[0], row[1], reef, net, processor)
+                                 for row, reef, net, processor in zip(track, *distances)]
+        return cache[key][1]
 
     def _dwell(self, ctx: MatchContext, slot: str, t0: float, t1: float, alliance: str, team=None) -> dict[str, float]:
         """Seconds a slot spent within reach of each of its alliance's scoring elements in [t0, t1]."""
+        return self._element_stats(ctx, slot, t0, t1, alliance, team)[1]
+
+    def _element_stats(self, ctx, slot, t0, t1, alliance, team=None):
+        best = {"reef": 9e9, "net": 9e9, "processor": 9e9}
         out = {"reef": 0.0, "net": 0.0, "processor": 0.0}
-        tr = self._fresh(ctx, slot)
+        tr = self._element_rows(ctx, slot, alliance)
+        midfield = self.field.length / 2
+        net_left = self.field.elements[f"{alliance}_net_zone"]["center"][0] < midfield
         prev = None
-        for r in tr:
-            if not t0 <= r[0] <= t1:
-                continue
-            if team is not None and ctx.team_at(slot, r[0]) != team:
+        for timestamp, xpos, reef, net, processor in track_window(tr, t0, t1):
+            if team is not None and ctx.team_at(slot, timestamp) != team:
                 prev = None
                 continue
-            dt = min(r[0] - prev, 0.5) if prev is not None else 0.1
-            prev = r[0]
-            p = (r[1], r[2])
-            if self.field.dist_to_element(p, f"{alliance}_reef") < NEAR["reef"] + DWELL_SLACK:
+            best["reef"] = min(best["reef"], reef)
+            best["net"] = min(best["net"], net)
+            best["processor"] = min(best["processor"], processor)
+            dt = min(timestamp - prev, 0.5) if prev is not None else 0.1
+            prev = timestamp
+            if reef < NEAR["reef"] + DWELL_SLACK:
                 out["reef"] += dt
             # The reach around the NET zone must not cross the BARGE: nobody shoots from the far side of it.
-            own_side = (p[0] < self.field.length / 2) == (self.field.elements[f"{alliance}_net_zone"]["center"][0] < self.field.length / 2)
-            if own_side and self.field.dist_to_element(p, f"{alliance}_net_zone") < NEAR["net"] + DWELL_SLACK:
+            if (xpos < midfield) == net_left and net < NEAR["net"] + DWELL_SLACK:
                 out["net"] += dt
-            if self.field.dist_to_element(p, f"{alliance}_processor") < NEAR["processor"] + DWELL_SLACK:
+            if processor < NEAR["processor"] + DWELL_SLACK:
                 out["processor"] += dt
-        return out
+        return best, out
 
     def official_counts(self, bd_a: dict) -> dict[str, dict[str, int]]:
         """Official per-category counts for one alliance, split auto/teleop."""
@@ -312,8 +317,7 @@ class Reefscape2025(GamePlugin):
                     for team in teams[a]:
                         slot = ctx.slot_of(team, t)
                         if slot:
-                            near[team] = self._elem_dists(ctx, slot, t - LOOKBACK, t, a)
-                            dwell[team] = self._dwell(ctx, slot, t - LOOKBACK, t, a)
+                            near[team], dwell[team] = self._element_stats(ctx, slot, t - LOOKBACK, t, a)
                         else:
                             near[team] = {"reef": 9e9, "net": 9e9, "processor": 9e9}
                             dwell[team] = {"reef": 0.0, "net": 0.0, "processor": 0.0}
@@ -354,23 +358,23 @@ class Reefscape2025(GamePlugin):
         opp_time = defaultdict(float)
         tot_time = defaultdict(float)
         for slot in ctx.tracks:
-            tr = self._fresh(ctx, slot)
             a = slot[:-1]
+            tr = self._element_rows(ctx, slot, a)
             for i in range(1, len(tr)):
                 team = ctx.team_at(slot, tr[i][0])
                 dt = min(tr[i][0] - tr[i - 1][0], 0.5)
                 phase, _ = ctx.match_time(tr[i][0])
                 if phase not in ("auto", "teleop"):
                     continue
-                p = (tr[i][1], tr[i][2])
+                _, xpos, reef, net, processor = tr[i]
                 tot_time[team] += dt
-                if self.field.dist_to_element(p, f"{a}_reef") < NEAR["reef"]:
+                if reef < NEAR["reef"]:
                     near_time[team]["reef"] += dt
-                if self.field.dist_to_element(p, f"{a}_net_zone") < NEAR["net"]:
+                if net < NEAR["net"]:
                     near_time[team]["net"] += dt
-                if self.field.dist_to_element(p, f"{a}_processor") < NEAR["processor"]:
+                if processor < NEAR["processor"]:
                     near_time[team]["processor"] += dt
-                own_side = p[0] < self.field.length / 2 if a == "blue" else p[0] > self.field.length / 2
+                own_side = xpos < self.field.length / 2 if a == "blue" else xpos > self.field.length / 2
                 if not own_side:
                     opp_time[team] += dt
 
@@ -457,8 +461,7 @@ class Reefscape2025(GamePlugin):
             for slot in ctx.tracks:
                 if slot[:-1] != a:
                     continue
-                distances = self._elem_dists(ctx, slot, t - pre, t + post, a, team)
-                seconds = self._dwell(ctx, slot, t - pre, t + post, a, team)
+                distances, seconds = self._element_stats(ctx, slot, t - pre, t + post, a, team)
                 for elem in near[team]:
                     near[team][elem] = min(near[team][elem], distances[elem])
                     dwell[team][elem] += seconds[elem]
@@ -554,8 +557,8 @@ class Reefscape2025(GamePlugin):
 
     def _seen(self, ctx: MatchContext, team: int, t0: float, t1: float) -> bool:
         """Was this team's robot actually detected (not just coasted) in [t0, t1]?"""
-        return any(t0 <= r[0] <= t1 and r[3] and ctx.team_at(slot, r[0]) == team
-                   for slot, rows in ctx.tracks.items() for r in rows)
+        return any(r[3] and ctx.team_at(slot, r[0]) == team
+                   for slot, rows in ctx.tracks.items() for r in track_window(rows, t0, t1))
 
     @staticmethod
     def _reach(ctx: MatchContext, team: int, t0: float, t1: float) -> float | None:
@@ -575,9 +578,13 @@ class Reefscape2025(GamePlugin):
                 if tm is not None:
                     cam.setdefault(tm, []).append((b[0], rv))
             cache["cam"] = {k: sorted(v) for k, v in cam.items()}
+            wide_by_team = defaultdict(list)
+            for slot, samples in ctx.lift_obs.items():
+                for timestamp, reach in samples:
+                    wide_by_team[ctx.team_at(slot, timestamp)].append((timestamp, reach))
+            cache["wide"] = {owner: sorted(values) for owner, values in wide_by_team.items()}
         scores = []
-        wide = sorted((t, reach) for slot, samples in ctx.lift_obs.items() for t, reach in samples
-                      if ctx.team_at(slot, t) == team)
+        wide = cache["wide"].get(team, [])
         for key, samples in ((("wide", team), wide),
                              (("cam", team), cache["cam"].get(team, []))):
             if key not in cache:
@@ -976,11 +983,12 @@ class Reefscape2025(GamePlugin):
         if a in cache:
             return cache[a]
         from ..vision import reef3d
-        from ..vision.shooters import robot_centre
+        from ..vision.shooters import robot_centres
 
         teams = list(ctx.match.teams(a))
         wide = cams["wide"]
         rows: dict = {tm: [] for tm in teams}
+        observations = []
         for slot, tr in ctx.tracks.items():
             if slot[:-1] != a:
                 continue
@@ -988,19 +996,23 @@ class Reefscape2025(GamePlugin):
                 if r[3] and len(r) > 4 and r[4] is not None:
                     tm = ctx.team_at(slot, r[0])
                     if tm in rows:
-                        c = robot_centre(wide, r[4])
-                        rows[tm].append((r[0], float(c[0]), float(c[1])))
+                        observations.append((tm, r[0], r[4]))
+        positions = robot_centres(wide, [obs[2] for obs in observations])
+        for (team, timestamp, _), position in zip(observations, positions):
+            rows[team].append((timestamp, float(position[0]), float(position[1])))
         centres = {tm: np.array(sorted(v)).reshape(-1, 3) for tm, v in rows.items()}
         rows = {tm: [] for tm in teams}
         cam = cams.get("cam")
         if NODE_CAM and cam is not None:
             bottom = reef3d.PANEL_Y + 370 - 4
             named = self._aux_teams(ctx)
+            visible = []
             for (bt, view, x0, y0, x1, y1, *_r), tm in zip(ctx.aux_boxes, named):
                 if view != f"{a}_reef" or tm not in rows or x1 - x0 < NODE_CAM_MIN_PX:
                     continue
                 if y1 < bottom:  # feet in the picture: where the box meets the carpet
-                    c = robot_centre(cam, (x0, y0, x1, y1))
+                    visible.append((tm, bt, (x0, y0, x1, y1)))
+                    continue
                 else:  # cut off by the bottom of the close-up: along its line of sight, as far as its width says
                     _, d = cam.rays([((x0 + x1) / 2, (y0 + y1) / 2)])
                     slant = cam.f * NODE_ROBOT_WIDTH / (x1 - x0)
@@ -1010,6 +1022,10 @@ class Reefscape2025(GamePlugin):
                     c = cam.centre[:2] + flat * h
                 if np.isfinite(c).all():
                     rows[tm].append((bt, float(c[0]), float(c[1])))
+            positions = robot_centres(cam, [obs[2] for obs in visible])
+            for (team, timestamp, _), position in zip(visible, positions):
+                if np.isfinite(position).all():
+                    rows[team].append((timestamp, float(position[0]), float(position[1])))
         near = {tm: np.array(sorted(v)).reshape(-1, 3) for tm, v in rows.items()}
 
         def at(poses, t0, t1):
@@ -1019,9 +1035,10 @@ class Reefscape2025(GamePlugin):
                 for P, sigma in ((centres[tm], NODE_SIGMA), (near[tm], NODE_SIGMA_CAM)):
                     if not len(P):
                         continue
-                    m = (P[:, 0] >= t0) & (P[:, 0] <= t1)
-                    if m.any():
-                        d = min(float(np.min(np.hypot(P[m, 1] - q[0], P[m, 2] - q[1]))) for q in poses)
+                    times = P[:, 0]
+                    window = P[times.searchsorted(t0):times.searchsorted(t1, side="right")]
+                    if len(window):
+                        d = min(float(np.min(np.hypot(window[:, 1] - q[0], window[:, 2] - q[1]))) for q in poses)
                         best = max(best, float(np.exp(-0.5 * (d / sigma) ** 2)))
                         dmin = d if dmin is None else min(dmin, d)
                 w[tm] = best

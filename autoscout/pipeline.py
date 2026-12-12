@@ -6,7 +6,9 @@ import json
 import re
 import subprocess
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -88,6 +90,38 @@ def launch_view(cal: Calibration) -> tuple:
     """
     x, y, w, h = cal.view
     return (x, 0, w, y + h)
+
+
+@contextmanager
+def _launch_steps(launchers, debug, watcher=None, normalize=None):
+    """Keep mask history and cuts ordered while robot inference runs on the main thread."""
+    def step(timestamp, view, frame=None):
+        if watcher is not None and frame is not None:
+            watcher.step(timestamp, normalize(frame, render=watcher.due(timestamp)))
+        for launcher in launchers:
+            if view is None:
+                launcher.prev = None
+            else:
+                launcher.step(timestamp, view)
+
+    if debug or (not launchers and watcher is None):
+        yield step
+        return
+
+    pending = deque()
+    with ThreadPoolExecutor(1, thread_name_prefix="launch-mask") as pool:
+        def submit(timestamp, view, frame=None):
+            if len(pending) >= 8:
+                pending.popleft().result()
+            pending.append(pool.submit(step, timestamp, view, frame))
+
+        try:
+            yield submit
+            while pending:
+                pending.popleft().result()
+        finally:
+            for job in pending:
+                job.cancel()
 
 
 def collect_blobs(match_key: str, video_path: str, fps: float = 60.0) -> None:
@@ -287,7 +321,8 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     cut = False
     n_frames = n_cut = 0
     finish_stage("model_and_tracking_setup")
-    with video.prefetched_frames(t0, t1, step=launch_step) as frames:
+    with (video.prefetched_frames(t0, t1, step=launch_step) as frames,
+          _launch_steps(tuple(launchers.values()), opts.debug_video, watcher, normalize_aux) as launch_stepper):
         for i, (t, frame) in enumerate(frames):
             n_frames += 1
             prog.update("frames", (t - t0) / max(t1 - t0, 1), f"tracking robots and game pieces ({t - t0:.0f}/{t1 - t0:.0f} s of match)")
@@ -295,15 +330,11 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
                 cut = view_similarity(frame, own_ref, cal.view) < 0.45
             if cut:
                 n_cut += 1
-                for L in launchers.values():
-                    L.prev = None
+                launch_stepper(t, None)
                 continue
-            if watcher is not None:
-                watcher.step(t, normalize_aux(frame))
             view = frame[y: y + h, x: x + w]
             lv = frame[lview[1]: lview[1] + lview[3], lview[0]: lview[0] + lview[2]]
-            for L in launchers.values():
-                L.step(t, lv)
+            launch_stepper(t, lv, frame)
             if (i * launch_step) % robot_every < launch_step:
                 dets = veto(view, det(view, conf=WEAK_CONF))  # weak ones only extend tracked robots
                 for d in dets:
@@ -376,28 +407,35 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     ctx.aux_boxes = aux_boxes
     ctx.blobs, ctx.blob_view = blobs, tuple(lview)
     ctx.element_changes = watcher.changes() if watcher is not None else []
-    ctx.coral_changes = _coral_changes(match_key, m.event_key, plugin.year, video,
-                                       clock, normalize_aux)
-    if ctx.element_changes:
-        log(f"pieces placed on elements: {len(ctx.element_changes)}")
-    if hasattr(plugin, "identity_evidence"):
-        plugin.identity_evidence(ctx, evidence)
-    ov = overrides_for(match_key)
-    ov.update(_db_overrides(match_key))
-    solved = _solve_identity(ctx, evidence, m, clock, ov)
-    log("identity " + ", ".join(f"{k}={v}" for k, v in ctx.identity.items()) + f" conf {ctx.identity_conf}")
+    track_fields = _track_fields(tracks)
 
-    finish_stage("identity")
-    # ---- game analysis -------------------------------------------------------------------
-    prog.update("analysis", 0.5, "attributing scoring to robots", force=True)
-    if plugin.measure_reach:
-        # how high each robot reaches above its chassis (elevator / arm), from a quick second read of the video
+    def measure_reach():
         from .vision.lift import collect as collect_reach
 
-        prog.update("analysis", 0.3, "measuring robots' reach", force=True)
-        ctx.lift_obs, ctx.aux_reach = collect_reach(
-            Video(video_path), {"clock": clock.to_dict(), "aux_boxes": aux_boxes, **_track_fields(tracks)}, cal.view,
-            _scaled_views(base_cal, video), normalize_aux=True)
+        capture = Video(video_path)
+        try:
+            return collect_reach(capture, {"clock": clock.to_dict(), "aux_boxes": aux_boxes, **track_fields},
+                                 cal.view, _scaled_views(base_cal, capture), normalize_aux=True)
+        finally:
+            capture.close()
+
+    with ThreadPoolExecutor(1, thread_name_prefix="robot-reach") as pool:
+        reach = pool.submit(measure_reach) if plugin.measure_reach else None
+        ctx.coral_changes = _coral_changes(match_key, m.event_key, plugin.year, video,
+                                           clock, normalize_aux)
+        if ctx.element_changes:
+            log(f"pieces placed on elements: {len(ctx.element_changes)}")
+        if hasattr(plugin, "identity_evidence"):
+            plugin.identity_evidence(ctx, evidence)
+        ov = overrides_for(match_key)
+        ov.update(_db_overrides(match_key))
+        solved = _solve_identity(ctx, evidence, m, clock, ov)
+        log("identity " + ", ".join(f"{k}={v}" for k, v in ctx.identity.items()) + f" conf {ctx.identity_conf}")
+        finish_stage("identity")
+        if reach is not None:
+            prog.update("analysis", 0.3, "measuring robots' reach", force=True)
+            ctx.lift_obs, ctx.aux_reach = reach.result()
+    prog.update("analysis", 0.5, "attributing scoring to robots", force=True)
     fused = fuse_closeups(ctx, m.event_key)
     ctx.event_matches = _event_matches(tba, m)
     extra3d = {"video": Path(video_path).stem}
@@ -414,7 +452,7 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
         "video_offset": round(clock.start_vt, 2), "clock": clock.to_dict(),
         "timeline": tl.to_dict(), "identity": {k: v for k, v in ctx.identity.items()},
         "identity_conf": ctx.identity_conf, "identity_notes": solved.notes[-30:],
-        **_track_fields(tracks),
+        **track_fields,
         "launches": {k: [dict(l.to_dict(), pts=[[round(a, 3), round(b, 1), round(c, 1)] for a, b, c in l.pts])
                          for l in v] for k, v in launches.items()},
         "tracker": tracker.stats,
@@ -481,7 +519,9 @@ def _attach_3d(ctx, match_key: str, saved: dict, video=None) -> None:
     ctx.cam3d = cam.shifted(shift[0], shift[1]) if shift and shift[2] else cam
     side = RESULTS_DIR / f"{match_key}_coral.json"
     if side.exists():
-        ctx.coral_obs = json.loads(side.read_text())
+        from .vision.reef3d import ViewObservations
+
+        ctx.coral_obs = ViewObservations(json.loads(side.read_bytes()))
 
 
 def _json_default(o):
@@ -1019,7 +1059,9 @@ def element_pass(match_key: str, video_path: str | None = None, save: bool = Tru
         if i % 2 == 0 and own_ref is not None:
             cut = view_similarity(frame, own_ref, cal.view) < 0.45
         if not cut:
-            watcher.step(t, normalize_aux(frame) if old.get("aux_coordinates") == "canonical" else frame)
+            if old.get("aux_coordinates") == "canonical":
+                frame = normalize_aux(frame, render=watcher.due(t))
+            watcher.step(t, frame)
     old["element_changes"] = watcher.changes()
     path.write_text(json.dumps(old, default=_json_default))
     return reanalyze(match_key, save=save)

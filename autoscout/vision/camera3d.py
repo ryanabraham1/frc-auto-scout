@@ -95,18 +95,23 @@ class Camera:
         p = np.asarray(pts, np.float64).reshape(-1, 3)
         return (self.R @ p.T).T[:, 2] + float(np.asarray(self.tvec).reshape(3)[2])
 
-    def rays(self, px) -> tuple[np.ndarray, np.ndarray]:
+    def rays(self, px, *, independent=False) -> tuple[np.ndarray, np.ndarray]:
         """(camera centre, Nx3 unit directions in the field frame) of the rays through pixels."""
         import cv2
 
         p = np.asarray(px, np.float64).reshape(-1, 1, 2)
         n = cv2.undistortPoints(p, self.K, self.dist).reshape(-1, 2)
-        d = np.c_[n, np.ones(len(n))] @ self.R  # R.T @ d for every row
+        vectors = np.c_[n, np.ones(len(n))]
+        d = (vectors[:, None, :] @ self.R)[:, 0, :] if independent else vectors @ self.R
         return self.centre, d / np.linalg.norm(d, axis=1, keepdims=True)
 
     def floor(self, px, z: float = 0.0) -> np.ndarray:
         """Field (x, y) where each pixel's ray meets the horizontal plane at height z (nan above the horizon)."""
         c, d = self.rays(px)
+        return self.floor_from_rays(c, d, z)
+
+    @staticmethod
+    def floor_from_rays(c, d, z: float = 0.0) -> np.ndarray:
         with np.errstate(divide="ignore", invalid="ignore"):
             lam = (z - c[2]) / d[:, 2]
         out = c[:2] + lam[:, None] * d[:, :2]

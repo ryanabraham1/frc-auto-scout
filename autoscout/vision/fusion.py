@@ -9,6 +9,7 @@ shot loses behind a REEF or in a crowd keeps being tracked while the close-up se
 from __future__ import annotations
 
 import bisect
+from operator import itemgetter
 
 import cv2
 import numpy as np
@@ -79,8 +80,7 @@ def calibrate_views(results: list[dict]) -> dict[str, dict]:
 
 def _last_seen(track, t):
     """The last row of a track the wide shot actually observed at or before t (None if none)."""
-    ts = [r[0] for r in track]
-    i = bisect.bisect_right(ts, t)
+    i = bisect.bisect_right(track, t, key=itemgetter(0))
     for j in range(i - 1, -1, -1):
         if track[j][3] and track[j][4] is not None:
             return track[j]
@@ -103,6 +103,9 @@ def fuse_tracks(ctx, views: dict[str, dict]) -> int:
     used = 0
     # work on copies: the saved wide-shot tracks must stay the wide shot's own (re-derivable)
     ctx.tracks = {k: list(v) for k, v in ctx.tracks.items()}
+    observed = {slot: [row for row in track if row[3] and row[4] is not None]
+                for slot, track in ctx.tracks.items()}
+    timestamp = itemgetter(0)
     ctx.aux_slot = {}  # aux_boxes index -> slot it was matched to
     ctx.fused_rows = []  # [t, slot, x, y]: positions the close-ups added where the wide shot had none
     for k, (t, view, x0, y0, x1, y1, al, team, conf) in enumerate(ctx.aux_boxes):
@@ -122,7 +125,7 @@ def fuse_tracks(ctx, views: dict[str, dict]) -> int:
                     continue
                 # only a robot the wide shot really saw lately: a position the tracker kept guessing
                 # (a robot it lost or never saw) would let any unread robot nearby take its name
-                q = _last_seen(ctx.tracks[s], t)
+                q = _last_seen(observed[s], t)
                 if q is not None and t - q[0] <= JOIN_STALE_S and np.hypot(q[1] - p[0], q[2] - p[1]) < MATCH_M:
                     cands.append(s)
             if len(cands) != 1:
@@ -132,8 +135,8 @@ def fuse_tracks(ctx, views: dict[str, dict]) -> int:
         if tr is None:
             continue
         ctx.aux_slot[k] = slot
-        ts = [r[0] for r in tr]
-        i0, i1 = bisect.bisect_left(ts, t - FILL_DT), bisect.bisect_right(ts, t + FILL_DT)
+        i0 = bisect.bisect_left(tr, t - FILL_DT, key=timestamp)
+        i1 = bisect.bisect_right(tr, t + FILL_DT, lo=i0, key=timestamp)
         if any(tr[j][3] for j in range(i0, i1)):
             continue  # the wide shot saw it: keep that
         if i1 > i0:

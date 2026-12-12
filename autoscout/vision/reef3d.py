@@ -10,6 +10,7 @@ other faces.
 from __future__ import annotations
 
 import json
+from math import floor
 
 import numpy as np
 from scipy.optimize import linear_sum_assignment
@@ -78,6 +79,38 @@ def official_nodes(breakdown_alliance: dict) -> list[dict]:
     return out
 
 
+class ViewObservations:
+    """Partition detections once, retaining even empty frames for arrival timing."""
+
+    def __init__(self, observations):
+        self.frames = {key: [] for key in ('wide', 'blue', 'red')}
+        for timestamp, boxes in observations:
+            groups = {key: [] for key in self.frames}
+            for left, top, right, bottom, confidence in boxes:
+                if not confidence >= MIN_CONF:
+                    continue
+                xpos, ypos = (left + right) / 2, (top + bottom) / 2
+                alliance = 'blue' if xpos < PANEL_SPLIT else 'red'
+                view = 'wide' if ypos < PANEL_Y else 'cam'
+                if in_view(view, alliance, xpos, ypos):
+                    groups['wide' if view == 'wide' else alliance].append(
+                        (xpos, ypos, right - left, bottom - top, confidence))
+            for key, group in groups.items():
+                self.frames[key].append((timestamp, group))
+
+    def __bool__(self):
+        return bool(self.frames['wide'])
+
+
+def _view_rests(obs, view, alliance, bounds):
+    left, top, right, bottom = map(float, bounds)
+    if isinstance(obs, ViewObservations):
+        frames = obs.frames['wide' if view == 'wide' else alliance]
+        return _link_rests([(timestamp, [box for box in boxes if left <= box[0] <= right and top <= box[1] <= bottom])
+                            for timestamp, boxes in frames])
+    return rests(obs, lambda x, y: left <= x <= right and top <= y <= bottom and in_view(view, alliance, x, y))
+
+
 def rests(obs: list, keep) -> list[dict]:
     """Coral that came to rest and stayed: [{t, x, y, w, h, size, seen, frac, t_end}] from the detector's
     boxes [[t, [[x0, y0, x1, y1, conf], ...]], ...]; keep(x, y) limits it to one view.
@@ -87,12 +120,37 @@ def rests(obs: list, keep) -> list[dict]:
     track's coral arrived at the step that best splits its sightings into "not there" before and
     "there" after: a robot holding a coral at the branch for a moment earlier does not date it early,
     and a few missed frames after it lands do not date it late."""
-    tracks: list[dict] = []
+    frames = []
     for t, boxes in obs:
-        cand = [((x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0, conf) for x0, y0, x1, y1, conf in boxes if conf >= MIN_CONF]
-        cand = [c for c in cand if keep(c[0], c[1])]
-        pairs = sorted((float(np.hypot(k["x"] - c[0], k["y"] - c[1])), i, j) for i, k in enumerate(tracks)
-                       for j, c in enumerate(cand) if abs(k["x"] - c[0]) < LINK_PX and abs(k["y"] - c[1]) < LINK_PX)
+        cand = []
+        for x0, y0, x1, y1, conf in boxes:
+            if conf >= MIN_CONF:
+                cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+                if keep(cx, cy):
+                    cand.append((cx, cy, x1 - x0, y1 - y0, conf))
+        frames.append((t, cand))
+    return _link_rests(frames)
+
+
+def _link_rests(obs):
+    tracks: list[dict] = []
+    cells: dict[tuple[int, int], set[int]] = {}
+    neighborhoods = {}
+    for t, cand in obs:
+        pairs = []
+        for candidate, (cx, cy, _, _, _) in enumerate(cand):
+            column, row = floor(cx / LINK_PX), floor(cy / LINK_PX)
+            cell = column, row
+            if cell not in neighborhoods:
+                neighborhoods[cell] = [cells.setdefault((column + across, row + down), set())
+                                       for across in (-1, 0, 1) for down in (-1, 0, 1)]
+            for neighbor in neighborhoods[cell]:
+                for index in neighbor:
+                    track = tracks[index]
+                    dx, dy = track["x"] - cx, track["y"] - cy
+                    if abs(dx) < LINK_PX and abs(dy) < LINK_PX:
+                        pairs.append((float(np.hypot(dx, dy)), index, candidate))
+        pairs.sort()
         used_t, used_c = set(), set()
         for d, i, j in pairs:
             if d >= LINK_PX or i in used_t or j in used_c:
@@ -100,22 +158,33 @@ def rests(obs: list, keep) -> list[dict]:
             used_t.add(i)
             used_c.add(j)
             k, c = tracks[i], cand[j]
+            previous = floor(k["x"] / LINK_PX), floor(k["y"] / LINK_PX)
             k["obs"].append((t, c[2], c[3], c[4]))
             n = min(len(k["obs"]), 10)
             k["x"] += (c[0] - k["x"]) / n
             k["y"] += (c[1] - k["y"]) / n
+            current = floor(k["x"] / LINK_PX), floor(k["y"] / LINK_PX)
+            if current != previous:
+                cells[previous].remove(i)
+                cells.setdefault(current, set()).add(i)
         for j, c in enumerate(cand):
             if j not in used_c:
+                cells[floor(c[0] / LINK_PX), floor(c[1] / LINK_PX)].add(len(tracks))
                 tracks.append({"x": c[0], "y": c[1], "obs": [(t, c[2], c[3], c[4])]})
     times = np.array([o[0] for o in obs])
     if not len(times):
         return []
+    unique_times = bool(np.all(times[1:] > times[:-1]))
     out = []
     for k in tracks:
-        seen = np.array([o[0] for o in k["obs"]])
-        if len(seen) < MIN_SEEN:
+        if len(k["obs"]) < MIN_SEEN:
             continue
-        hit = np.isin(times, seen).astype(float)
+        seen = np.array([o[0] for o in k["obs"]])
+        if unique_times:
+            hit = np.zeros(len(times))
+            hit[times.searchsorted(seen)] = 1.0
+        else:
+            hit = np.isin(times, seen).astype(float)
         last = int(np.searchsorted(times, seen[-1], side="right"))  # nothing is known after its last sighting
         s = hit[:last] - STEP_LEVEL
         after = np.cumsum(s[::-1])[::-1]  # sum of (hit - level) from each frame on
@@ -135,11 +204,11 @@ def rests(obs: list, keep) -> list[dict]:
     return sorted(out, key=lambda r: r["t"])
 
 
-def coral_ends(alliance: str, branch: str, level: str) -> tuple[np.ndarray, np.ndarray]:
+def coral_ends(alliance: str, branch: str, level: str, *, tips=None) -> tuple[np.ndarray, np.ndarray]:
     """3D ends of a coral sitting on a branch: its outer end at the branch tip, the rest back along the
     branch (straight down the vertical L4 post, down the slanted L2 and L3 arms). L1 is the trough: a
     coral lying along the face, centred on the trough spot."""
-    tip = F.branch_tips(alliance)[(branch, level)]
+    tip = (F.branch_tips(alliance) if tips is None else tips)[(branch, level)]
     k = LETTERS.index(branch)
     a = np.radians(F.face_normal_deg(alliance, k // 2))
     n = np.array([np.cos(a), np.sin(a), 0.0])
@@ -159,8 +228,9 @@ def coral_ends(alliance: str, branch: str, level: str) -> tuple[np.ndarray, np.n
 def coral_boxes(cam: Camera, alliance: str, nodes: list[dict]) -> np.ndarray:
     """(N, 4) centre x, centre y, width, height in pixels of the box a coral on each node shows in a view."""
     out = np.zeros((len(nodes), 4))
+    tips = F.branch_tips(alliance)
     for i, n in enumerate(nodes):
-        a, b = coral_ends(alliance, n["branch"], n["level"])
+        a, b = coral_ends(alliance, n["branch"], n["level"], tips=tips)
         P = cam.project([a, b])
         r = cam.f * CORAL_RADIUS / max(float(np.linalg.norm((a + b) / 2 - cam.centre)), 1e-6)
         x0, y0 = P.min(0) - r
@@ -188,7 +258,7 @@ def _view_matches(obs: list, cam: Camera, view: str, alliance: str, nodes: list[
     # (loading stations, robots, the carpet): tracking all of them took most of a minute a match.
     pad = 2.0 * float(np.maximum(B[:, 2], B[:, 3]).max())
     x0, y0, x1, y1 = B[:, 0].min() - pad, B[:, 1].min() - pad, B[:, 0].max() + pad, B[:, 1].max() + pad
-    R = rests(obs, lambda x, y: x0 <= x <= x1 and y0 <= y <= y1 and in_view(view, alliance, x, y))
+    R = _view_rests(obs, view, alliance, (x0, y0, x1, y1))
     if not R:
         return {}
     shown = np.array([in_view(view, alliance, b[0], b[1]) for b in B])
@@ -271,7 +341,7 @@ def trough_fills(obs: list, cams: dict[str, Camera], alliance: str) -> list[dict
         pad = 2.0 * float(size[:12].max())
         x0, y0, x1, y1 = B[:12, 0].min() - pad, B[:12, 1].min() - pad, B[:12, 0].max() + pad, B[:12, 1].max() + pad
         shown = np.array([in_view(view, alliance, b[0], b[1]) for b in B])
-        for r in rests(obs, lambda x, y: x0 <= x <= x1 and y0 <= y <= y1 and in_view(view, alliance, x, y)):
+        for r in _view_rests(obs, view, alliance, (x0, y0, x1, y1)):
             c = _fit_cost(B, r)
             # a coral lies in the trough any way round: only where it is says it is there, not its size
             c[:12] = (np.hypot(B[:12, 0] - r["x"], B[:12, 1] - r["y"]) / size[:12] / TROUGH_SIGMA) ** 2

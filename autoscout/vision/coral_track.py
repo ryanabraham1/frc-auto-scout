@@ -8,6 +8,7 @@ check. Near and far faces can share pixels: a CORAL's size says how far away it 
 from __future__ import annotations
 
 import json
+from math import floor
 from pathlib import Path
 
 import numpy as np
@@ -42,20 +43,39 @@ def rests(obs: list, alliance: str, top: float = PANEL_Y) -> list[dict]:
     """Coral at rest in a close-up: {t, x, y, size, seen} from [[t, [[x0, y0, x1, y1, conf], ...]], ...]."""
     lo, hi = (0, 958) if alliance == "blue" else (958, 1920)
     clusters: list[dict] = []
+    buckets: dict[tuple[int, int], set[int]] = {}
+
+    def cell(px, py):
+        return floor(px / LINK_PX), floor(py / LINK_PX)
+
     for t, boxes in obs:
         for x0, y0, x1, y1, c in boxes:
             cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
             if y0 < top or not lo <= cx < hi:
                 continue
-            near = [(float(np.hypot(k["x"] - cx, k["y"] - cy)), i) for i, k in enumerate(clusters)]
-            near = [n for n in near if n[0] < LINK_PX]
+            col, row = cell(cx, cy)
+            near = []
+            for grid_x in range(col - 1, col + 2):
+                for grid_y in range(row - 1, row + 2):
+                    for index in buckets.get((grid_x, grid_y), ()):
+                        cluster = clusters[index]
+                        distance = float(np.hypot(cluster["x"] - cx, cluster["y"] - cy))
+                        if distance < LINK_PX:
+                            near.append((distance, index))
             if near:
-                k = clusters[min(near)[1]]
+                index = min(near)[1]
+                k = clusters[index]
+                previous = cell(k["x"], k["y"])
                 k["obs"].append((t, max(x1 - x0, y1 - y0)))
                 n = min(len(k["obs"]), 10)
                 k["x"] += (cx - k["x"]) / n
                 k["y"] += (cy - k["y"]) / n
+                current = cell(k["x"], k["y"])
+                if current != previous:
+                    buckets[previous].remove(index)
+                    buckets.setdefault(current, set()).add(index)
             else:
+                buckets.setdefault((col, row), set()).add(len(clusters))
                 clusters.append({"x": cx, "y": cy, "obs": [(t, max(x1 - x0, y1 - y0))]})
     times = np.array([t for t, _ in obs])
     out = []
@@ -152,11 +172,12 @@ def scan(video, t0: float, t1: float, normalize, hz: float = 5.0, conf: float = 
         frames.clear()
         times.clear()
 
-    for t, frame in video.iter_frames(t0, t1, step=max(1, round(video.fps / hz))):
-        frames.append(normalize(frame))
-        times.append(t)
-        if len(frames) == 4:
-            flush()
+    with video.prefetched_frames(t0, t1, step=max(1, round(video.fps / hz))) as stream:
+        for t, frame in stream:
+            frames.append(normalize(frame))
+            times.append(t)
+            if len(frames) == 4:
+                flush()
     if frames:
         flush()
     return out
