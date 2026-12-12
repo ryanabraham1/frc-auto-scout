@@ -669,6 +669,17 @@ def reanalyze(match_key: str, tba: TBA | None = None, save: bool = True) -> dict
         cal = base
         old["calibration"] = {"view": list(cal.view), "points": {k: list(map(float, v)) for k, v in cal.points.items()}}
         old.update(_track_fields(tracks))  # saved with the calibration they now match
+        if isinstance(old.get("tracker"), dict):
+            old["tracker"]["foot_depth"] = 0.0  # re-mapped from the boxes' bottom edges
+    # positions saved under another FOOT_DEPTH (vision/tracker.py), or re-mapped from boxes above (depth 0)
+    from .vision import tracker as _trk
+    had = float((old.get("tracker") or {}).get("foot_depth", 0.0))
+    if _trk.FOOT_DEPTH != had:
+        from .vision import camera3d as _c3
+        cam = _c3.load_event_camera(m.event_key)
+        if cam is not None:
+            tracks = {k: [(r[0], *map(float, _trk.deepen([r[1:3]], cam, _trk.FOOT_DEPTH - had)[0]), *r[3:]) for r in v]
+                      for k, v in tracks.items()}
     if base is not None and tuple(base.view) == tuple(cal.view):
         cal.aux_watch = base.aux_watch
     launches = {}

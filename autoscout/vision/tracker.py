@@ -88,6 +88,27 @@ RECOVER_CLEAR = 0.7  # m: a box this close to another tracked robot is that robo
 FAINT_SIZE = (0.6, 1.6)  # a faint box must be about as big as the robot's own boxes either side of the gap
 RECOVER_STEP = 0.35  # m a box may jump between frames, on top of driving
 ON_INSET = 0.1  # m inside a tall element's outline the ray through a box's bottom must pass to be on it
+# The largest a robot can look where its box stands: a ROBOT_EXTENT m square footprint (frame, bumpers and
+# slack) up to ROBOT_TALL m high, projected by the event's 3D camera. A box more than OVERSIZE times that, in
+# width or height, is not one robot: on a 2026-12-12 sim stream the detector put one low-confidence box round
+# the refs, volunteers and scoring table at the near rail, its bottom on the view's edge, and the tracker gave
+# it a team. On 20 real 2025casj matches 6 of 103,357 tracked boxes pass 1.25x and none 1.5x.
+ROBOT_EXTENT, ROBOT_TALL, OVERSIZE = 1.2, 2.2, 1.5
+# A wide-shot box's bottom edge is the robot's near bumper, not its middle: the floor point under it sits
+# short of the robot, toward the camera. FOOT_DEPTH m further along the camera's line of sight is the
+# robot's centre (about half a bumpered robot). On sim streams with known positions (2026-12-12) the
+# median position error fell from 0.41 m to 0.13 m at 0.4. 0 keeps the old positions.
+FOOT_DEPTH = 0.0
+
+
+def deepen(points, cam, depth: float) -> np.ndarray:
+    """Floor points (N x 2) moved `depth` m further from the camera, in plan."""
+    pts = np.asarray(points, float).reshape(-1, 2)
+    if cam is None or not depth or not len(pts):
+        return pts
+    away = pts - np.asarray(cam.centre, float)[:2]
+    n = np.linalg.norm(away, axis=1, keepdims=True)
+    return pts + depth * away / np.maximum(n, 1e-6)
 SLIVER = 3.5  # a box this many times longer one way than the other is not a robot
 RECOVER_SHORT = 1.0  # s: a gap this short has room for only a box or two, so one on the way is enough
 _KEEP = object()
@@ -235,6 +256,27 @@ class RobotTracker:
                     return True
         return False
 
+    def _robot_sized(self, d: Det) -> bool:
+        """Could this box be one robot standing where its bottom edge meets the floor? (Without a 3D
+        camera every box can.)"""
+        cam = self._camera3d()
+        if cam is None:
+            return True
+        k = cam.size[0] / self.cal.frame_size[0]
+        p = cam.floor([(d.foot[0] * k, d.foot[1] * k)])[0]
+        if not np.isfinite(p).all():
+            return True
+        h = ROBOT_EXTENT / 2
+        q = cam.project([[p[0] + dx, p[1] + dy, z] for dx in (-h, h) for dy in (-h, h) for z in (0.0, ROBOT_TALL)]) / k
+        return d.w <= OVERSIZE * np.ptp(q[:, 0]) and d.h <= OVERSIZE * np.ptp(q[:, 1])
+
+    def _camera3d(self):
+        if not hasattr(self, "_cam3d"):
+            from . import camera3d
+            ev = getattr(self.cal, "event_key", None)
+            self._cam3d = camera3d.load_event_camera(ev) if ev else None
+        return self._cam3d
+
     def _helper_ok(self, frame: np.ndarray, d: Det, foot) -> bool:
         """A box only the helper model of an ensemble (Spy Glass) found must look like a robot on the
         field: inside the field line, not on a solid element's base (a REEF's skirt), not cut by the
@@ -259,15 +301,21 @@ class RobotTracker:
         faint = drop_part_boxes(list(faint))
         for d, p in zip(faint, self.cal.to_field([d.foot for d in faint]) if faint else ()):
             if self.fm.in_field(p, getattr(self.fm, "robot_margin", 0.6)) and not self.fm.inside_solid(p) \
-                    and not self._is_solid_skirt(d) and not self._on_element(d):
+                    and not self._is_solid_skirt(d) and not self._on_element(d) and self._robot_sized(d):
+                if FOOT_DEPTH:
+                    p = deepen([p], self._camera3d(), FOOT_DEPTH)[0]
                 self.spare.append((t, float(p[0]), float(p[1]), (round(d.x0, 1), round(d.y0, 1), round(d.x1, 1), round(d.y1, 1)),
                                    d.alliance or None, None, round(float(d.conf), 3)))
         dets = drop_part_boxes(dets)
         foot = self.cal.to_field([d.foot for d in dets]) if dets else np.zeros((0, 2))
         keep = [i for i in range(len(dets)) if self.fm.in_field(foot[i], getattr(self.fm, "robot_margin", 0.6))
                 and not self.fm.inside_solid(foot[i]) and not self._is_solid_skirt(dets[i]) and not self._on_element(dets[i])
+                and self._robot_sized(dets[i])
                 and (getattr(dets[i], "src", 0) == 0 or self._helper_ok(frame, dets[i], foot[i]))]
         dets, foot = [dets[i] for i in keep], foot[keep] if keep else np.zeros((0, 2))
+        if FOOT_DEPTH and len(foot):
+            foot = deepen(foot, self._camera3d(), FOOT_DEPTH)
+        self.stats["foot_depth"] = FOOT_DEPTH if self._camera3d() is not None else 0.0
         n_wide = len(dets)
         if closeups is not None:
             more = [d for d in closeups(dets, foot)
