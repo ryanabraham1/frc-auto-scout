@@ -81,6 +81,10 @@ It fixed the failure behind most of the remaining L2-L4 misses: a branch with no
 was chosen partly by which robot stood near it, so a hidden scorer made the timing wrong as well
 (qm1 blue L L3: boxes said 137.7 s; the close-up shows it empty at 145.5 s and full at 146.5 s).
 
+How many matches it needs (`train --first N`, the same 19 matches; coral / L2-L4): none 88.4% / 89.9%;
+first 5 matches 91.9% / 93.9%; first 10 91.9% / 93.9%; first 20 93.1% / 95.2%; fold models (about 41)
+94.6% / 96.9%. Patch accuracy 95.0%, 97.2%, 98.3%, 98.9%.
+
 Per team, the average coral a match now sits 0.45 from the scouts' average (0.62 before), and the top
 scorers are no longer short: 1323 gets 22.9 a match (scouts 23.2, OPR 24.4; 21.1 before), 581 gets
 15.3 (scouts 16.0; 13.9 before).

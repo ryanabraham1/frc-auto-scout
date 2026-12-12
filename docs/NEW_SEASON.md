@@ -46,7 +46,10 @@ the 2025 plugin grew them late, on top of older logic that did worse.
     which robot stood near it, so a hidden scorer made the timing wrong too.
   - Train with folds by match and score each match with a model that never saw it
     (`train --folds 3`), or the benchmark flatters itself.
-  - Check how few matches it needs (`train --first N`): that is how early in a season it can be used.
+  - It pays off almost at once. 2025 learning curve (`train --first N`, scored on the 19 never-tuned
+    matches; coral credit, boxes only 88.4%): 5 matches 91.9%, 10 matches 91.9%, 20 matches 93.1%,
+    about 41 matches 94.6% (patch accuracy 95.0, 97.2, 98.3, 98.9%). So train it after the first
+    morning of an event and again as matches come in; it needs no labelling, only the FMS breakdowns.
   - Frames where a robot covers the patch (robot boxes in the same view) are left out of training and
     down-weighted in the step fit.
   - If FMS only counts a location (2025 trough), this does not apply directly; that is where 2025 is
