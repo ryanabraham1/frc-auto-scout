@@ -37,6 +37,7 @@ def score(args):
         setattr(T, name, v)
     d = json.loads(Path(path).read_text())
     base = T.RobotTracker.from_dict(d)
+    base._drop_recovered()
     anchors = [(t.id, g) for t in base.done if (g := _anchor(t)) in base.alliance_of]
     if len(anchors) < k:
         return path, {}
@@ -45,11 +46,11 @@ def score(args):
     for f in range(k):
         held = dict(anchors[f::k])
         tr = T.RobotTracker.from_dict(d)
-        for t in tr.done:
-            if t.id in held:
-                t.reads = {}
+        originals = [fragment for fragment in tr.done if not fragment.recovered and fragment.id in held]
+        for fragment in originals:
+            fragment.reads = {}
         tr.relabel()
-        for t in tr.done:
+        for t in originals:
             if t.id in held:
                 g = held[t.id]
                 kind = ("ok" if t.team == g else "none" if t.team is None
