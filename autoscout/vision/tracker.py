@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import bisect
 import itertools
+import os
 from dataclasses import dataclass, field
 
 import cv2
@@ -25,6 +26,7 @@ import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 from .detect import Det
+from . import ridge
 
 MAX_SPEED = 5.5  # m/s, generous upper bound for FRC robots
 
@@ -52,6 +54,9 @@ APP_WEIGHT = 4.0  # cost scale of appearance evidence for a long tracklet
 # apart this way about 6 times in 7, which motion alone can't do when they meet.
 MATCH_APP_MARGIN = 0.02  # similarity margin over the next teammate that counts as a confident match
 MATCH_APP_WEIGHT = 8.0
+NEAREST_GALLERY = os.getenv("AUTOSCOUT_NEAREST_GALLERY") == "1"
+ANCHOR_BRIDGE = os.getenv("AUTOSCOUT_ANCHOR_BRIDGE") == "1"
+READ_PRIORITY = os.getenv("AUTOSCOUT_READ_PRIORITY") == "1"
 MATCH_APP_CAP = 30  # observations at which the evidence stops growing
 MATCH_APP_TOP = 3  # a team's similarity: mean of its closest anchors
 ANCHOR_COST = 10.0  # cost per unit of clear bumper read for labelling that tracklet as anyone else
@@ -234,6 +239,7 @@ class RobotTracker:
         self._next = 0
         self.slots: dict[str, Slot] = {f"{a}{i}": Slot(a, i) for a in ("red", "blue") for i in range(3)}
         self.stats: dict = {}
+        self.ridge_identity = False
         self.read_spans: dict = {}  # slot -> [[from, to], ...] video times its robot's number was read (paths.py)
         self._honor_anchors = False  # clear bumper reads carry ANCHOR_COST only during the repair pass
         self.spare: list = []  # boxes no tracklet took: (t, x, y, box, alliance, view, conf)
@@ -442,7 +448,7 @@ class RobotTracker:
             x0, y0, x1, y1 = [int(v) for v in o[3]]
             crop = frame[max(0, y0): y1, max(0, x0): x1]
             if crop.size:
-                tr.crops.append(cv2.resize(crop, (APP_SIZE, APP_SIZE)))
+                tr.crops.append((t, cv2.resize(crop, (APP_SIZE, APP_SIZE))))
                 if (x1 - x0) * (y1 - y0) > tr.thumb_area:
                     m = int(0.25 * (x1 - x0))
                     th = frame[max(0, y0 - m): y1 + m, max(0, x0 - m): x1 + m]
@@ -590,7 +596,14 @@ class RobotTracker:
         if anchor is not None and anchor != team:  # a clear bumper read outweighs a smooth trajectory
             c += ANCHOR_COST * tr.reads[anchor]
         c -= APP_WEIGHT * min(n, 30) / 30 * tr.app.get(team, 0.0)  # looks like that team's robot
-        c -= MATCH_APP_WEIGHT * min(n, MATCH_APP_CAP) / 30 * tr.mapp.get(team, 0.0)  # ... as seen in this match
+        weight = MATCH_APP_WEIGHT * (2 if NEAREST_GALLERY and not tr.reads else 1)
+        if self.ridge_identity:
+            weight = ridge.WEIGHT
+        elif READ_PRIORITY and self._unanimous_team(tr) is not None:
+            weight = 0.0
+        c -= weight * min(n, MATCH_APP_CAP) / 30 * tr.mapp.get(team, 0.0)
+        if ANCHOR_BRIDGE and getattr(self, '_bridge_votes', {}).get(tr.id) == team:
+            c -= 6.0
         return c
 
     @staticmethod
@@ -629,6 +642,11 @@ class RobotTracker:
         longest first) and keeps the cheapest."""
         self._uc, self._lc = {}, {}  # unary / link cost caches (tracklets don't change while labelling)
         trs = sorted([t for t in self.done + self.active if len(t.obs) >= 2], key=lambda t: t.t0)
+        if ANCHOR_BRIDGE:
+            from .anchor_bridge import bridge_votes
+
+            self._bridge_votes = bridge_votes(trs, self.teams, self._anchor_team, self._link, MAX_SPEED)
+            self.stats['anchor_bridge_votes'] = len(self._bridge_votes)
 
         def evidence(t):
             a = self._anchor_team(t)
@@ -775,10 +793,10 @@ class RobotTracker:
         from .appearance import features, mean_unit
 
         trs = [t for t in self.done + self.active if t.crops]
-        crops = [c for t in trs for c in t.crops]
+        crops = [crop for fragment in trs for time, crop in fragment.crops]
         if not crops:
             return
-        F = features(crops, model)
+        F = features(crops, model, backbone="dinov2" if self.ridge_identity else None)
         k = 0
         for t in trs:
             t.emb = mean_unit(F[k: k + len(t.crops)])
@@ -823,6 +841,13 @@ class RobotTracker:
     def add_match_appearance(self) -> None:
         """Evidence from what each team's surely-identified tracklets look like in this match: how much
         closer a tracklet is to one team's anchors than to the best teammate's (never to itself)."""
+        if NEAREST_GALLERY:
+            from .gallery import score_gallery
+
+            self.stats["match_appearance_scored"] = score_gallery(
+                self.done + self.active, self.teams, self._anchor_team, MATCH_APP_MARGIN, MATCH_APP_TOP)
+            self.stats["nearest_gallery"] = True
+            return
         trs = [t for t in self.done + self.active if t.emb is not None]
         anchors: dict[int, list] = {}
         for t in trs:
@@ -935,6 +960,8 @@ class RobotTracker:
         if calibrated:
             self.add_calibrated_reads(aux_boxes, cams)
         self.split_conflicts()
+        if self.ridge_identity:
+            self.embed()
         if dist_to_element is not None:
             self.add_closeup_reads([r for r in aux_reads if r[1] not in calibrated], dist_to_element)
         self.relabel(bank, manual)
@@ -966,6 +993,8 @@ class RobotTracker:
                 out.append(tr)
                 continue
             log = tr.read_log
+            nt.crops = [row for row in tr.crops if row[0] >= cut]
+            tr.crops = [row for row in tr.crops if row[0] < cut]
             tr.read_log = [r for r in log if r[0] < cut]
             nt.read_log = [r for r in log if r[0] >= cut]
             for x in (tr, nt):
@@ -997,9 +1026,13 @@ class RobotTracker:
         self._drop_recovered()
         for tr in self.done + self.active:
             tr.manual = (manual or {}).get(tr.id)
-        if bank:
-            self.add_appearance(bank)
-        self.add_match_appearance()
+        if self.ridge_identity:
+            self.stats["ridge_references"] = len(bank or [])
+            self.stats["ridge_scored"] = ridge.score(self.done + self.active, self.all_teams, bank or [])
+        else:
+            if bank:
+                self.add_appearance(bank)
+            self.add_match_appearance()
         self.label()
         self.recover()
         self._write_slots()
@@ -1163,6 +1196,7 @@ class RobotTracker:
     # ---- persistence: relabelling after a person labels robots needs no video --------------------
     def to_dict(self) -> dict:
         return {"teams": self.teams, "times": [round(t, 3) for t in self.times],
+                **({"ridge_identity": True} if self.ridge_identity else {}),
                 "tracklets": [{"id": t.id, "obs": [(round(o[0], 3), round(o[1], 3), round(o[2], 3), o[3], o[4], *filter(None, o[5:6]))
                                                    for o in t.obs],
                                "reads": {str(k): round(v, 3) for k, v in t.reads.items()}, "team": t.team,
@@ -1176,6 +1210,7 @@ class RobotTracker:
     def from_dict(cls, d: dict, cal=None, field_model=None) -> "RobotTracker":
         tr = cls(cal, field_model, {a: [int(t) for t in d["teams"][a]] for a in ("red", "blue")})
         tr.times = list(d["times"])
+        tr.ridge_identity = bool(d.get("ridge_identity"))
         tr.calibrated_reads = d.get("calibrated_reads", False)
         tr.spare = [(c[0], c[1], c[2], tuple(c[3]), *c[4:]) for c in d.get("spare", [])]
         for x in d["tracklets"]:

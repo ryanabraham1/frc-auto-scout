@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import re
 import subprocess
 import time
@@ -24,6 +25,7 @@ from .video import VIDEO_DIR, Video, download
 from .vision.detect import PersonVeto, RobotDetector, StaticSuppressor, alliance_from_pixels, default_detector
 from .vision.identity import IdentityEvidence, drivable_timeline, identity_timeline
 from .vision.appearance import add_to_bank, load_bank
+from .vision import ridge
 from .vision.fused_reads import add_fused_reads
 from .vision.bumper_ocr import reader
 from .vision.tracker import FAINT_CONF, WEAK_CONF, RobotTracker, saved_read_spans
@@ -60,6 +62,14 @@ def _remember_appearance(event_key: str, match_key: str, tracker) -> None:
         if t.manual == t.team or (t.reads.get(t.team, 0.0) >= 1.0 and max(t.reads, key=t.reads.get) == t.team):
             ex.setdefault(t.team, []).append((f"{match_key}:{t.id}", t.emb))
     add_to_bank(event_key, ex)
+
+
+def _finish_identity(event_key, match_key, tracker, labels):
+    if tracker.ridge_identity:
+        ridge.save(RESULTS_DIR / "ridge", match_key, ridge.references(tracker.done, tracker.all_teams))
+    else:
+        _remember_appearance(event_key, match_key, tracker)
+        tracker.relabel(load_bank(event_key, tracker.emb_size()), labels)
 
 
 def _to_h264(path: Path):
@@ -184,8 +194,6 @@ class _FrameLine:
     nor the models for them."""
 
     def __init__(self, own_closeups: bool, ahead: int = 6):
-        import os
-
         self.wide = InOrder("wide-detector", ahead)
         self.people = InOrder("people-detector", ahead)
         # a close-up detector that could not be copied shares the wide shot's model, and so its thread
@@ -328,10 +336,7 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     # the close-up pass only needs the score timeline, so it reads its own copy of the video in a
     # thread while the frame loop runs (decoding and OCR overlap instead of running back to back)
     reader()  # load the shared bumper reader once, before two threads ask for it
-    aux_pool = ThreadPoolExecutor(1)
     aux_boxes: list = []
-    aux_job = aux_pool.submit(collect_aux_reads, Video(video_path), base_cal, tl, {"red": m.red, "blue": m.blue},
-                              plugin.aux_every, aux_boxes)
     watcher = element_watcher(cal, fm, plugin, (video.width, video.height), _aux_watch(base_cal, video))
     from .vision.aux_views import AuxViewNormalizer
     normalize_aux = AuxViewNormalizer(mid, _scaled_views(base_cal, video))
@@ -351,6 +356,43 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
                 log(f"close-up camera {name} was moved during the match: at " + ", ".join(f"{a['t']:.0f}s" for a in aims[1:]))
     # the panels are looked at while the wide shot is: with their own copy of the model, in their own thread
     own_closeups = closeups is not None and closeups.own_detector()
+    early_passes = m.year == 2025 and config.device() == "cuda" and not opts.debug_video
+    if early_passes and mid is not None and os.getenv("AUTOSCOUT_CUDA_REPLAY", "1") == "1":
+        sample = mid[y: y + h, x: x + w]
+        if isinstance(det, RobotDetector) and det.device == "cuda":
+            det(sample, conf=FAINT_CONF)
+            det.replay.prepare(det.model, sample)
+        veto.people(sample)
+        veto.replay.prepare(veto.model, sample)
+        views = _scaled_views(base_cal, video)
+        auxiliary = _aux_detector() if views else None
+        if isinstance(auxiliary, RobotDetector):
+            left, top, width, height = next(iter(views.values()))
+            pane = np.ascontiguousarray(mid[top:top + height, left:left + width])
+            if pane.size:
+                auxiliary(pane, conf=AUX_CONF)
+                auxiliary.replay.prepare(auxiliary.model, pane)
+    aux_pool = cleanup.enter_context(ThreadPoolExecutor(1))
+    aux_job = aux_pool.submit(collect_aux_reads, Video(video_path), base_cal, tl, {"red": m.red, "blue": m.blue},
+                              plugin.aux_every, aux_boxes, parallel=early_passes)
+    masks_job = None
+    camera_job = None
+    extra3d = {"video": Path(video_path).stem}
+    if early_passes:
+        work = cleanup.enter_context(ThreadPoolExecutor(2, thread_name_prefix="video-pass"))
+
+        def align_camera():
+            source = Video(video_path)
+            try:
+                return _position_camera(m.event_key, clock, match_key, extra3d, source)
+            finally:
+                source.close()
+
+        camera_job = work.submit(align_camera)
+        if plugin.measure_reach:
+            from .vision.lift import prepare
+
+            masks_job = work.submit(prepare, Video(video_path), clock.to_dict(), cal.view, _scaled_views(base_cal, video))
     wide_watch = MoveWatch(cal, own_ref)
     faint_static = StaticSuppressor(frac=plugin.static_frac, expected_frames=static.expected_frames)  # faint furniture
 
@@ -471,12 +513,14 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
         "; rejected ground-rolling " + ", ".join(f"{k}={L.rejected_ground}" for k, L in launchers.items()))
 
     finish_stage("launch_extraction_and_debug_video")
+    coral_job = None
+    if early_passes:
+        coral_job = work.submit(_coral_changes, match_key, m.event_key, plugin.year, video, clock, normalize_aux)
     # ---- identity ------------------------------------------------------------------------
     # The tracker read bumpers while tracking; close-up reads join them, then every tracklet is
     # labelled with a team and slot "red0" is red's first team (bumper reads decide, not order).
     prog.update("close-ups", 0.0, "reading close-up camera views", force=True)
     aux_reads = aux_job.result()
-    aux_pool.shutdown()
     finish_stage("closeup_wait")
     if aux_reads:
         log(f"close-up views: {len(aux_reads)} team reads")
@@ -485,13 +529,17 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
         tracker.wait_reads()  # they ran on behind the tracker, through the launch extraction too
         line.close()
         tracker.reads_later = None
-    tracker.embed()
+    tracker.ridge_identity = m.year == 2025 and os.getenv("AUTOSCOUT_RIDGE_IDENTITY") == "1"
+    labels = load_labels(match_key)
+    if tracker.ridge_identity:
+        bank = ridge.load(RESULTS_DIR / "ridge", match_key, tracker.all_teams)
+    else:
+        tracker.embed()
+        bank = load_bank(m.event_key, tracker.emb_size())
     tracker.finalize(aux_reads, lambda p, view: fm.dist_to_element(p, view) if view in fm.elements else None,
                      aux_boxes=aux_boxes, cams=closeup_calibration(m.event_key) if CALIBRATED_IDENTITY else None,
-                     bank=load_bank(m.event_key, tracker.emb_size()), manual=load_labels(match_key))
-    # robots identified for sure (bumper read / labelled) teach the bank; label again with it
-    _remember_appearance(m.event_key, match_key, tracker)
-    tracker.relabel(load_bank(m.event_key, tracker.emb_size()), load_labels(match_key))
+                     bank=bank, manual=labels)
+    _finish_identity(m.event_key, match_key, tracker, labels)
     if m.year in FUSED_READ_YEARS:  # after labelling: these reads repair it, they do not re-solve it
         prog.update("identity", 0.8, "reading bumpers across views", force=True)
         tracker.stats["fused_reads"] = add_fused_reads(tracker, video.frame_at)
@@ -514,8 +562,8 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     ctx.aux_boxes = aux_boxes
     ctx.blobs, ctx.blob_view = blobs, tuple(lview)
     ctx.element_changes = watcher.changes() if watcher is not None else []
-    ctx.coral_changes = _coral_changes(match_key, m.event_key, plugin.year, video,
-                                       clock, normalize_aux)
+    ctx.coral_changes = (coral_job.result() if coral_job else
+                         _coral_changes(match_key, m.event_key, plugin.year, video, clock, normalize_aux))
     if ctx.element_changes:
         log(f"pieces placed on elements: {len(ctx.element_changes)}")
     if hasattr(plugin, "identity_evidence"):
@@ -530,16 +578,16 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     prog.update("analysis", 0.5, "attributing scoring to robots", force=True)
     if plugin.measure_reach:
         # how high each robot reaches above its chassis (elevator / arm), from a quick second read of the video
+        prog.update("analysis", 0.3, "measuring robots' reach", force=True)
         from .vision.lift import collect as collect_reach
 
-        prog.update("analysis", 0.3, "measuring robots' reach", force=True)
         ctx.lift_obs, ctx.aux_reach = collect_reach(
-            Video(video_path), {"clock": clock.to_dict(), "aux_boxes": aux_boxes, **_track_fields(tracks)}, cal.view,
-            _scaled_views(base_cal, video), normalize_aux=True)
+            None if masks_job else Video(video_path), {"clock": clock.to_dict(), "aux_boxes": aux_boxes,
+                                                       **_track_fields(tracks)}, cal.view, _scaled_views(base_cal, video),
+            normalize_aux=True, prepared=masks_job.result() if masks_job else None)
     fused = fuse_closeups(ctx, m.event_key)
     ctx.event_matches = _event_matches(tba, m)
-    extra3d = {"video": Path(video_path).stem}
-    _attach_3d(ctx, match_key, extra3d, video)
+    _attach_3d(ctx, match_key, extra3d, video, camera_job)
     extra3d.pop("video")
     res = plugin.analyze(ctx)
     finish_stage("analysis")
@@ -586,13 +634,11 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     return result
 
 
-def _attach_3d(ctx, match_key: str, saved: dict, video=None) -> None:
-    """Give the analysis the event's 3D wide camera, moved to where this match's picture sits, and the
-    CORAL detector's boxes for the match when they were collected. `saved` (the result dict) keeps the
-    measured shift under "cam3d_shift"; without one the video is opened once to measure it from the tags."""
+def _position_camera(event_key, clock, match_key, saved, video):
+    """Measure and cache the camera shift without waiting for any robot or coral detections."""
     from .vision import camera3d
 
-    cam = camera3d.load_event_camera(ctx.match.event_key)
+    cam = camera3d.load_event_camera(event_key)
     if cam is None:
         return
     shift = saved.get("cam3d_shift")
@@ -605,18 +651,27 @@ def _attach_3d(ctx, match_key: str, saved: dict, video=None) -> None:
             if video is None:
                 p = VIDEO_DIR / f"{saved.get('video')}.mp4"
                 video = Video(str(p)) if p.exists() else None
-            if video is not None and ctx.clock is not None:
-                ts = np.linspace(ctx.clock.auto_end_vt, ctx.clock.teleop_end_vt - 10, 8)
-                region = json.loads(camera3d.event_camera_path(ctx.match.event_key).read_text())["wide"]["region"]
+            if video is not None and clock is not None:
+                ts = np.linspace(clock.auto_end_vt, clock.teleop_end_vt - 10, 8)
+                region = json.loads(camera3d.event_camera_path(event_key).read_text())["wide"]["region"]
                 frames = [f for f in (video.frame_at(float(t)) for t in ts) if f is not None]
-                shift = list(camera3d.frame_shift(ctx.match.event_key, frames, region))
+                shift = list(camera3d.frame_shift(event_key, frames, region))
                 cache.parent.mkdir(parents=True, exist_ok=True)
                 cache.write_text(json.dumps([float(shift[0]), float(shift[1]), int(shift[2])]))
         except Exception:  # a missing or unreadable video must not stop an analysis that worked without it
             shift = None
         if shift is not None:
             saved["cam3d_shift"] = [round(float(shift[0]), 2), round(float(shift[1]), 2), int(shift[2])]
-    ctx.cam3d = cam.shifted(shift[0], shift[1]) if shift and shift[2] else cam
+    return cam.shifted(shift[0], shift[1]) if shift and shift[2] else cam
+
+
+def _attach_3d(ctx, match_key: str, saved: dict, video=None, camera_job=None) -> None:
+    """Join the calibrated wide camera and the completed coral pass for game analysis."""
+    camera = (camera_job.result() if camera_job is not None else
+              _position_camera(ctx.match.event_key, ctx.clock, match_key, saved, video))
+    if camera is None:
+        return
+    ctx.cam3d = camera
     side = RESULTS_DIR / f"{match_key}_coral.json"
     if side.exists():
         ctx.coral_obs = json.loads(side.read_text())
@@ -743,9 +798,9 @@ def relabel(match_key: str, tba: TBA | None = None) -> dict:
     cams = closeup_calibration(old["event_key"]) if CALIBRATED_IDENTITY else {}
     if cams and old.get("aux_boxes") and tracker.add_calibrated_reads(old["aux_boxes"], cams):
         tracker.split_conflicts()
-    tracker.relabel(None, labels)
-    _remember_appearance(old["event_key"], match_key, tracker)
-    tracker.relabel(load_bank(old["event_key"], tracker.emb_size()), labels)
+    bank = ridge.load(RESULTS_DIR / "ridge", match_key, tracker.all_teams) if tracker.ridge_identity else None
+    tracker.relabel(bank, labels)
+    _finish_identity(old["event_key"], match_key, tracker, labels)
     tracks = {s.key: s.track for s in tracker.all_slots()}
     old.update(_track_fields(tracks))
     old["identity_scores"] = {f"{s.key}:{old[s.alliance][s.index]}": TRACKER_EVIDENCE for s in tracker.all_slots()}
@@ -997,7 +1052,7 @@ def identity_pass(match_key: str, video_path: str, every: float = 1.5, budget: i
 
 
 def collect_aux_reads(video: Video, base_cal: Calibration, timeline, teams: dict, every: float = 1.0,
-                      boxes_out: list | None = None) -> list:
+                      boxes_out: list | None = None, parallel: bool = False) -> list:
     """Read bumper numbers in the close-up views (e.g. reef/hub cams) every `every` s of the match.
 
     Returns [(t, view_name, team, conf)] for reads matching a team in the match. Close-ups show
@@ -1019,7 +1074,8 @@ def collect_aux_reads(video: Video, base_cal: Calibration, timeline, teams: dict
     reference_t = clock.teleop_start_vt + 20 if clock and hasattr(clock, "teleop_start_vt") else t0 + 30
     normalize_aux = AuxViewNormalizer(video.frame_at(reference_t) if len(views) == 2 else None,
                                       _scaled_views(base_cal, video))
-    for t, frame in video.iter_frames(t0, t1, step=max(1, int(round(video.fps * every)))):
+
+    def inspect_frame(t, frame):
         frame = normalize_aux(frame)
         for name, rect in views.items():
             x, y, w, h = [int(v) for v in (rect[0] * sx, rect[1] * sy, rect[2] * sx, rect[3] * sy)]
@@ -1038,28 +1094,42 @@ def collect_aux_reads(video: Video, base_cal: Calibration, timeline, teams: dict
                     col, frac = alliance_from_pixels(pane, d)
                     if col and frac >= 0.7:
                         d.alliance = col  # the bumper colour over the model's guess
-                tl_all = list(all_teams.values())
-                reads = reader().read_many([(pane, (d.x0, d.y0, d.x1, d.y1)) for d in dets], tl_all)
-                if boxes_out is not None:
-                    # every robot seen in the close-up (full-frame pixels), with its team when the bumper read
-                    for d, got in zip(dets, reads):
-                        col = d.alliance or alliance_from_pixels(pane, d)[0]
-                        ok = {tm: c for tm, c in got.items() if not col or col == ("red" if tm in teams["red"] else "blue")}
-                        tm = max(ok, key=ok.get) if ok else None
-                        boxes_out.append([round(t, 2), name, round(d.x0 + x), round(d.y0 + y), round(d.x1 + x),
-                                          round(d.y1 + y), col, tm, round(ok[tm], 2) if tm else 0.0])
-                for d, got in zip(dets, reads):
-                    for team, conf in got.items():
-                        col = "red" if team in teams["red"] else "blue"
-                        if d.alliance and d.alliance != col:
-                            continue  # bumper colour disagrees with the number: a misread
-                        out.append((round(t, 2), name, team, round(conf, 2)))
+                if pending:
+                    pending(read_pane, pane, dets, t, name, x, y)
+                else:
+                    read_pane(pane, dets, t, name, x, y)
                 continue
             pane = cv2.resize(frame[y: y + h, x: x + w], None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
             for txt, conf in ocr.read_lines(pane, words):
                 for d in set(re.findall(r"\d{3,5}", txt)):
                     if d in all_teams and conf > 0.3:
                         out.append((round(t, 2), name, all_teams[d], round(float(conf), 2)))
+
+    def read_pane(pane, detections, stamp, name, left, top):
+        reads = reader().read_many([(pane, (det.x0, det.y0, det.x1, det.y1)) for det in detections],
+                                   list(all_teams.values()))
+        for det, got in zip(detections, reads):
+            if boxes_out is not None:
+                colour = det.alliance or alliance_from_pixels(pane, det)[0]
+                valid = {team: value for team, value in got.items()
+                         if not colour or colour == ("red" if team in teams["red"] else "blue")}
+                winner = max(valid, key=valid.get) if valid else None
+                boxes_out.append([round(stamp, 2), name, round(det.x0 + left), round(det.y0 + top),
+                                  round(det.x1 + left), round(det.y1 + top), colour, winner,
+                                  round(valid[winner], 2) if winner else 0.0])
+            for team, confidence in got.items():
+                colour = "red" if team in teams["red"] else "blue"
+                if not det.alliance or det.alliance == colour:
+                    out.append((round(stamp, 2), name, team, round(confidence, 2)))
+
+    with ExitStack() as cleanup:
+        pending = InOrder("aux-ocr", 6) if parallel and boxes_out is not None else None
+        if pending:
+            cleanup.callback(pending.close)
+        for stamp, frame in video.iter_frames(t0, t1, step=max(1, int(round(video.fps * every)))):
+            inspect_frame(stamp, frame)
+        if pending:
+            pending.wait()
     return out
 
 

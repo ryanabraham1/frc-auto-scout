@@ -16,6 +16,7 @@ import cv2
 import numpy as np
 
 from .. import config
+from .replay import DetectorReplay
 
 
 @dataclass
@@ -109,6 +110,7 @@ class RobotDetector:
             elif "robot" in v:
                 self.cls_alliance[k] = ""
         self.half = self.device == "cuda"
+        self.replay = DetectorReplay()
 
     def __call__(self, images: list[np.ndarray] | np.ndarray, conf: float | None = None,
                  imgsz: int | None = None) -> list[list[Det]]:
@@ -116,9 +118,9 @@ class RobotDetector:
         batch = [images] if single else images
         if not batch:
             return []
-        res = self.model.predict(batch, conf=self.conf if conf is None else conf, imgsz=imgsz or self.imgsz, verbose=False,
-                                 classes=list(self.cls_alliance) + list(self.bumper_cls), device=self.device,
-                                 **precision_args(self.half))
+        res = self.replay.predict(self.model, batch, conf=self.conf if conf is None else conf,
+                                  imgsz=imgsz or self.imgsz, verbose=False, device=self.device,
+                                  classes=list(self.cls_alliance) + list(self.bumper_cls), **precision_args(self.half))
         out = []
         for r in res:
             dets, bumpers = [], []
@@ -273,12 +275,13 @@ class PersonVeto:
         from ultralytics import YOLO
 
         self.model = YOLO(weights)
+        self.replay = DetectorReplay()
         self.conf, self.imgsz = conf, imgsz
         self.device = config.device()
 
     def people(self, image: np.ndarray) -> list[Det]:
-        r = self.model.predict(image, conf=self.conf, classes=[0], imgsz=self.imgsz, verbose=False,
-                               device=self.device, **precision_args(self.device == "cuda"))[0]
+        r = self.replay.predict(self.model, [image], conf=self.conf, classes=[0], imgsz=self.imgsz, verbose=False,
+                                device=self.device, **precision_args(self.device == "cuda"))[0]
         return [Det(*b, 0.0, "") for b in r.boxes.xyxy.tolist()]
 
     def __call__(self, image: np.ndarray, dets: list[Det]) -> list[Det]:

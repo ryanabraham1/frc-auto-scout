@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import torch
 
-from autoscout.vision.bumper_ocr import _greedy_logprobs, _recognize_with_memory, _prep, _prep_many
+from autoscout.vision.bumper_ocr import _greedy_logprobs, _greedy_text, _recognize_with_memory, _prep, _prep_many
 from autoscout.vision.tracker import RobotTracker, Tracklet
 
 
@@ -116,6 +116,49 @@ class Recognizer(torch.nn.Module):
         if self.fail:
             raise ValueError('failed')
         return mem.square()
+
+
+def test_greedy_text_preserves_ties_and_first_eos():
+    class Tokenizer:
+        eos_id = 0
+
+        @staticmethod
+        def _ids2tok(ids):
+            return ''.join(str(index) for index in ids)
+
+    rows = torch.tensor([[[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+                         [[0, 1, 1], [1, 0, 0], [1, 0, 0]],
+                         [[0, 0, 1], [0, 1, 0], [0, 0, 1]]])
+    assert _greedy_text(Tokenizer(), rows) == ['', '1', '212']
+
+
+@pytest.mark.parametrize("device", ["cpu"] + (["cuda"] if torch.cuda.is_available() else []))
+def test_parseq_attention_exact_across_digits_and_batches(device, monkeypatch):
+    from autoscout.vision.parseq_attention import ImageAttention, image_projections
+
+    source = torch.nn.MultiheadAttention(48, 4, batch_first=True, device=device).eval()
+    optimized = ImageAttention(source)
+    project = torch.nn.functional._in_projection_packed
+    calls = []
+
+    def record(*args):
+        calls.append(1)
+        return project(*args)
+
+    monkeypatch.setattr(torch.nn.functional, "_in_projection_packed", record)
+    with torch.no_grad():
+        inputs = [torch.randn(7, length, 48, device=device) for length in (1, 1, 26)]
+        images = [torch.randn(7, 32, 48, device=device) for batch in range(2)]
+        expected = [source(query, image, image) for image in images for query in inputs]
+        calls.clear()
+        with image_projections():
+            actual = [optimized(query, image, image) for image in images for query in inputs]
+        assert len(calls) == 2
+        for reference, result in zip(expected, actual):
+            assert all(torch.equal(left, right) for left, right in zip(reference, result))
+        with image_projections():
+            optimized(inputs[0], images[-1], images[-1])
+        assert len(calls) == 3
 
 
 def test_encoder_reused_without_changing_logits():
