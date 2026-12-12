@@ -11,6 +11,7 @@ usage: python scripts/identity_holdout.py [GLOB] [--k 4] [--set NAME=VALUE ...]
   --compare-gallery: paired baseline vs nearest gallery, resampling whole matches
   --compare-bridge: paired baseline vs bidirectional motion votes
   --compare-read-priority: remove same-match appearance pressure on unanimous reads
+  --compare-ridge --feature-dir DIR: raw baseline vs DINOv2 ridge, earlier dev matches only
 """
 import argparse
 import glob
@@ -20,10 +21,12 @@ import re
 import sys
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from autoscout.pipeline import RESULTS_DIR  # noqa: E402
 from autoscout.vision import tracker as T  # noqa: E402
+from autoscout.vision import ridge
 
 
 def _anchor(t):
@@ -34,15 +37,41 @@ def _anchor(t):
     return top if t.reads[top] >= 1.5 and rest <= 0.3 * t.reads[top] else None
 
 
+def with_features(path, feature_dir):
+    """Use raw observations, read labels and order. Replays may supply only aligned features."""
+    raw = json.loads(Path(path).read_text())
+    if raw.get('ridge_identity'):
+        raise ValueError(f'Expected original non-ridge baseline: {path}')
+    recut = json.loads((feature_dir / Path(path).name).read_text())
+    originals = [row for row in raw['tracklets'] if not row.get('recovered')]
+    replacements = [row for row in recut['tracklets'] if not row.get('recovered')]
+    for original, replacement in zip(originals, replacements, strict=True):
+        if original['id'] != replacement['id'] or original['obs'] != replacement['obs']:
+            raise ValueError(f'Misaligned feature replay: {path}')
+        vector = replacement['emb']
+        if vector is not None and len(vector) != ridge.DIMENSION:
+            raise ValueError(f'Expected DINOv2 features: {path}')
+        original['emb'] = vector
+    raw['ridge_identity'] = True
+    return raw
+
+
+def match_key(path):
+    return Path(path).name.removesuffix('_tracklets.json')
+
+
 def score(args):
-    path, k, sets = args
+    path, k, sets, *replay = args
     if k < 2:
         raise ValueError('Holdout needs at least two folds')
     for name, v in sets.items():
         setattr(T, name, v)
-    d = json.loads(Path(path).read_text())
+    d = with_features(path, replay[0]) if replay else json.loads(Path(path).read_text())
+    for row in d['tracklets']:
+        row.pop('team', None)
     base = T.RobotTracker.from_dict(d)
     base._drop_recovered()
+    bank = ridge.load(replay[1], match_key(path), base.all_teams) if replay else None
     anchors = [(t.id, g) for t in base.done if (g := _anchor(t)) in base.alliance_of]
     if len(anchors) < k:
         return path, {}
@@ -54,7 +83,10 @@ def score(args):
         originals = [fragment for fragment in tr.done if not fragment.recovered and fragment.id in held]
         for fragment in originals:
             fragment.reads = {}
-        tr.relabel()
+        if bank:
+            tr.relabel(bank)
+        else:
+            tr.relabel()
         for fragment in originals:
             expected = held[fragment.id]
             kind = ("ok" if fragment.team == expected else "none" if fragment.team is None
@@ -77,7 +109,10 @@ def gallery_summary(pairs):
     samples = np.random.default_rng(0).integers(len(counts), size=(4000, len(counts)))
     old, new, size = counts[samples].sum(axis=1).T
     low, high = np.percentile(100 * (new - old) / size, [2.5, 97.5])
-    return result + f' (paired 95% CI {low:+.3f}, {high:+.3f})'
+    lower, upper = np.percentile(new / size, [2.5, 97.5])
+    return (result + f' (paired 95% CI {low:+.3f}, {high:+.3f})'
+            + f'; candidate 95% CI {lower:.3%} to {upper:.3%}; '
+            + f'{sum(counts[:, 1] >= 0.95 * counts[:, 2])}/{len(counts)} matches at or above 95%')
 
 
 if __name__ == "__main__":
@@ -90,9 +125,16 @@ if __name__ == "__main__":
     comparisons.add_argument('--compare-gallery', dest='feature', action='store_const', const='NEAREST_GALLERY')
     comparisons.add_argument('--compare-bridge', dest='feature', action='store_const', const='ANCHOR_BRIDGE')
     comparisons.add_argument('--compare-read-priority', dest='feature', action='store_const', const='READ_PRIORITY')
+    comparisons.add_argument('--compare-ridge', dest='feature', action='store_const', const='ridge')
+    ap.add_argument('--feature-dir', type=Path, help='DINOv2 recuts from scripts/reembed_appearance.py')
+    ap.add_argument('--local-only', action='store_true', help='Disable earlier match examples for ridge')
     ap.add_argument('--workers', type=int)
     ap.add_argument('--dev-count', type=int, default=0, help='Separate first N qualification matches by number')
     a = ap.parse_args()
+    if a.feature == 'ridge' and not (a.feature_dir and a.dev_count):
+        ap.error('--compare-ridge requires --feature-dir and --dev-count')
+    if a.feature != 'ridge' and (a.feature_dir or a.local_only):
+        ap.error('--feature-dir and --local-only require --compare-ridge')
     if a.k < 2:
         ap.error('--k must be at least two')
     sets = {k: (float(v) if "." in v else int(v)) for k, v in (s.split("=") for s in a.set)}
@@ -104,9 +146,18 @@ if __name__ == "__main__":
             ap.error('--dev-count requires a comparison and qualification matches from one event')
         files = [path for _, path in sorted((int(key[2]), path) for key, path in zip(keys, files))]
     events: dict = {}
-    with ProcessPoolExecutor(max_workers=a.workers) as ex:
+    with TemporaryDirectory() as scratch, ProcessPoolExecutor(max_workers=a.workers) as ex:
         if a.feature:
-            jobs = [(path, a.k, {**sets, a.feature: enabled}) for path in files for enabled in (False, True)]
+            if a.feature == 'ridge':
+                bank_dir = Path(scratch)
+                if not a.local_only:
+                    for path in files[:a.dev_count]:
+                        donor = T.RobotTracker.from_dict(with_features(path, a.feature_dir))
+                        ridge.save(bank_dir, match_key(path), ridge.references(donor.done, donor.all_teams))
+                jobs = [job for path in files for job in
+                        ((path, a.k, sets), (path, a.k, sets, a.feature_dir, bank_dir))]
+            else:
+                jobs = [(path, a.k, {**sets, a.feature: enabled}) for path in files for enabled in (False, True)]
             results = iter(ex.map(score, jobs))
             pairs = []
             development = []
@@ -117,6 +168,8 @@ if __name__ == "__main__":
                 if before:
                     group = development if index < a.dev_count else pairs
                     group.append((before, after))
+                    if a.feature == 'ridge':
+                        print(match_key(path), before, after, flush=True)
             if a.dev_count:
                 print('Development:', gallery_summary(development))
                 print('Evaluation:', gallery_summary(pairs))

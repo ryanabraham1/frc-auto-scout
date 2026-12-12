@@ -15,6 +15,66 @@ The scouter decodes the broadcast score's jumps and splits the official FMS coun
 so its totals equal the final score by construction. The comparison only means something when the
 score is hidden from the part being tested. That is the `reef` check below.
 
+## Masked bumper-read identity (experimental)
+
+Set `AUTOSCOUT_RIDGE_IDENTITY=1` before processing a **2025** video to try DINOv2 and a
+ridge classifier over the match roster. The first use loads the existing torch.hub DINOv2
+ViT-S/14 backbone (download required if not already cached). This does not retrain the detector.
+The tracker pools crops after splitting conflicting reads, fits on strong direct reads, and uses
+the margin over the next team as evidence alongside motion and bumper colour. A saved ridge
+match retains that mode on relabel. Reprocess video with the flag unset for the legacy detector.
+Earlier same-event qualification matches processed in this mode supply extra examples from
+`results/ridge`. Future matches, the current match's saved bank, inferred labels and manual
+corrections are not training examples. Process in qualification order for repeatability. Playoffs
+use only their own reads. Keep separate data directories for independent experiments.
+
+Replay on a frozen copy of the original detector-based tracklets, with experimental flags unset:
+
+```
+python -m scripts.reembed_appearance "2025casj_qm*" --backbone dinov2 --out data/replay_dino
+python -m scripts.identity_holdout "2025casj_qm*" --compare-ridge --feature-dir data/replay_dino --dev-count 20 --workers 5
+python -m scripts.identity_fms 2025casj --feature-dir data/replay_dino --dev-count 20 --video-dir data/videos
+```
+
+Recutting requires the original videos and result metadata. If only the tracklets and video
+remain, use `crop_plan` and `cut_crops` with the verified video directly (done for QM64).
+The comparison checks fragment IDs and observations before replacing only the embeddings.
+Use `--local-only` on the holdout command for a separate run without earlier examples.
+
+The first 20 available matches in numeric order (QM1–21 except QM19) were used to choose
+settings. Evaluation uses QM22–64, **not** a new event or untouched blind set. Only the
+development matches can supply earlier examples, even during evaluation. In each match,
+shuffle qualifying fragments with seed 0 and hide one of four disjoint folds of reads at
+a time. A qualifying fragment has at least two observations, a roster winner with read
+weight at least 1.5, and total competing weight at most 30% of the winner. The other
+three folds remain visible. Each original observation counts once; wrong team and no team
+both fail. Recovered fragments never replace originals. The baseline uses the existing
+same-match detector appearance scorer, **not** a populated production event bank.
+
+| Silicon Valley 2025 | Observations | Baseline | DINOv2 + ridge | Matches ≥95% |
+| --- | ---: | ---: | ---: | ---: |
+| Development | 84,894 | 92.942% | 96.306% | 15/20 |
+| Evaluation | 198,444 | 94.028% | 97.907% | 39/43 |
+
+Evaluation: 194,291 correct, 2,118 teammate errors, 702 opponent errors and 1,333 drops.
+The paired gain is 3.880 percentage points (95% interval +2.611 to +5.457, 4,000 whole-match
+bootstrap draws, seed 0). This measures **agreement with hidden OCR**, not human-verified
+tracking precision or recall. Track boundaries were already influenced by OCR before masking.
+Recut crops can differ from live crops because saved times are rounded and sampling restarts
+at splits. Unreadable or never detected robots are not represented. The FMS check instead
+uses unmasked tracker slots before game-specific identity evidence, comparing movement and
+end positions with official records only on alliances where robots had different outcomes.
+Neither test measures scoring attribution.
+
+| Unmasked FMS check, same 43 matches | Baseline agree / disagree / unseen | Ridge agree / disagree / unseen |
+| --- | ---: | ---: |
+| AUTO movement vs LEAVE (84 robots) | 47 / 27 / 10 | 49 / 23 / 12 |
+| Late proximity vs successful cage climb (90 robots) | 39 / 17 / 34 | 34 / 20 / 36 |
+
+These are indirect checks: movement does not prove crossing the line, nor does proximity
+prove a climb. Endgame agreement and visibility got worse. Keep the mode experimental
+pending independent, frame-level identities and scoring labels from other events.
+
 ## What each check measures
 
 | Check | Truth | What it tests |

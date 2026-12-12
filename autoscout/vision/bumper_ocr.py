@@ -132,6 +132,15 @@ def _greedy_logprobs(greedy, eos_id: int) -> list[float]:
     return torch.stack(sums).cpu().tolist() if sums else []
 
 
+def _greedy_text(tokenizer, probabilities):
+    """PARSeq greedy decoding with one transfer for the batch instead of one per crop."""
+    if not hasattr(tokenizer, "_ids2tok"):
+        return tokenizer.decode(probabilities)[0]
+    rows = probabilities.max(-1).indices.tolist()
+    eos = tokenizer.eos_id
+    return [tokenizer._ids2tok(row[:row.index(eos)] if eos in row else row) for row in rows]
+
+
 def _recognize_with_memory(m, x):
     """Reuse the encoder output from the unmodified greedy forward pass.
 
@@ -202,7 +211,7 @@ class BumperReader:
                 # greedy read's log-prob up to and including its EOS
                 G += _greedy_logprobs(greedy, tok.eos_id)
                 if free is not None:
-                    free += tok.decode(greedy.exp())[0]
+                    free += _greedy_text(tok, greedy.exp())
                 B = mem.shape[0]
                 memk = mem.repeat_interleave(K, 0)
                 tin = tgt_in.repeat(B, 1)

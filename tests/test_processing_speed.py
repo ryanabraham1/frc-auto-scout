@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import torch
 
-from autoscout.vision.bumper_ocr import _greedy_logprobs, _recognize_with_memory, _prep, _prep_many
+from autoscout.vision.bumper_ocr import _greedy_logprobs, _greedy_text, _recognize_with_memory, _prep, _prep_many
 from autoscout.vision.tracker import RobotTracker, Tracklet
 
 
@@ -116,6 +116,20 @@ class Recognizer(torch.nn.Module):
         if self.fail:
             raise ValueError('failed')
         return mem.square()
+
+
+def test_greedy_text_preserves_ties_and_first_eos():
+    class Tokenizer:
+        eos_id = 0
+
+        @staticmethod
+        def _ids2tok(ids):
+            return ''.join(str(index) for index in ids)
+
+    rows = torch.tensor([[[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+                         [[0, 1, 1], [1, 0, 0], [1, 0, 0]],
+                         [[0, 0, 1], [0, 1, 0], [0, 0, 1]]])
+    assert _greedy_text(Tokenizer(), rows) == ['', '1', '212']
 
 
 def test_encoder_reused_without_changing_logits():

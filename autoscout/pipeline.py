@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import re
 import subprocess
 import time
@@ -24,6 +25,7 @@ from .video import VIDEO_DIR, Video, download
 from .vision.detect import PersonVeto, RobotDetector, StaticSuppressor, alliance_from_pixels, default_detector
 from .vision.identity import IdentityEvidence, drivable_timeline, identity_timeline
 from .vision.appearance import add_to_bank, load_bank
+from .vision import ridge
 from .vision.fused_reads import add_fused_reads
 from .vision.bumper_ocr import reader
 from .vision.tracker import FAINT_CONF, WEAK_CONF, RobotTracker, saved_read_spans
@@ -59,6 +61,14 @@ def _remember_appearance(event_key: str, match_key: str, tracker) -> None:
         if t.manual == t.team or (t.reads.get(t.team, 0.0) >= 1.0 and max(t.reads, key=t.reads.get) == t.team):
             ex.setdefault(t.team, []).append((f"{match_key}:{t.id}", t.emb))
     add_to_bank(event_key, ex)
+
+
+def _finish_identity(event_key, match_key, tracker, labels):
+    if tracker.ridge_identity:
+        ridge.save(RESULTS_DIR / "ridge", match_key, ridge.references(tracker.done, tracker.all_teams))
+    else:
+        _remember_appearance(event_key, match_key, tracker)
+        tracker.relabel(load_bank(event_key, tracker.emb_size()), labels)
 
 
 def _to_h264(path: Path):
@@ -183,8 +193,6 @@ class _FrameLine:
     nor the models for them."""
 
     def __init__(self, own_closeups: bool, ahead: int = 6):
-        import os
-
         self.wide = InOrder("wide-detector", ahead)
         self.people = InOrder("people-detector", ahead)
         # a close-up detector that could not be copied shares the wide shot's model, and so its thread
@@ -484,13 +492,17 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
         tracker.wait_reads()  # they ran on behind the tracker, through the launch extraction too
         line.close()
         tracker.reads_later = None
-    tracker.embed()
+    tracker.ridge_identity = m.year == 2025 and os.getenv("AUTOSCOUT_RIDGE_IDENTITY") == "1"
+    labels = load_labels(match_key)
+    if tracker.ridge_identity:
+        bank = ridge.load(RESULTS_DIR / "ridge", match_key, tracker.all_teams)
+    else:
+        tracker.embed()
+        bank = load_bank(m.event_key, tracker.emb_size())
     tracker.finalize(aux_reads, lambda p, view: fm.dist_to_element(p, view) if view in fm.elements else None,
                      aux_boxes=aux_boxes, cams=closeup_calibration(m.event_key) if CALIBRATED_IDENTITY else None,
-                     bank=load_bank(m.event_key, tracker.emb_size()), manual=load_labels(match_key))
-    # robots identified for sure (bumper read / labelled) teach the bank; label again with it
-    _remember_appearance(m.event_key, match_key, tracker)
-    tracker.relabel(load_bank(m.event_key, tracker.emb_size()), load_labels(match_key))
+                     bank=bank, manual=labels)
+    _finish_identity(m.event_key, match_key, tracker, labels)
     if m.year in FUSED_READ_YEARS:  # after labelling: these reads repair it, they do not re-solve it
         prog.update("identity", 0.8, "reading bumpers across views", force=True)
         tracker.stats["fused_reads"] = add_fused_reads(tracker, video.frame_at)
@@ -513,6 +525,18 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     ctx.aux_boxes = aux_boxes
     ctx.blobs, ctx.blob_view = blobs, tuple(lview)
     ctx.element_changes = watcher.changes() if watcher is not None else []
+    reach_job = None
+    if plugin.measure_reach:
+        from .vision.lift import collect as collect_reach
+
+        def measure_reach():
+            return collect_reach(
+                Video(video_path), {"clock": clock.to_dict(), "aux_boxes": aux_boxes, **_track_fields(tracks)},
+                cal.view, _scaled_views(base_cal, video), normalize_aux=True)
+
+        if tracker.ridge_identity:
+            pool = cleanup.enter_context(ThreadPoolExecutor(1, thread_name_prefix="reach"))
+            reach_job = pool.submit(measure_reach)
     ctx.coral_changes = _coral_changes(match_key, m.event_key, plugin.year, video,
                                        clock, normalize_aux)
     if ctx.element_changes:
@@ -529,12 +553,8 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     prog.update("analysis", 0.5, "attributing scoring to robots", force=True)
     if plugin.measure_reach:
         # how high each robot reaches above its chassis (elevator / arm), from a quick second read of the video
-        from .vision.lift import collect as collect_reach
-
         prog.update("analysis", 0.3, "measuring robots' reach", force=True)
-        ctx.lift_obs, ctx.aux_reach = collect_reach(
-            Video(video_path), {"clock": clock.to_dict(), "aux_boxes": aux_boxes, **_track_fields(tracks)}, cal.view,
-            _scaled_views(base_cal, video), normalize_aux=True)
+        ctx.lift_obs, ctx.aux_reach = reach_job.result() if reach_job is not None else measure_reach()
     fused = fuse_closeups(ctx, m.event_key)
     ctx.event_matches = _event_matches(tba, m)
     extra3d = {"video": Path(video_path).stem}
@@ -737,9 +757,9 @@ def relabel(match_key: str, tba: TBA | None = None) -> dict:
     cams = closeup_calibration(old["event_key"]) if CALIBRATED_IDENTITY else {}
     if cams and old.get("aux_boxes") and tracker.add_calibrated_reads(old["aux_boxes"], cams):
         tracker.split_conflicts()
-    tracker.relabel(None, labels)
-    _remember_appearance(old["event_key"], match_key, tracker)
-    tracker.relabel(load_bank(old["event_key"], tracker.emb_size()), labels)
+    bank = ridge.load(RESULTS_DIR / "ridge", match_key, tracker.all_teams) if tracker.ridge_identity else None
+    tracker.relabel(bank, labels)
+    _finish_identity(old["event_key"], match_key, tracker, labels)
     tracks = {s.key: s.track for s in tracker.all_slots()}
     old.update(_track_fields(tracks))
     old["identity_scores"] = {f"{s.key}:{old[s.alliance][s.index]}": TRACKER_EVIDENCE for s in tracker.all_slots()}
