@@ -53,7 +53,11 @@ the 2025 plugin grew them late, on top of older logic that did worse.
   - Frames where a robot covers the patch (robot boxes in the same view) are left out of training and
     down-weighted in the step fit.
   - If FMS only counts a location (2025 trough), this does not apply directly; that is where 2025 is
-    still weakest (L1 about 70%).
+    still weakest (L1 about 80%). What helped there: a piece seen landing on a counted-only location at
+    the moment a mapped location beside it fills is the mapped one's piece; and a piece is often first
+    seen only when its robot backs away, so credit the last robot that stood there, not who is there now.
+  - Do not assume one piece per visit to the scoring element. On 2025 the best robots placed two coral
+    3 to 4 s apart without leaving the REEF area, and a rule built on that cost 6 points.
 - **Credit the piece, not the score.** Scores entered by people post up to 20 s late and in bursts.
   Find when each piece came to rest on its scoring location in the video, and credit the robot standing
   at that location's scoring spot then. Use the score's jumps only to keep the counts right.

@@ -119,6 +119,7 @@ scouted robot (an equal three-way split scores 44%):
 | Hidden robots, L1 trough credit | 89.0% | 91.2% | 75.3% |
 | Close-up cameras refined, AUTO branches take AUTO coral | 88.8% | 91.2% | 74.1% |
 | Branches timed by the branch-state classifier (2026-12-11, all 62 matches) | 93.2% | 95.9% | 75.9% |
+| Trough: a low branch's coral is not an L1; credit the last robot at the face (2026-12-12, all 62, on current main: 93.5% before) | 94.2% | 96.4% | 80.2% |
 
 Eighteen matches that were never used to tune anything (qm45 to qm62) score 88.1% (L2-L4 89.8%, L1
 76.7%), and 99 of their 102 plays with a known scorer go to the right robot. On the first fourteen of
@@ -165,9 +166,16 @@ check of the geometry, not of the credit.
 
 ## What is still wrong
 
-- **L1 (trough), about 76%.** FMS only counts trough coral, so there are no per-face labels for a
-  trough classifier. Most remaining L1 misses are single coral credited to a robot seen at that face;
-  whether scouts or vision are right needs footage per play.
+- **L1 (trough), about 80%.** FMS only counts trough coral, so there are no per-face labels for a
+  trough classifier. Two fixes on 2026-12-12 took it from 75.9% to 80.2% (the 19 held-out matches 77.4% to
+  80.6%): a trough arrival within 3 s of an official branch of the same face filling is that branch's
+  coral, and a trough coral first seen after its robot backed away goes to the last robot at that face
+  (looking back 2, 4, then 6 s). Of the 20 known-scorer L1 plays still wrong, about half have no arrival
+  seen at all (mostly AUTO, where several robots stand at different faces at once), a few have a scorer
+  the tracker never shows at the REEF, and on footage at least two look like the scouts' error, not ours.
+  Tried and not kept: one coral per robot per REEF visit (93.9% to 87.3%: the fastest robots place two
+  coral 3 to 4 s apart without leaving the REEF area), a cap on how late an L1 may post, a minimum fit,
+  and letting a post come before its arrival by more than 1.5 s.
 - **Two robots at the same face as a branch fills** (qm43 red A L3 at 41.8 s: 8048 and 2643 both at
   the spot): the credit is split.
 - **Branches no view shows** (qm11 red H L2): never timed, so they fall back to the score's time.

@@ -93,6 +93,14 @@ NET_LAG_MAX = 10.0  # s beyond PLACE_WINDOW a NET score may trail the shot seen 
 TROUGH_CREDIT = True
 TROUGH_TRUST = 0.8  # weight of a trough arrival next to a branch's (the trough has no single spot)
 TROUGH_UNPAIRED = 0.0  # pairing cost of leaving an L1 score without a trough arrival
+# A coral going onto a low branch is often also boxed as "came to rest in the trough" of that face. A trough
+# arrival within this many s (before, after) of an official branch of the same face filling is that branch's
+# coral, not an L1 (2025casj: L1 75.9% -> 77.6%; windows of 3-8 s measure the same).
+TROUGH_NODE_S = (3.0, 3.0)
+# A trough coral is often first boxed only once the robot that dropped it backs away, so nobody stands at the face
+# "when the coral came to rest". Look back in these steps (s) for the last robot that stood there (2025casj: L1
+# 77.6% -> 80.2%, held-out matches 74.2% -> 80.6%; looking back 9 s starts crediting the robot before).
+TROUGH_PRE = (2.0, 4.0, 6.0)
 # Robots the wide shot can't see at a branch (far side of the REEF) are placed from the REEF close-up
 # instead: direction from where the box is in the picture, distance from how wide it is.
 # Branch fill times from the branch-state classifier (vision/spot_state.py, scripts/spot_states.py): each official
@@ -907,6 +915,7 @@ class Reefscape2025(GamePlugin):
         for n in nodes:
             if "t" in n and n["fit"] < NODE_MIN_FIT:
                 n.pop("t")
+        ctx.__dict__.setdefault("_node_fills", {})[a] = nodes
         teams = list(ctx.match.teams(a))
         at = self._spot_evidence(ctx, a, cams)
 
@@ -1097,9 +1106,21 @@ class Reefscape2025(GamePlugin):
         teams = list(ctx.match.teams(a))
         at = self._spot_evidence(ctx, a, cams)
         fills = reef3d.trough_fills(obs, cams, a)
+        branch = [(reef3d.LETTERS.index(n["branch"]) // 2, n["t"]) for n in ctx.__dict__.get("_node_fills", {}).get(a, [])
+                  if "t" in n]
+        fills = [f for f in fills if not any(face == f["face"] and -TROUGH_NODE_S[0] <= f["t"] - t <= TROUGH_NODE_S[1]
+                                             for face, t in branch)]
         if not fills:
             return
-        ev = [at([reef3d.face_pose(a, f["face"])], f["t"] - NODE_PRE, f["t"] + NODE_POST) for f in fills]
+
+        def last_at(f):
+            for pre in TROUGH_PRE:
+                got = at([reef3d.face_pose(a, f["face"])], f["t"] - pre, f["t"] + NODE_POST)
+                if max(got[0].values(), default=0.0) >= 0.5:
+                    break
+            return got
+
+        ev = [last_at(f) for f in fills]
         big = 1e6
         cost = np.full((len(idx), len(fills) + len(idx)), TROUGH_UNPAIRED)  # the extra columns: left unpaired
         for r, i in enumerate(idx):
