@@ -54,6 +54,8 @@ APP_WEIGHT = 4.0  # cost scale of appearance evidence for a long tracklet
 MATCH_APP_MARGIN = 0.02  # similarity margin over the next teammate that counts as a confident match
 MATCH_APP_WEIGHT = 8.0
 NEAREST_GALLERY = os.getenv("AUTOSCOUT_NEAREST_GALLERY") == "1"
+ANCHOR_BRIDGE = os.getenv("AUTOSCOUT_ANCHOR_BRIDGE") == "1"
+READ_PRIORITY = os.getenv("AUTOSCOUT_READ_PRIORITY") == "1"
 MATCH_APP_CAP = 30  # observations at which the evidence stops growing
 MATCH_APP_TOP = 3  # a team's similarity: mean of its closest anchors
 ANCHOR_COST = 10.0  # cost per unit of clear bumper read for labelling that tracklet as anyone else
@@ -508,7 +510,11 @@ class RobotTracker:
             c += ANCHOR_COST * tr.reads[anchor]
         c -= APP_WEIGHT * min(n, 30) / 30 * tr.app.get(team, 0.0)  # looks like that team's robot
         weight = MATCH_APP_WEIGHT * (2 if NEAREST_GALLERY and not tr.reads else 1)
+        if READ_PRIORITY and self._unanimous_team(tr) is not None:
+            weight = 0.0
         c -= weight * min(n, MATCH_APP_CAP) / 30 * tr.mapp.get(team, 0.0)
+        if ANCHOR_BRIDGE and getattr(self, '_bridge_votes', {}).get(tr.id) == team:
+            c -= 6.0
         return c
 
     @staticmethod
@@ -547,6 +553,11 @@ class RobotTracker:
         longest first) and keeps the cheapest."""
         self._uc, self._lc = {}, {}  # unary / link cost caches (tracklets don't change while labelling)
         trs = sorted([t for t in self.done + self.active if len(t.obs) >= 2], key=lambda t: t.t0)
+        if ANCHOR_BRIDGE:
+            from .anchor_bridge import bridge_votes
+
+            self._bridge_votes = bridge_votes(trs, self.teams, self._anchor_team, self._link, MAX_SPEED)
+            self.stats['anchor_bridge_votes'] = len(self._bridge_votes)
 
         def evidence(t):
             a = self._anchor_team(t)
