@@ -172,3 +172,33 @@ def series_fill(times, series: list[tuple], lo: float, hi: float, max_cover: flo
     ok = w > 0
     p[ok] = 1 / (1 + np.exp(-(l1[ok] - l0[ok]) / w[ok]))
     return fill_time(ts[ok], p[ok], w[ok], lo, hi)
+
+
+def resolved_fill(times, series, lo, hi, threshold):
+    """Use individual transitions when pooling contradictory views obscures the step.
+
+    A camera seeing only a neighbouring branch can report full for the entire phase.
+    A sharp optimum at the window boundary alone is not a witnessed transition.
+    """
+    t, sharp = series_fill(times, series, lo, hi)
+    if len(series) < 2 or t is None:
+        return t, sharp
+    ts = np.asarray(times)
+    candidates = []
+    for probabilities, cover in series:
+        moment, confidence = series_fill(ts, [(probabilities, cover)], lo, hi)
+        if moment is None or confidence < .85:
+            continue
+        p = np.asarray(probabilities)
+        before = p[(ts >= moment - 3) & (ts < moment)]
+        after = p[(ts >= moment) & (ts < moment + 4)]
+        if len(before) < 3 or len(after) < 3:
+            continue
+        contrast = float(after.mean() - before.mean())
+        if contrast >= .70 and p[ts >= moment].mean() >= .75:
+            candidates.append((confidence, contrast, moment))
+    if candidates:
+        confidence, _, moment = max(candidates)
+        if sharp < threshold or (abs(moment - t) > 4 and confidence > sharp + .05):
+            return moment, confidence
+    return t, sharp

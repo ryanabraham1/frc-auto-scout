@@ -17,7 +17,6 @@ import argparse
 import json
 import sys
 import time
-from types import SimpleNamespace
 
 import numpy as np
 
@@ -31,9 +30,7 @@ from autoscout.vision import camera3d, reef3d  # noqa: E402
 from autoscout.vision import spot_state as S  # noqa: E402
 from autoscout.vision.aux_views import AuxViewNormalizer  # noqa: E402
 
-VIEWS = ("wide", "cam")
-LEVELS = ("L2", "L3", "L4")
-HZ = 4.0
+from autoscout.vision.branch_scan import BranchPatches, LEVELS, VIEWS, scan_patches  # noqa: E402
 LABEL_DT = {"pre": (0.5, 1.5, 2.5), "auto": (0.8, 1.6, 2.4), "end": (1.5, 2.5, 3.5)}
 MAX_COVER = 0.35  # training patches a robot covers more than this are left out
 
@@ -44,17 +41,7 @@ def out_dir(event):
     return d
 
 
-def extra(view, level, alliance):
-    e = np.zeros(7, np.float32)
-    e[VIEWS.index(view)] = 1
-    e[2 + LEVELS.index(level)] = 1
-    e[5 + (alliance == "red")] = 1
-    return e
-
-
-class Match:
-    """What it takes to cut a match's branch patches: video, normalised close-ups, solved cameras, robot boxes."""
-
+class Match(BranchPatches):
     def __init__(self, key):
         self.key = key
         self.r = json.loads((RESULTS_DIR / f"{key}.json").read_text())
@@ -70,37 +57,7 @@ class Match:
         shift = self.r.get("cam3d_shift") or (json.loads(sp.read_text()) if sp.exists() else None)
         if shift and shift[2]:
             wide = wide.shifted(shift[0], shift[1])
-        self.spots = []  # (alliance, branch, level, view, box)
-        for a in ("red", "blue"):
-            cams = {"wide": wide, "cam": reef3d.views(self.event, a).get("cam")}
-            for level in LEVELS:
-                for b in reef3d.LETTERS:
-                    ends = reef3d.coral_ends(a, b, level)
-                    for v in VIEWS:
-                        if cams[v] is None:
-                            continue
-                        box = S.spot_box(cams[v], ends, reef3d.CORAL_RADIUS)
-                        if reef3d.in_view(v, a, (box[0] + box[2]) / 2, (box[1] + box[3]) / 2):
-                            self.spots.append((a, b, level, v, box))
-        self.E = np.stack([extra(v, lv, a) for a, b, lv, v, _ in self.spots])
-        # robot boxes: wide shot from the tracks, close-up from the close-up detections
-        self.wide_rows = [(row[0], row[4]) for tr in self.r["raw_tracks"].values() for row in tr if row[3] and len(row) > 4 and row[4]]
-        self.wide_t = np.array([w[0] for w in self.wide_rows])
-        self.aux = [(x[0], x[1], x[2:6]) for x in self.r.get("aux_boxes", [])]
-        self.aux_t = np.array([x[0] for x in self.aux])
-
-    def robots(self, t, view, alliance):
-        if view == "wide":
-            i = np.flatnonzero(np.abs(self.wide_t - t) < 0.12) if len(self.wide_t) else []
-            return [self.wide_rows[k][1] for k in i]
-        i = np.flatnonzero(np.abs(self.aux_t - t) < 0.25) if len(self.aux_t) else []
-        return [self.aux[k][2] for k in i if self.aux[k][1] == f"{alliance}_reef"]
-
-    def patches(self, frame, t):
-        f = self.norm(frame)
-        X = np.stack([S.crop(f, box) for *_, box in self.spots])
-        cov = np.array([S.covered(box, self.robots(t, v, a)) for a, b, lv, v, box in self.spots], np.float32)
-        return X, cov
+        super().__init__(key, self.r, self.video, self.norm, wide)
 
     def labels(self):
         bd = TBA().match(self.key)["score_breakdown"]
@@ -229,30 +186,9 @@ def scan(event, keys, use_all=False, model_name=None, out_name="spots"):
         model = models[name]
         t0 = time.time()
         m = Match(key)
-        times, P, C = [], [], []
-        buf, bt = [], []
-
-        def flush():
-            X = np.concatenate([x for x, _ in buf])
-            p = S.predict(model, X, np.concatenate([m.E] * len(buf)), device())
-            P.extend(p.reshape(len(buf), -1))
-            C.extend(c for _, c in buf)
-            times.extend(bt)
-            buf.clear(); bt.clear()
-
-        for t, frame in m.video.iter_frames(m.start - 1.0, m.end + 4.0, step=max(1, round(m.video.fps / HZ))):
-            buf.append(m.patches(frame, t))
-            bt.append(t)
-            if len(buf) == 32:
-                flush()
-        if buf:
-            flush()
-        P, C = np.array(P), np.array(C)
-        out = {"model": name, "hz": HZ, "times": [round(t, 3) for t in times],
-               "spots": [{"alliance": a, "branch": b, "level": lv, "view": v, "p": np.round(P[:, i], 3).tolist(),
-                          "cover": np.round(C[:, i], 2).tolist()} for i, (a, b, lv, v, _) in enumerate(m.spots)]}
+        out = scan_patches(m, model, name, device())
         (RESULTS_DIR / f"{key}_{out_name}.json").write_text(json.dumps(out))
-        print(key, name, len(times), "frames", f"{time.time() - t0:.0f}s", flush=True)
+        print(key, name, len(out["times"]), "frames", f"{time.time() - t0:.0f}s", flush=True)
 
 
 def processed(event):

@@ -244,3 +244,43 @@ A limit: harvested labels come from tracklets the system already identified. The
 where the pretrained reader declined, are the ones it can learn from, and dashboard labels are the
 most trustworthy of those. Harvest other 2025 events too, because one event's 20-30 teams' fonts teach
 little.
+
+## 2025 branch attribution comparison, December 12
+
+The comparison replays the same saved observations from 62 Silicon Valley qualification matches. The
+scout comparison retains 276 of 502 nonempty alliance, phase and level counts that agree with the
+official total. Agreement is one minus the number of credits that would need to move between teams,
+divided by the official count. It cannot catch two errors that cancel. None of these percentages
+measure scorer accuracy at Einstein.
+
+| Attribution version | All coral (867) | L2-L4 (751) | L1 (116) |
+| --- | ---: | ---: | ---: |
+| caf67cd | 93.7% | 95.9% | 79.3% |
+| Branch timing and trajectory changes alone | 94.7% | 97.1% | 79.3% |
+| Combined with hidden positions and look-back | 95.3% | 97.7% | 79.3% |
+
+The combined version moved 17 L2-L4 credits relative to scout sheets, compared with 31 at caf67cd.
+For the 19-match qm45-qm63 subset the last two versions both scored 223/228 on L2-L4.
+The combined version also credited the expected team on 421 of 431 decoded L2-L4 plays where
+the matching scout total belonged to a single team. The earlier version emitted 436 such actions.
+The denominators change because the new code reconciles missing and excess overlay actions against
+the official branch map. Use the fixed-denominator comparison above for version selection.
+
+Run `python scripts/bench2025.py 2025casj --only scouts,plays,decode --workers 6` against the
+same saved detector and fold-specific branch scans. Add both
+`--set autoscout.games.reefscape2025.NODE_HIDDEN=False` and
+`--set autoscout.games.reefscape2025.NODE_LOOKBACK=0.0` to isolate the other changes.
+Reanalysis tests attribution on frozen tracks. It cannot select a tracker change.
+
+For Einstein Final 1, the official map contains 35 blue and 36 red L2-L4 placements. The combined
+result covers all 71. The map is an input. It gives neither the scorer nor the timestamp.
+Run `python scripts/branch_review.py RESULT.json review.csv` for the evidence behind each estimate.
+The default render begins one second before auto. The CSV gives times for both that render and
+the original broadcast. The question mark marks a placement timed only by score or without exactly
+one matching team above the position-fit threshold. A single candidate can still be wrong.
+
+For future fixed-target games, preserve independent view timings, check for a real change in each
+patch, and distinguish a reveal from a placement. Keep scoreboard posts separate from estimated
+placement times. Use measured robot visits first and predictions as secondary evidence. Retain the
+official target ID and estimate the piece center from field geometry. Do not treat that geometry
+as an independent measurement of a piece's actual orientation.

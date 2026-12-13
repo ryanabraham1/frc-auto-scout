@@ -23,3 +23,12 @@ their model, and their hand-tracked matches, which are what this one is measured
 
 To put a newly trained model here: `train_robots.pack(weights, out, imgsz=..., multiscale=...)`, which drops
 the optimizer, halves the precision, removes the training machine's paths and records how to run it.
+
+## `reef-branches-2025.pt`
+
+The 2025 branch occupancy classifier is the existing Silicon Valley all-match SpotNet checkpoint
+from `scripts/spot_states.py train 2025casj`. It reads calibrated 40-pixel patches of the wide
+shot and REEF close-up and estimates whether a branch holds a coral. It does not predict a team.
+Fresh 2025 runs with coral observations use an installed event model first, then this checkpoint.
+For evaluation at Silicon Valley, use the fold-specific scans so the model has not trained on
+the evaluated match. Do not evaluate the all-match checkpoint as a held-out model at its source event.

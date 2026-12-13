@@ -36,6 +36,12 @@ a = ap.parse_args()
 
 r = json.loads((a.results_dir / f"{a.match_key}.json").read_text())
 year = r["year"]
+if year == 2025:
+    # Animate physical placements on one clock. Keep the original post time for score diagnostics.
+    for event in r.get("events", []):
+        node = event.get("node")
+        if node and node["level"] in ("L2", "L3", "L4"):
+            event["posted_t"], event["t"] = event["t"], node["t"]
 clock = r["clock"]
 t0 = clock["auto_end_vt"] - clock["auto_len"] - 1.0
 t1 = clock["teleop_end_vt"] + 4.0
@@ -238,7 +244,7 @@ def sidebar(t):
             text(sb, f"official {off}", (x0 + (SIDE - 50) // 2 - 10, 104), 0.45, WHITE, 1, right=True)
     # per-robot credit table
     y = 140
-    colx = [130 + k * 56 for k in range(len(HEAD))]
+    colx = [108 + k * 46 for k in range(len(HEAD))] if year == 2025 else [130 + k * 56 for k in range(len(HEAD))]
     for al in ("red", "blue"):
         cv2.rectangle(sb, (14, y), (SIDE - 14, y + 30 + 3 * 34), CARD, -1)
         cv2.rectangle(sb, (14, y), (18, y + 30 + 3 * 34), RED if al == "red" else BLUE, -1)
@@ -260,7 +266,7 @@ def sidebar(t):
         text(sb, f"close-up cams: {n_seen} sightings placed on the field, {n_fills} filled where the wide shot lost the robot",
              (20, y + 4), 0.38, (0, 220, 220))
         y += 16
-    text(sb, "Recent", (20, y + 18), 0.5, GREY)
+    text(sb, "Recent   |   ? = review placement" if year == 2025 else "Recent", (20, y + 18), 0.5, GREY)
     for k, (et, team, msg) in enumerate(reversed(feed[-8:])):
         yy = y + 44 + k * 26
         if yy > H - 10:
@@ -319,6 +325,9 @@ if year == 2025:
                         if reef3d.in_view(_v, _al, _q[0], _q[1]):
                             _px[_v] = (float(_q[0]), float(_q[1]))
                     _pose = reef3d.node_pose(_al, _n["branch"])
+                    _ev = _by.get((_n["branch"], _n["level"]))
+                    if _ev and "wide" in _px:
+                        _ev["_target"] = _px["wide"]
                     _sp = _wide.project([[_pose[0], _pose[1], 0.0]])[0]
                     NODES3D.append({"alliance": _al, "branch": _n["branch"], "level": _n["level"], "px": _px,
                                     "spot": (float(_sp[0]), float(_sp[1])), "ev": _by.get((_n["branch"], _n["level"]))})
@@ -331,6 +340,7 @@ def draw_nodes(img, t):
     until its coral is seen coming to rest, then a filled dot with the branch, level and the robot
     credited. For two seconds after, the scoring spot on the carpet in front of that branch is ringed
     and joined to the branch, with how well each robot fits that spot."""
+    lines = {"blue": 0, "red": 0}
     for n in NODES3D:
         e = n["ev"]
         col = RED if n["alliance"] == "red" else BLUE
@@ -341,9 +351,12 @@ def draw_nodes(img, t):
             if not filled:
                 cv2.circle(img, c, 5, (170, 170, 170), 1, cv2.LINE_AA)
                 continue
+            if age > 2.5:
+                cv2.circle(img, c, 2, (0, 210, 230), -1, cv2.LINE_AA)
+                continue
             cv2.circle(img, c, 5, (0, 255, 255), -1, cv2.LINE_AA)
             cv2.circle(img, c, 6, col, 2, cv2.LINE_AA)
-            if age < 6.0 or v == "cam":
+            if v == "cam":
                 cv2.putText(img, f"{n['branch']}{n['level'][1]} {e.get('team')}", (c[0] + 8, c[1] + 4), FONT, 0.42,
                             (0, 0, 0), 3, cv2.LINE_AA)
                 cv2.putText(img, f"{n['branch']}{n['level'][1]} {e.get('team')}", (c[0] + 8, c[1] + 4), FONT, 0.42,
@@ -355,18 +368,20 @@ def draw_nodes(img, t):
                 cv2.line(img, sp, (int(n["px"]["wide"][0] * scale), int(n["px"]["wide"][1] * scale)), (0, 255, 255), 1,
                          cv2.LINE_AA)
             fit = ", ".join(f"{tm} {v:.2f}" for tm, v in sorted(e["node"]["at_spot"].items(), key=lambda kv: -kv[1]))
-            label = f"3D: {n['level']} on {n['branch']}" + (f" (or {'/'.join(e['node']['or'])})" if e["node"].get("or") else "") + f" | at spot: {fit}"
-            wide_view = r["calibration"]["view"]
-            y_ = int((wide_view[1] + wide_view[3]) * scale) - (12 if n["alliance"] == "blue" else 32)
-            cv2.putText(img, label, (12, y_), FONT, 0.5, (0, 0, 0), 4, cv2.LINE_AA)
-            cv2.putText(img, label, (12, y_), FONT, 0.5, (0, 255, 255), 1, cv2.LINE_AA)
+            label = f"{n['level']} {n['branch']}   {e['team']}   |   position fit   {fit}"
+            al = n["alliance"]
+            x_ = 12 if al == "blue" else W // 2 + 12
+            y_ = int(.66 * vh) - 10 - lines[al] * 21
+            lines[al] += 1
+            cv2.putText(img, label, (x_, y_), FONT, .5, (0, 0, 0), 4, cv2.LINE_AA)
+            cv2.putText(img, label, (x_, y_), FONT, .5, (0, 255, 255), 1, cv2.LINE_AA)
 
 
 def draw_2025(img, t):
     """Debug layers: coral placements on the reefs (ring when it appears, then a dot labelled with the
     team credited), moving algae seen in the wide shot, close-up reads on the reef cams, and a banner
     decoding each live score increase."""
-    for p in placements:
+    for p in ([] if NODES3D else placements):
         if p["t"] > t:
             continue
         c = (int(p["x"] * scale), int(p["y"] * scale))
@@ -423,8 +438,9 @@ def draw_2025(img, t):
         for e in last[-2:]:
             k = e["kind"]
             who = f" {e['team']}" if e.get("team") else ""
-            parts.append(f"{k}{who}" + (" (seen placed)" if e.get("placed") else ""))
-        txt = f"+{last[-1].get('jump', last[-1].get('points', ''))}: " + ", ".join(parts)
+            branch = e.get("node", {}).get("branch")
+            parts.append(f"{k} {branch}{who}" if branch else f"{k}{who}")
+        txt = ", ".join(parts)
         org = (int(x_ * W), int(0.17 * vh))
         (tw, th), _ = cv2.getTextSize(txt, FONT, 0.55, 2)
         cv2.rectangle(img, (org[0] - 6, org[1] - th - 8), (org[0] + tw + 6, org[1] + 6), (0, 0, 0), -1)
@@ -481,7 +497,7 @@ for t, frame in video.iter_frames(t0, t1, step=step):
                 cv2.polylines(img, [np.array([q for _, q in tr], np.int32)], False, col, 1, cv2.LINE_AA)
             # who got credit for a score in the last 1.5 s: a line to where it was scored
             for e in recent_credit(t):
-                if str(team) in (e.get("shares") or {}) and e["shares"][str(team)] >= 0.2:
+                if e.get("team") == team and str(team) in (e.get("shares") or {}):
                     tgt = e.get("_target")
                     if tgt is not None:
                         cv2.line(img, (int((b[0] + b[2]) / 2 * scale), int((b[1] + b[3]) / 2 * scale)),
@@ -503,8 +519,14 @@ for t, frame in video.iter_frames(t0, t1, step=step):
             if year == 2025 and e.get("shares"):
                 sh = sorted(e["shares"].items(), key=lambda kv: -kv[1])
                 desc = f"{k} {int(100 * sh[0][1])}%" + (f" ({sh[1][0]} {int(100 * sh[1][1])}%)" if len(sh) > 1 and sh[1][1] >= 0.1 else "")
-                feed.append((e["t"], team, desc + (f" [3D {e['node']['branch']}]" if e.get("node") and max(e["node"]["at_spot"].values()) >= 0.1
-                                                   else " *" if e.get("placed") else "")))
+                node = e.get("node")
+                if node and k in ("L2", "L3", "L4"):
+                    close = [who for who, fit in node["at_spot"].items() if fit >= .5]
+                    review = node["timed"] != "coral" or close != [str(team)]
+                    desc = f"{k}  branch {node['branch']}" + ("  ?" if review else "")
+                elif e.get("placed"):
+                    desc += " *"
+                feed.append((e["t"], team, desc))
             else:
                 feed.append((e["t"], team, msg[1:] if year == 2026 else k))
         ei += 1

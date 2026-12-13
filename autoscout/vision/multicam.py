@@ -15,6 +15,7 @@ wide camera would see it, so one robot seen by two cameras lands on one spot.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -162,8 +163,15 @@ def measure_aims(event_key: str, rects: dict, samples: list, year: int, grab=Non
                 return ref
             return {**camera3d.tags_as_seen(aimed, year, region), **ref}
 
-        segs = aim_segments([(t, camera3d.detect_tags(f, region, scales=(1, 2))) for t, f in samples],
-                            look if grab is not None else None, fill)
+        def observe(sample):
+            t, frame = sample
+            return t, camera3d.detect_tags(frame, region, scales=(1, 2))
+
+        # Preserve the temporal order. Only the independent, already decoded frames run
+        # concurrently. Midpoint seeks still belong to the owner of the video decoder.
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            observations = list(pool.map(observe, samples))
+        segs = aim_segments(observations, look if grab is not None else None, fill)
         if not segs or len(segs) > MAX_AIMS:
             continue
         aims = []

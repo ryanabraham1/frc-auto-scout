@@ -28,8 +28,8 @@ CREDIT_PRE, CREDIT_POST = 3.0, 1.5  # s around a post in which time at the eleme
 CAM_BOOST_AUTO = 3.0  # the same during AUTO
 CAM_BOOST = 0.0  # per unit of reef close-up read confidence (off: hurt coral vs OPR; the close-up still feeds identity and decoding)
 JOINT_CREDIT = True  # credit all of an alliance's actions together (one piece per robot at a time)
-REFRACTORY = 2.0  # s: one robot doesn't score two pieces of the same kind closer together than this (the fastest cyclers place coral under 3 s apart)
-REFRACTORY_COST = 0.0  # objective cost of crediting one robot inside that window anyway (0: off. Fast cyclers place coral under 2 s apart; who stood at the branch decides, not a spacing rule. 1.0 measured +0.6% on 2025casj scout counts, within noise)
+REFRACTORY = 2.0  # seconds, used as a soft preference for ambiguous assignments
+REFRACTORY_COST = 1.0  # independent branch evidence and strong fast-cycle reads take priority below
 AUTO_SHRINK = 0.0  # pseudo-share each robot gets in splitting AUTO coral before the video's shares
 ELEM_TIME_W = 0.0  # weight of each robot's share of match time at the NET / PROCESSOR in algae credit
 UNSEEN_W = 0.5  # NET credit for a robot not detected around the post (the NET side is a detection blind spot)
@@ -922,7 +922,8 @@ class Reefscape2025(GamePlugin):
         for n in nodes:
             if "t" in n and n["fit"] < NODE_MIN_FIT:
                 n.pop("t")
-        ctx.__dict__.setdefault("_node_fills", {})[a] = nodes
+        # Trough deduplication compares visual arrival times, before correcting for occlusion.
+        ctx.__dict__.setdefault("_node_fills", {})[a] = [dict(n) for n in nodes]
         teams = list(ctx.match.teams(a))
         at = self._spot_evidence(ctx, a, cams)
 
@@ -930,7 +931,44 @@ class Reefscape2025(GamePlugin):
             """The branch, or any other official branch one view alone could not tell it from."""
             return at([reef3d.node_pose(a, b) for b in [node["branch"]] + node.get("alts", [])], t0, t1)
 
-        seen_at: dict = {}  # robots at each timed node's spot when its coral came to rest (the same whichever score it takes)
+        from ..vision import branch_visit
+
+        seen_at: dict = {}
+        tracks = branch_visit.trajectories(ctx, a, teams)
+        for node in nodes:
+            if "t" not in node or ctx.clock is None:
+                continue
+            branch, level = node["branch"], node["level"]
+            auto = node["phase"] == "auto"
+            start = ctx.clock.start_vt if auto else ctx.clock.auto_end_vt
+            end = ctx.clock.auto_end_vt if auto else ctx.clock.teleop_end_vt
+            posts = [actions[i]["t"] for i in idx if actions[i]["cat"] == level
+                     and actions[i]["phase"] == node["phase"]]
+            observed = node["t"]
+            pose = reef3d.node_pose(a, branch)
+            visit = branch_visit.visit(tracks, pose, observed, start, end, posts)
+            w, where = at_spot(node, observed - NODE_PRE, observed + NODE_POST)
+            if max(w.values(), default=0.) < .5:
+                nearby = branch_visit.isolated_robot(tracks, pose, observed)
+                if nearby is not None:
+                    w[nearby], where[nearby] = .6, "at"
+                    seen_at[branch, level] = w, where
+                    continue
+            if not visit:
+                continue
+            team, moment, support, interpolated = visit
+            # Do not trade a direct sighting for an extrapolation or a much earlier passer-by.
+            best = max(w.values(), default=0.)
+            if support < .4 or (best >= .5 and (w[team] < best or observed - moment > NODE_PRE)):
+                continue
+            if observed - moment > NODE_PRE:
+                w, where = at_spot(node, moment - .45, moment + .35)
+            w[team] = max(w[team], support)
+            where[team] = "at"
+            delayed = observed - moment > NODE_PRE and not node.get("consistent_views")
+            node.update(observed_t=observed, t=moment if delayed else observed,
+                        interpolated=bool(interpolated))
+            seen_at[branch, level] = w, where
 
         def at_fill(node):
             """Robots at the branch when its coral was seen there. A coral is often first seen only once the
@@ -981,18 +1019,42 @@ class Reefscape2025(GamePlugin):
             for phase in ("auto", "teleop"):
                 J = [i for i in idx if actions[i]["cat"] == level and actions[i]["phase"] == phase]
                 N = [n for n in nodes if n["level"] == level and n["phase"] == phase]
-                if not J or not N:
+                if not N:
                     continue
                 opts = [[option(i, n) for n in N] for i in J]
-                rows_, cols_ = linear_sum_assignment(np.array([[o[0] for o in row] for row in opts]))
-                for r_, c_ in zip(rows_, cols_):
-                    A, node = actions[J[r_]], N[c_]
-                    _cost, tp, (w, where), timed = opts[r_][c_]
+                costs = np.array([[o[0] for o in row] for row in opts]).reshape(len(J), len(N))
+                rows_, cols_ = linear_sum_assignment(costs)
+                paired = dict(zip(cols_, rows_))
+                for c_, node in enumerate(N):
+                    if c_ in paired:
+                        r_ = paired[c_]
+                        A = actions[J[r_]]
+                        _cost, tp, (w, where), timed = opts[r_][c_]
+                    else:
+                        # An overlay read can miss an entire score. An official occupied node
+                        # with an observed fill still represents one physical placement.
+                        if "t" not in node:
+                            continue
+                        tp, timed = node["t"], True
+                        key = (node["branch"], level)
+                        w, where = seen_at.get(key) or at_spot(node, tp - NODE_PRE, tp + NODE_POST)
+                        p, conf = self._credit(ctx, a, teams, tp + PLACE_LAG, level)
+                        A = {"cat": level, "piece": "coral", "phase": phase, "t": tp,
+                             "p": p, "conf": conf, "jump": 0, "t_place": tp}
+                        actions.append(A)
+                    tip, base = reef3d.coral_ends(a, node["branch"], level)
                     A["node"] = {"branch": node["branch"], "level": node["level"], "t": round(tp, 2),
+                                 "tip_m": tip.round(4).tolist(), "center_m": ((tip + base) / 2).round(4).tolist(),
+                                 "observed_t": node.get("observed_t", node.get("t")),
+                                 "posted_t": round(A["t"], 2) if A["jump"] else None,
+                                 "interpolated": timed and node.get("interpolated", False),
                                  "views": node.get("views", []) if timed else [], "or": node.get("alts", []),
                                  "timed": "coral" if timed else "score",
                                  "at_spot": {str(tm): round(v, 2) for tm, v in w.items()}}
                     self._credit_spot(ctx, a, teams, A, tp, w, where, timed, 1.0 if timed else NODE_SCORE_TRUST)
+        # The decoder allows count slack to tolerate faulty overlay reads. An excess
+        # decoded action cannot fill a second copy of an already occupied branch.
+        actions[:] = [action for action in actions if action["cat"] not in reef3d.LEVELS or "node" in action]
 
     @staticmethod
     def _spot_times(ctx: MatchContext, a: str, nodes: list[dict]) -> list[dict]:
@@ -1013,16 +1075,37 @@ class Reefscape2025(GamePlugin):
             if got and (SPOT_MODE == "replace" or "t" not in n):
                 lo, hi = ((start - 1.0, auto_end + reef3d.AUTO_SLACK[1]) if n["phase"] == "auto"
                           else (auto_end - reef3d.AUTO_SLACK[0], ctx.clock.teleop_end_vt + 3.0))
-                t, sharp = spot_state.series_fill(spots["times"], got, lo, hi)
+                t, sharp = spot_state.resolved_fill(spots["times"], got, lo, hi, SPOT_MIN_SHARP)
                 if t is not None and sharp >= SPOT_MIN_SHARP:
-                    n = dict(n, t=t, views=["spots"], fit=1.0, alts=[], spot_sharp=round(sharp, 2))
+                    # A foreground branch can hide a deeper one in a single view. When two
+                    # independent resting-box tracks agree, keep the earlier observation.
+                    individual = [spot_state.series_fill(spots["times"], [view], lo, hi) for view in got]
+                    consistent = len(got) > 1 and all(abs(v - t) <= 1. for v, _ in individual)
+                    if not consistent and n.get("fit", 0) >= .5 and lo <= n["t"] < t - NODE_PRE:
+                        if n.get("agree") or any(abs(v - n["t"]) <= .6 and s > .9 for v, s in individual):
+                            t = n["t"]
+                    n = dict(n, t=t, views=["spots"], fit=1.0, alts=[], spot_sharp=round(sharp, 2),
+                             consistent_views=consistent)
             out.append(n)
+        # Removing an algae can uncover several already filled low branches in the same
+        # frame. A single camera's transition then dates the reveal, not the placements.
+        reveals = [n for n in out if n["level"] == "L2" and "spot_sharp" in n and not n["consistent_views"]]
+        for i, n in enumerate(out):
+            if n not in reveals or not any(m is not n and abs(m["t"] - n["t"]) < .25 for m in reveals):
+                continue
+            lo, hi = ((start - 1., auto_end + reef3d.AUTO_SLACK[1]) if n["phase"] == "auto"
+                      else (auto_end - reef3d.AUTO_SLACK[0], ctx.clock.teleop_end_vt + 3.))
+            t, sharp = spot_state.series_fill(spots["times"], series[n["branch"], n["level"]], lo, hi)
+            if sharp >= SPOT_MIN_SHARP:
+                out[i] = dict(n, t=t, spot_sharp=round(sharp, 2))
+            elif "t" in nodes[i]:
+                out[i] = nodes[i]
         return out
 
     def _credit_spot(self, ctx: MatchContext, a: str, teams: list[int], A: dict, tp: float, w: dict, where: dict,
                      timed: bool, trust: float) -> None:
         """Fold "which robot stood at the scoring spot at tp" into one action's likelihoods."""
-        if timed and A["t"] - tp > NODE_GAP[1]:
+        if timed and not NODE_GAP[0] <= A["t"] - tp <= NODE_GAP[1]:
             # posted late: who stood at the REEF around the post says nothing about this piece
             A["p"], A["conf"] = self._credit(ctx, a, teams, tp + PLACE_LAG, A["cat"])
             A["t_place"] = tp
@@ -1089,6 +1172,7 @@ class Reefscape2025(GamePlugin):
                 if np.isfinite(c).all():
                     rows[tm].append((bt, float(c[0]), float(c[1])))
         near = {tm: np.array(sorted(v)).reshape(-1, 3) for tm, v in rows.items()}
+
         rows = {tm: [] for tm in teams}
         if NODE_HIDDEN:
             rc = np.asarray(self.field.elements[f"{a}_reef"]["center"], float)
@@ -1263,6 +1347,19 @@ class Reefscape2025(GamePlugin):
                 m /= m.sum()
                 for j, i in enumerate(group):
                     post[i] = [m[states[k][:, j] == who].sum() for who in range(nt)]
+        # Rapid cycles cannot transfer a clearly witnessed branch score to another robot.
+        # Keep ambiguous actions in the joint model, including trough arrivals.
+        for i, action in enumerate(actions):
+            node = action.get("node", {})
+            if not node and action["piece"] == "coral" and lik[i].max() >= .85:
+                post[i] = lik[i]
+            if node.get("level") not in ("L2", "L3", "L4"):
+                continue
+            fit = np.array([node["at_spot"].get(str(team), 0.) for team in teams])
+            winner = int(fit.argmax())
+            if fit[winner] >= .5 and np.count_nonzero(fit >= .35) == 1:
+                direct = fit / fit.sum()
+                post[i] = .85 * direct + .15 * lik[i]
         return [{tm: float(post[i, k]) for k, tm in enumerate(teams)} for i in range(len(actions))]
 
     def _match_algae(self, ctx: MatchContext, alliance: str, actions: list[dict]) -> None:

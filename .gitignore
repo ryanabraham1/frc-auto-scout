@@ -11,6 +11,7 @@ __pycache__/
 .venv/
 runs/
 !models/autoscout-robots.pt
+!models/reef-branches-2025.pt
 *.bundle
 demo/
 data_orig/

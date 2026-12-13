@@ -16,6 +16,7 @@ z up from the carpet. Pixels are full-frame.
 from __future__ import annotations
 
 import json
+import threading
 from dataclasses import dataclass, field
 from functools import lru_cache
 
@@ -151,19 +152,24 @@ def detect_tags(frame, region=None, scales=(1, 2, 3, 4)) -> dict[int, np.ndarray
     return out
 
 
-@lru_cache(maxsize=1)
+_tag_readers = threading.local()
+
+
 def _detectors() -> tuple:
     """The stock detector, then one tuned for tags only ~15 px across (a wide shot of the whole field):
     finer threshold windows, smaller allowed outlines, sub-pixel corners. The tuned one runs last so its
     corners are the ones kept."""
     import cv2
 
+    if hasattr(_tag_readers, "pair"):
+        return _tag_readers.pair
     d = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_APRILTAG_36h11)
     p = cv2.aruco.DetectorParameters()
     p.adaptiveThreshWinSizeMin, p.adaptiveThreshWinSizeMax, p.adaptiveThreshWinSizeStep = 3, 53, 4
     p.minMarkerPerimeterRate = 0.005
     p.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
-    return cv2.aruco.ArucoDetector(d, cv2.aruco.DetectorParameters()), cv2.aruco.ArucoDetector(d, p)
+    _tag_readers.pair = cv2.aruco.ArucoDetector(d, cv2.aruco.DetectorParameters()), cv2.aruco.ArucoDetector(d, p)
+    return _tag_readers.pair
 
 
 def observe_tags(frames, region=None, min_seen: int = 2, scales=(1, 2, 3, 4)) -> dict[int, np.ndarray]:

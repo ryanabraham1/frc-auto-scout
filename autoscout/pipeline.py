@@ -588,6 +588,19 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     fused = fuse_closeups(ctx, m.event_key)
     ctx.event_matches = _event_matches(tba, m)
     _attach_3d(ctx, match_key, extra3d, video, camera_job)
+    if (m.year == 2025 and getattr(ctx, "coral_obs", None)
+            and not getattr(ctx, "spot_states", None) and SPOTS_NAME == "spots"):
+        from .vision.branch_scan import scan_match
+
+        # Use an event model when available, otherwise the cross-event REEF model.
+        model = config.DATA_DIR / "spot_states" / m.event_key / "all.pt"
+        if not model.exists():
+            model = config.ROOT / "models" / "reef-branches-2025.pt"
+        if model.exists():
+            states = scan_match(ctx, video, normalize_aux, model)
+            if states:
+                ctx.spot_states = states
+                (RESULTS_DIR / f"{match_key}_spots.json").write_text(json.dumps(states))
     extra3d.pop("video")
     res = plugin.analyze(ctx)
     finish_stage("analysis")
