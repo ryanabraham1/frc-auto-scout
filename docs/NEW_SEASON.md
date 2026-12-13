@@ -1,5 +1,9 @@
 # Kickoff checklist for a new season (e.g. 2027)
 
+First check the field rules and official data. If pieces go into individual scoring locations,
+start with the [placement playbook, failure log and tests](PLACEMENT_PLAYBOOK.md).
+Use its placement events for robot credit. Keep the aggregate split below for categories with counts only.
+
 Day 1, after the game reveal:
 1. Copy `configs/fields/2026.yaml` to `configs/fields/2027.yaml` and fill in:
    - field `length` and `width`, `auto_len` and `teleop_len` (seconds on the match clock)
@@ -34,9 +38,9 @@ the 2025 plugin grew them late, on top of older logic that did worse.
 - **Label every scoring spot for free from the official end states, and time pieces by their spot.**
   This was the single biggest gain of 2025 (coral 89.0% to 93.2%, L2-L4 91.2% to 95.9%; 88.4% to 94.6%
   on matches never used for tuning), and it needs
-  no hand labels. If FMS publishes which spots are filled (2025: every REEF branch at the end of AUTO and
-  at the end of the match), then before AUTO every spot is empty and at those two moments every spot's
-  state is known. Project each spot into each fixed camera (3D cameras from AprilTags), cut a small patch
+  no hand labels for occupancy. Check that the rules guarantee initially empty, single-fill spots
+  and that FMS publishes the occupied spots at the end of AUTO and the match, as in 2025.
+  Project each spot into each fixed camera (3D cameras from AprilTags), cut a small patch
   there, and train a full/empty CNN on those labels (`vision/spot_state.py`; the 2025 driver is
   `scripts/spot_states.py`: `samples`, `train`, `scan`). Then fit each filled spot's one empty-to-full
   step through the match. Held-out patch accuracy was 98.9 to 99.0% in both views at every level.
@@ -167,6 +171,6 @@ the 2025 plugin grew them late, on top of older logic that did worse.
   position now counts at the branch, but only when no robot is seen there (a seen robot outranks an
   assumed one: letting them compete cost casj 0.8%). A coral first seen after its robot backed away
   goes to the last robot at that branch up to 4 s earlier. Einstein clean 64% -> 81%; casj unchanged.
-- **Prefer evidence to spacing rules.** "One robot can't score twice within N s" kept handing a fast
-  cycler's second coral to a partner nearby. It is off (cost 0.6% on casj scout counts, within noise);
-  the evidence at the branch decides.
+- **Protect fast cycles.** The combined 2025 version uses a soft spacing preference for ambiguous
+  actions. A clear branch observation overrides it. The new season template places no limit on
+  consecutive scores by the same robot. See the [combined benchmark](2025_BENCHMARK.md#2025-branch-attribution-comparison-december-12).

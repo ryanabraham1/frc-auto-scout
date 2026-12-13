@@ -1,0 +1,432 @@
+{
+  "match_key": "2025cmptx_f1m1",
+  "source": "FMS score_breakdown via The Blue Alliance. Map coverage only. No independent scorer or time labels.",
+  "placements": [
+    {
+      "alliance": "blue",
+      "location": "A",
+      "level": "L4",
+      "phase": "auto"
+    },
+    {
+      "alliance": "blue",
+      "location": "B",
+      "level": "L4",
+      "phase": "auto"
+    },
+    {
+      "alliance": "blue",
+      "location": "C",
+      "level": "L4",
+      "phase": "auto"
+    },
+    {
+      "alliance": "blue",
+      "location": "D",
+      "level": "L4",
+      "phase": "auto"
+    },
+    {
+      "alliance": "blue",
+      "location": "E",
+      "level": "L4",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "blue",
+      "location": "F",
+      "level": "L4",
+      "phase": "auto"
+    },
+    {
+      "alliance": "blue",
+      "location": "G",
+      "level": "L4",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "blue",
+      "location": "H",
+      "level": "L4",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "blue",
+      "location": "I",
+      "level": "L4",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "blue",
+      "location": "J",
+      "level": "L4",
+      "phase": "auto"
+    },
+    {
+      "alliance": "blue",
+      "location": "K",
+      "level": "L4",
+      "phase": "auto"
+    },
+    {
+      "alliance": "blue",
+      "location": "L",
+      "level": "L4",
+      "phase": "auto"
+    },
+    {
+      "alliance": "blue",
+      "location": "A",
+      "level": "L3",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "blue",
+      "location": "B",
+      "level": "L3",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "blue",
+      "location": "C",
+      "level": "L3",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "blue",
+      "location": "D",
+      "level": "L3",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "blue",
+      "location": "E",
+      "level": "L3",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "blue",
+      "location": "F",
+      "level": "L3",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "blue",
+      "location": "G",
+      "level": "L3",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "blue",
+      "location": "H",
+      "level": "L3",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "blue",
+      "location": "I",
+      "level": "L3",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "blue",
+      "location": "J",
+      "level": "L3",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "blue",
+      "location": "K",
+      "level": "L3",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "blue",
+      "location": "L",
+      "level": "L3",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "blue",
+      "location": "A",
+      "level": "L2",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "blue",
+      "location": "B",
+      "level": "L2",
+      "phase": "auto"
+    },
+    {
+      "alliance": "blue",
+      "location": "C",
+      "level": "L2",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "blue",
+      "location": "D",
+      "level": "L2",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "blue",
+      "location": "E",
+      "level": "L2",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "blue",
+      "location": "F",
+      "level": "L2",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "blue",
+      "location": "G",
+      "level": "L2",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "blue",
+      "location": "I",
+      "level": "L2",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "blue",
+      "location": "J",
+      "level": "L2",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "blue",
+      "location": "K",
+      "level": "L2",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "blue",
+      "location": "L",
+      "level": "L2",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "red",
+      "location": "A",
+      "level": "L4",
+      "phase": "auto"
+    },
+    {
+      "alliance": "red",
+      "location": "B",
+      "level": "L4",
+      "phase": "auto"
+    },
+    {
+      "alliance": "red",
+      "location": "C",
+      "level": "L4",
+      "phase": "auto"
+    },
+    {
+      "alliance": "red",
+      "location": "D",
+      "level": "L4",
+      "phase": "auto"
+    },
+    {
+      "alliance": "red",
+      "location": "E",
+      "level": "L4",
+      "phase": "auto"
+    },
+    {
+      "alliance": "red",
+      "location": "F",
+      "level": "L4",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "red",
+      "location": "G",
+      "level": "L4",
+      "phase": "auto"
+    },
+    {
+      "alliance": "red",
+      "location": "H",
+      "level": "L4",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "red",
+      "location": "I",
+      "level": "L4",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "red",
+      "location": "J",
+      "level": "L4",
+      "phase": "auto"
+    },
+    {
+      "alliance": "red",
+      "location": "K",
+      "level": "L4",
+      "phase": "auto"
+    },
+    {
+      "alliance": "red",
+      "location": "L",
+      "level": "L4",
+      "phase": "auto"
+    },
+    {
+      "alliance": "red",
+      "location": "A",
+      "level": "L3",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "red",
+      "location": "B",
+      "level": "L3",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "red",
+      "location": "C",
+      "level": "L3",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "red",
+      "location": "D",
+      "level": "L3",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "red",
+      "location": "E",
+      "level": "L3",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "red",
+      "location": "F",
+      "level": "L3",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "red",
+      "location": "G",
+      "level": "L3",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "red",
+      "location": "H",
+      "level": "L3",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "red",
+      "location": "I",
+      "level": "L3",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "red",
+      "location": "J",
+      "level": "L3",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "red",
+      "location": "K",
+      "level": "L3",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "red",
+      "location": "L",
+      "level": "L3",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "red",
+      "location": "A",
+      "level": "L2",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "red",
+      "location": "B",
+      "level": "L2",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "red",
+      "location": "C",
+      "level": "L2",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "red",
+      "location": "D",
+      "level": "L2",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "red",
+      "location": "E",
+      "level": "L2",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "red",
+      "location": "F",
+      "level": "L2",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "red",
+      "location": "G",
+      "level": "L2",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "red",
+      "location": "H",
+      "level": "L2",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "red",
+      "location": "I",
+      "level": "L2",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "red",
+      "location": "J",
+      "level": "L2",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "red",
+      "location": "K",
+      "level": "L2",
+      "phase": "teleop"
+    },
+    {
+      "alliance": "red",
+      "location": "L",
+      "level": "L2",
+      "phase": "teleop"
+    }
+  ]
+}

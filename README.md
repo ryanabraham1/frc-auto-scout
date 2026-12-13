@@ -222,9 +222,9 @@ These changes apply to newly started processing jobs.
 
 ## New season (2027)
 
-See [docs/NEW_SEASON.md](docs/NEW_SEASON.md). You write one field YAML and one plugin file (`games/template_new_season.py`).
-Everything else is season-independent: video ingest, overlay clock/score reading, calibration, tracking, identity,
-launches, reconciliation, database and dashboard.
+Start with the [kickoff checklist](docs/NEW_SEASON.md) and the [season template](autoscout/games/template_new_season.py).
+For pick-and-place scoring, follow the [placement playbook and failure log](docs/PLACEMENT_PLAYBOOK.md)
+before implementing score attribution. The template accepts calibrated observations and keeps ambiguous plays for review.
 
 ## Repository layout
 
