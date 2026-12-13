@@ -1,0 +1,53 @@
+event_key: 2025cmptx
+year: 2025
+# Wide shot of the 2025 Championship Einstein broadcast (same layout as Newton; points refit from its 3D camera).
+# close-ups start lower). Landmarks marked on 2025new_f1m1 at 60 s.
+view:
+- 0
+- 195
+- 1920
+- 530
+frame_size:
+- 1920
+- 1080
+# REEF centres are the floor point under each REEF (its base's top-rim centre moved down by the base's
+# height in the image); the centre line ends are the barge trusses' feet at the far and near field edges.
+points:
+  # floor landmarks seen through the 3D camera (scripts/floor_from_cam3d.py)
+  corner_blue_yW: [179.7, 320.3]
+  corner_red_yW: [1760.7, 325.2]
+  center_line_yW: [964.6, 322.7]
+  blue_start_line_yW: [855.3, 322.4]
+  red_start_line_yW: [1074.2, 323.0]
+  blue_reef_center: [446.4, 456.9]
+  red_reef_center: [1478.3, 461.4]
+reference: configs/events/2025cmptx_ref.jpg
+# Same broadcast graphics package as 2025casj (playoff names replace team logos, numbers sit in place).
+overlay:
+  timer:
+  - 888
+  - 66
+  - 143
+  - 55
+  blue_score:
+  - 775
+  - 63
+  - 111
+  - 62
+  red_score:
+  - 1033
+  - 63
+  - 112
+  - 62
+  frame_size:
+  - 1920
+  - 1080
+  counters:
+    blue_algae: [230, 78, 56, 34]
+    red_algae: [1636, 78, 56, 34]
+aux_watch:
+  blue_reef: [320, 760, 660, 1080]
+  red_reef: [1280, 760, 1610, 1080]
+aux_views:
+  blue_reef: [0, 735, 960, 345]
+  red_reef: [965, 735, 955, 345]

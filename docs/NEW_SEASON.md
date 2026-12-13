@@ -140,3 +140,22 @@ the 2025 plugin grew them late, on top of older logic that did worse.
 - **Build the benchmark in week 1.** `scripts/bench2025.py` is the pattern: read the scoring
   locations with the score hidden and compare with FMS; use scout sheets only in cells where the
   scouts' sum equals the FMS count. Without it, constants get tuned to noise.
+- **A new detector needs a fresh end-to-end run of last season before it ships.** December 2026: the
+  YOLO26-L detector was judged on 2026 hand-tracked matches and only two 2025 matches. On 2025 it often
+  boxes a robot's tall side (an elevator panel) as well as the whole robot; the tracker, written around
+  the old detector, saw two robots 0.3 m apart, cut both tracks every frame, and a robot scoring at the
+  REEF vanished for 17 s (2025casj qm58). The benchmark on saved results could not see it: it re-scores
+  tracks saved before the change. Rule: anything that changes what the video pass produces gets a fresh
+  run on a fixed set of last season's matches, with and without the change, compared play by play.
+  The fix (`drop_part_boxes`): a thin box standing on the same floor line as a robot's box, mostly
+  inside it, is part of that robot. 20 casj matches processed fresh: coral 91.8% (saved) -> 93.3%.
+- **Filling a track's gaps from leftover boxes must obey the floor.** `RobotTracker.recover` once moved
+  a robot 3 m through the REEF onto faint boxes 0.7 m from a teammate, and that teammate's coral went
+  to it (2025casj qm2). A leftover box within a robot's width (0.9 m) of another tracked robot is that
+  robot's, and a step that crosses a solid element is as long as the way round it.
+- **Set up each new event fully before trusting its credit.** Einstein 2025 first ran with only the
+  wide camera: no close-up REEF cameras means no branch-level credit, and every coral fell to whoever
+  lingered at the REEF. Checklist: wide camera from tags (place the unread far tags by hand); each
+  close-up camera, where only far tags are readable include REEF tags placed by hand (two far tags
+  cannot tell a far long lens from a near wide one: the first Einstein solve put a BARGE-mounted
+  camera 13 m away); run the branch classifier (casj's model read Einstein's end state 71/72 right).

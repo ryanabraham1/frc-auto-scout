@@ -40,3 +40,31 @@ def test_saved_tracks_move_to_the_events_current_depth(monkeypatch):
     d = [np.hypot(a[1] - b[1], a[2] - b[2]) for a, b in zip(rows["blue0"], moved["blue0"])]
     assert np.allclose(d, 0.3) and moved["blue0"][0][3:] == (True, None)
     assert trk.at_event_depth(rows, "2025casj", had=0.4) is rows  # already there: untouched
+
+
+def test_a_thin_box_on_a_robots_side_is_part_of_it():
+    # 2025casj qm58: a robot's full box and a thin box around its tall side panel, standing on the same line.
+    # As two robots 0.3 m apart they cut each other's tracklets every frame and the robot vanished.
+    from autoscout.vision.detect import Det
+    from autoscout.vision.tracker import drop_part_boxes
+
+    full = Det(591, 339, 690, 437, 0.68, "blue")
+    side = Det(654, 328, 690, 439, 0.26, "blue")
+    assert drop_part_boxes([full, side]) == [full]
+    # a robot beside it, or one further back (standing higher in the shot), is its own robot
+    beside = Det(700, 340, 795, 438, 0.6, "blue")
+    behind = Det(640, 300, 680, 380, 0.5, "blue")
+    assert drop_part_boxes([full, beside, behind]) == [full, beside, behind]
+
+
+def test_gap_fill_goes_round_a_reef_not_through_it():
+    # 2025casj qm2: faint boxes beside 1323 filled 751's gap as if 751 drove 3 m through the REEF and back
+    from types import SimpleNamespace
+
+    from autoscout.vision.tracker import RobotTracker
+
+    trk = SimpleNamespace(fm=SimpleNamespace(elements={"reef": {"solid": True, "radius": 0.9, "center": (4.5, 4.0)}}))
+    way = RobotTracker._way_round.__get__(trk)
+    assert way((2.0, 1.0), (2.0, 2.0)) == 1.0  # clear of the REEF: straight
+    straight = float(np.hypot(5.7 - 3.9, 5.4 - 2.8))
+    assert way((5.7, 5.4), (3.9, 2.8)) > straight + 0.5  # across it: the way round

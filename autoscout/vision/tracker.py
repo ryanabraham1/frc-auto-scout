@@ -63,6 +63,7 @@ ANCHOR_COST = 10.0  # cost per unit of clear bumper read for labelling that trac
 NOT_ROBOT = 0  # manual label: the tracklet is not a robot (a person, a cart...)
 NEAR = 0.8  # m: two robots this close can be confused, so their tracklets are cut
 PART_HEIGHT, PART_BOTTOM = 0.6, 0.25  # a box under this share of a robot's height, this near its bottom, is its bumpers
+PART_WIDTH, PART_INSIDE = 0.6, 0.8  # a box this much narrower, standing on the same line and this much inside, is its side
 LINK_GAP = 0.3  # s: longest miss a tracklet continues across
 # Track-guided detection: the detector runs at a low threshold, and a detection below STRONG_CONF
 # extends a robot already tracked, where its motion says it should be (half hidden behind a ramp,
@@ -89,7 +90,11 @@ CLOSEUP_MARGIN = 0.3  # m outside the field a close-up camera's robot may map to
 # to track on their own are a robot when they lead from where it was lost to where it was found again.
 RECOVER_MIN = 3  # boxes that make a recovered stretch
 RECOVER_LOOK = 5.0  # s: longest stretch with no box at all inside a recovered path
-RECOVER_CLEAR = 0.7  # m: a box this close to another tracked robot is that robot's
+RECOVER_CLEAR = 0.9  # m, a robot's width: a box this close to another tracked robot is that robot's (two robots cannot stand closer)
+RECOVER = True  # fill the holes in a team's sightings from leftover boxes at all
+RECOVER_SPEED = None  # m/s a robot drives between two leftover boxes (None: LINK_SPEED)
+RECOVER_AROUND = True  # a step across a solid element is as long as the way round it
+ROBOT_HALF = 0.45  # m: half a robot with bumpers, the room it needs beside a solid element
 FAINT_SIZE = (0.6, 1.6)  # a faint box must be about as big as the robot's own boxes either side of the gap
 RECOVER_STEP = 0.35  # m a box may jump between frames, on top of driving
 ON_INSET = 0.1  # m inside a tall element's outline the ray through a box's bottom must pass to be on it
@@ -1052,7 +1057,7 @@ class RobotTracker:
         of every other tracked robot, are that robot. Each stretch becomes a tracklet of its team. Tracklets
         the labelling left without a team offer their boxes too. Returns the boxes adopted."""
         chains = getattr(self, "chains", None)
-        if not chains:
+        if not chains or not RECOVER:
             return 0
         placed = {(o[0], o[1], o[2]) for tr in self.done + self.active if tr.team is not None for o in tr.obs}
         pool = [c for c in self.spare if (c[0], c[1], c[2]) not in placed]
@@ -1108,7 +1113,7 @@ class RobotTracker:
                 if any(tm != team and np.hypot(c[1] - x, c[2] - y) < RECOVER_CLEAR for x, y, tm in others.get(c[0], ())):
                     continue
                 cand.append(i)
-            path = self._bridge(a, b, [pool[i] for i in cand])
+            path = self._bridge(a, b, [pool[i] for i in cand], self._way_round if RECOVER_AROUND and self.fm is not None else None)
             if len(path) < (1 if gap <= RECOVER_SHORT else RECOVER_MIN):
                 continue
             tr = Tracklet(self._next, recovered=True, team=team)
@@ -1129,8 +1134,24 @@ class RobotTracker:
         ppm = max(float(self.cal.px_per_meter(((box[0] + box[2]) / 2, box[3]))), 1e-3) if self.cal is not None else 1.0
         return (box[2] - box[0]) / ppm, (box[3] - box[1]) / ppm
 
+    def _way_round(self, p, q) -> float:
+        """Metres from p to q on the floor: straight, or round the solid element (a REEF) in between."""
+        p, q = np.asarray(p, float), np.asarray(q, float)
+        d = float(np.linalg.norm(q - p))
+        for e in self.fm.elements.values():
+            if not (e.get("solid") and "radius" in e) or d < 1e-6:
+                continue
+            c = np.asarray(e["center"], float)
+            u = (q - p) / d
+            along = float(np.clip((c - p) @ u, 0.0, d))
+            if np.linalg.norm(p + along * u - c) >= e["radius"]:
+                continue
+            side = np.array([-u[1], u[0]]) * (e["radius"] + ROBOT_HALF)
+            return min(float(np.linalg.norm(w - p) + np.linalg.norm(q - w)) for w in (c + side, c - side))
+        return d
+
     @staticmethod
-    def _bridge(start, end, cand: list) -> list[int]:
+    def _bridge(start, end, cand: list, way=None) -> list[int]:
         """Indices of the boxes in `cand` (time order) on the best drivable path from observation `start`
         to observation `end`: most boxes, least jumping about. Empty when no path uses any."""
         if not cand:
@@ -1141,8 +1162,8 @@ class RobotTracker:
             if dt <= 1e-6:
                 return None
             slack = sum(range_slack_m(c) for c in (p, q))
-            reach = RECOVER_STEP + slack + LINK_SPEED * dt
-            dist = float(np.hypot(q[1] - p[1], q[2] - p[2]))
+            reach = RECOVER_STEP + slack + (RECOVER_SPEED or LINK_SPEED) * dt
+            dist = float(np.hypot(q[1] - p[1], q[2] - p[2])) if way is None else way(p[1:3], q[1:3])
             return None if dist > reach else 0.5 * (dist / reach) ** 2 + 0.02 * (dt / 0.1 - 1.0)
 
         n = len(cand)
@@ -1263,12 +1284,17 @@ class RobotTracker:
 
 
 def drop_part_boxes(dets: list[Det]) -> list[Det]:
-    """Remove boxes around just the bottom of a robot that has its own full box (the detector often boxes
-    the bumpers as well). The two share a foot point, so as "two robots" closer than NEAR they would cut
+    """Remove boxes around just part of a robot that has its own full box (the detector often boxes the
+    bumpers as well, and a newer one sometimes a tall side mechanism). The two share a foot point, so as "two robots" closer than NEAR they would cut
     each other's tracklets every frame, and a robot in plain view would vanish from its track."""
     def part_of(s: Det, f: Det) -> bool:
-        return (s.alliance == f.alliance and s.h < PART_HEIGHT * f.h and f.x0 <= (s.x0 + s.x1) / 2 <= f.x1
-                and abs(s.y1 - f.y1) < PART_BOTTOM * f.h)
+        if s.alliance != f.alliance or abs(s.y1 - f.y1) >= PART_BOTTOM * f.h:
+            return False
+        if s.h < PART_HEIGHT * f.h and f.x0 <= (s.x0 + s.x1) / 2 <= f.x1:
+            return True  # its bumpers
+        # its side (a mechanism, a panel): a robot hidden behind another stands higher in the shot, not on the same line
+        inside = max(0.0, min(s.x1, f.x1) - max(s.x0, f.x0))
+        return s.w < PART_WIDTH * f.w and inside >= PART_INSIDE * s.w
 
     return [d for d in dets if not any(part_of(d, f) for f in dets if f is not d)]
 

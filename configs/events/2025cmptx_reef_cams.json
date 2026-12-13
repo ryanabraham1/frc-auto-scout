@@ -1,0 +1,45 @@
+{
+ "note": "REEF close-ups in the 2025 Einstein broadcast, panel pixels with panel origin. Two far tags alone cannot tell a far long lens from a near wide one, so blue was fitted to the centres of tags 12, 13, 20, 22 clicked by hand (1.3-3.2 px; camera low at the BARGE), and red is blue mirrored through the field centre, nudged to tags 1, 2.",
+ "blue": {
+  "f": 598.211990007537,
+  "rvec": [
+   1.3487490036495122,
+   1.3550187716538036,
+   -1.1130160002507143
+  ],
+  "tvec": [
+   -4.012786677836541,
+   0.2922057817101783,
+   8.445067935633773
+  ],
+  "size": [
+   960,
+   345
+  ],
+  "origin": [
+   0,
+   735
+  ]
+ },
+ "red": {
+  "f": 598.211990007537,
+  "rvec": [
+   1.360583663397481,
+   -1.3588023830262626,
+   1.1304410931302653
+  ],
+  "tvec": [
+   4.048463601589555,
+   3.807437808712474,
+   -9.149835060030146
+  ],
+  "size": [
+   955,
+   345
+  ],
+  "origin": [
+   965,
+   735
+  ]
+ }
+}
