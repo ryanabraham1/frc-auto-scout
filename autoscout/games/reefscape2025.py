@@ -46,6 +46,12 @@ LIFT_BOOST = 3.0  # coral credit multiplier per unit of elevator lift (box talle
 CONF_WEIGHT = True  # weigh each action's credit by how much the video says about it
 CONF_REF = {"reef": 1.5, "net": 1.0, "processor": 1.0}  # evidence (s at the element / closeness) = full confidence
 ALGAE_CREDIT = "near"  # "near": closeness + seen launches | "dwell": time at the element like coral
+ALGAE_HOLD = True  # NET shooters from who was seen holding an algae up and let go of it beside the BARGE
+HOLD_NET_NEAR = 3.0  # m from the BARGE's centre line, on the shooter's own side, a NET shot is released within
+HOLD_NET_AT = 1.5  # m: shots are taken right at the BARGE; a release farther out costs this much more to pair...
+HOLD_FAR_COST = 1.0  # ...per m (pairing costs are seconds off the usual post delay)
+ALGAE_RADIUS = 0.205  # m (16 in ball)
+NET_BOX = ((8.774 - .35, 0.2, 1.9), (8.774 + .35, 7.85, 2.8))  # where scored algae rest: a piece there is not held
 COAST_MIN_SEEN = 3  # sightings in the seconds before a coast needed for it to count
 STALE_S = 3.0  # s a coasting (unseen) position stays usable after a sighting (a robot lost behind a REEF is usually still there)
 PLACE_MIN = 0.3  # a placement only credits robots near its spot (best robot's weight at least this)
@@ -195,6 +201,7 @@ class Reefscape2025(GamePlugin):
     detector_ensemble = False
     static_frac = 0.5
     launch_pieces = {"algae": ((78, 60, 80), (100, 255, 255))}
+    hold_pieces = {"algae": ((78, 60, 80), (100, 255, 255), ALGAE_RADIUS)}  # vision/held_pieces.py
     measure_reach = True  # L2-L4 coral means lifting a mechanism: who reached up before a score
     aux_every = 0.25  # the reef close-ups see robots the wide shot loses behind the REEF: read and track them often
     watch_elements = ("blue_reef", "red_reef")  # coral placed on the reefs (vision/element_changes.py)
@@ -810,7 +817,8 @@ class Reefscape2025(GamePlugin):
             for c, p in enumerate(pls):
                 lag = actions[i]["t"] - p["t"]
                 if PLACE_WINDOW[0] <= lag <= PLACE_WINDOW[1] + late:
-                    cost[r, c] = abs(min(lag, PLACE_WINDOW[1]) - PLACE_LAG) + NODE_LAG_COST * max(lag - PLACE_WINDOW[1], 0.0)
+                    cost[r, c] = (abs(min(lag, PLACE_WINDOW[1]) - PLACE_LAG) + NODE_LAG_COST * max(lag - PLACE_WINDOW[1], 0.0)
+                                  + p.get("cost", 0.0))
                     d = level_px(p, actions[i]["cat"]) if level_px else None
                     if d is not None and d > LEVEL_PX_MAX * FACE_PX_REF:
                         # Nowhere near that level's branch tips (often a robot moving at the REEF's base,
@@ -1300,7 +1308,7 @@ class Reefscape2025(GamePlugin):
                 # A visible placement supplies direct scorer evidence. Event OPR
                 # may break weak ties, but cannot overturn a clear observed placement.
                 strength = float(np.clip((p.max() - 1 / nt) / (1 - 1 / nt), 0, 1)) if nt > 1 else 1.0
-                exponent = 1 - strength if "placed" in A or "launched" in A else 1.0
+                exponent = 1 - strength if "placed" in A or "launched" in A or "released" in A else 1.0
                 p = p * np.array([prior.get(tm, {}).get(A["cat"], 1.0) for tm in teams]) ** exponent
                 p = p / p.sum() if p.sum() > 0 else np.full(nt, 1 / nt)
             lik[i] = 0.98 * p + 0.02 / nt  # nothing is ever certain
@@ -1362,9 +1370,53 @@ class Reefscape2025(GamePlugin):
                 post[i] = .85 * direct + .15 * lik[i]
         return [{tm: float(post[i, k]) for k, tm in enumerate(teams)} for i in range(len(actions))]
 
+    def algae_releases(self, ctx: MatchContext) -> list[dict] | None:
+        """Every time a robot was seen holding an algae up and then without it ([{t, slot, x, y}]), from
+        the round pieces the wide shot saw and the robots' floor spots (vision/held_pieces.py). None: no
+        piece sightings or no solved 3D camera for this match."""
+        if getattr(ctx, "_algae_releases", None) is not None:
+            return ctx._algae_releases
+        from ..vision import held_pieces
+
+        balls, cam = (getattr(ctx, "balls", None) or {}).get("algae"), getattr(ctx, "cam3d", None)
+        if balls is None or cam is None or not len(balls):
+            return None
+        out = []
+        for slot, samples in held_pieces.holding(cam, balls, ctx.tracks, ALGAE_RADIUS, exclude=[NET_BOX]).items():
+            for t_first, t_last in held_pieces.releases(samples):
+                r = ctx.robot_at(slot, t_last)
+                if r is not None:
+                    out.append({"t": t_last, "slot": slot, "x": float(r[0]), "y": float(r[1]), "held": t_last - t_first})
+        ctx._algae_releases = sorted(out, key=lambda e: e["t"])
+        return ctx._algae_releases
+
     def _match_algae(self, ctx: MatchContext, alliance: str, actions: list[dict]) -> None:
-        """Use each observed net shot for one decoded net score, never a processor."""
+        """Use each observed net shot for one decoded net score, never a processor. A shot is a robot that
+        let go of the algae it held up beside its side of the BARGE; without piece sightings, an algae
+        seen flying from a robot."""
         teams = list(ctx.match.teams(alliance))
+        released = self.algae_releases(ctx) if ALGAE_HOLD else None
+        if released is not None:
+            mid = self.field.length / 2
+            candidates = []
+            for e in released:
+                if not e["slot"].startswith(alliance) or (e["x"] < mid) != (alliance == "blue"):
+                    continue
+                if abs(e["x"] - mid) > HOLD_NET_NEAR:
+                    continue
+                team = ctx.team_at(e["slot"], e["t"])
+                if team in teams:
+                    far = max(0.0, abs(e["x"] - mid) - HOLD_NET_AT)
+                    candidates.append({"t": e["t"], "team": team, "launch": None, "cost": HOLD_FAR_COST * far})
+            idx = [i for i, action in enumerate(actions) if action["cat"] == "net"]
+            for i, shot in self._pair(actions, idx, candidates, late=NET_LAG_MAX):
+                A, team = actions[i], shot["team"]
+                base = A["p"] or {tm: 1 / len(teams) for tm in teams}
+                A["p"] = {tm: .15 * base.get(tm, 0) + .85 * (tm == team) for tm in teams}
+                A["conf"] = 1.0
+                A["t_place"] = shot["t"]
+                A["released"] = {"t": round(shot["t"], 2), "team": team}
+            return
         candidates = []
         for L in ctx.launches.get("algae", []):
             slot, distance = self.attribute_launch(ctx, L, alliances=(alliance,))
@@ -1487,6 +1539,7 @@ class Reefscape2025(GamePlugin):
                            "shares": {str(k): round(v, 2) for k, v in cr.items() if v >= 0.01},
                            "likelihood": {str(k): round(v, 2) for k, v in A["p"].items() if v >= 0.01},
                            **({"launched": A["launched"]} if "launched" in A else {}),
+                           **({"released": A["released"]} if "released" in A else {}),
                            **({"node": A["node"]} if "node" in A else {}),
                            **({"placed": A["placed"], "placed_views": A["placed_views"]} if "placed" in A else {})})
 

@@ -174,3 +174,20 @@ the 2025 plugin grew them late, on top of older logic that did worse.
 - **Protect fast cycles.** The combined 2025 version uses a soft spacing preference for ambiguous
   actions. A clear branch observation overrides it. The new season template places no limit on
   consecutive scores by the same robot. See the [combined benchmark](2025_BENCHMARK.md#2025-branch-attribution-comparison-december-12).
+- **Credit a shot to the robot that let go of the piece, not to whoever stood closest.** Einstein 2025
+  F1: three blue robots each raised an algae at the BARGE and shot within 0.6 s; the three NET scores
+  posted 1-3 s later (people tap them in, sometimes two at once) and proximity gave all three to one
+  robot. The old launch detector (new pixels minus the last frame) missed most NET flights: a big
+  ball near the camera moves less than its own width per frame, so its pixels cancel out. What works
+  (`vision/held_pieces.py`): sample round pieces of the piece's colour at the robot rate, drop
+  scenery (teal that stays put 5 s: the crowd's shirts, pieces on the REEF, pieces already in the
+  NET, and anything inside the goal's 3D box), give each blob to the one robot whose 3D vertical
+  line it sits on at the right size for that robot's depth (pieces and robots pair one to one: a
+  robot controls one piece), and call a robot empty only when nothing at all sits on its line, so an
+  unsure frame is never read as a release. A release is the last sighting holding a piece up (>= 1
+  m) before being seen without it; NET posts pair one to one with releases beside the BARGE.
+  Einstein: 17 of 18 NET posts paired with a release, the first volley one each; casj NET agreement
+  with scouts 66% -> 69%, no alliance worse. Lessons for a 2027 shooting game: a held piece is easy
+  to see and robots are tracked, so possession is cheap evidence; the crowd and pieces at rest must
+  be scenery; never turn "can't tell" into "empty". Still open: human players also score in the NET
+  (about a quarter of casj's NET points scouts give to no robot): those need their own detection.

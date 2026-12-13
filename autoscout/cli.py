@@ -214,6 +214,19 @@ def cmd_lift(a):
         print("lift", k, sum(len(v) for v in r.get("lift_obs", {}).values()), "samples", flush=True)
 
 
+def cmd_hold(a):
+    from . import db
+    from .pipeline import RESULTS_DIR, hold_pass
+
+    con = db.connect()
+    keys = [a.key] if "_" in a.key else [r["match_key"] for r in con.execute(
+        "SELECT match_key FROM matches WHERE event_key=? AND status='done'", (a.key,))]
+    for k in keys:
+        r = hold_pass(k)
+        db.save_result(con, r, str(RESULTS_DIR / f"{k}.json"))
+        print("hold", k, sum(e.get("kind") == "net" and "released" in e for e in r.get("events", [])), "NET shots seen", flush=True)
+
+
 def cmd_calibrate_cams(a):
     from .pipeline import calibrate_closeups
 
@@ -398,6 +411,8 @@ def main(argv=None):
     s.add_argument("key"); s.set_defaults(f=cmd_coral)
     s = sub.add_parser("lift-pass", help="measure robots' elevator/arm reach above the chassis in saved matches")
     s.add_argument("key"); s.set_defaults(f=cmd_lift)
+    s = sub.add_parser("hold-pass", help="find the pieces robots hold (who shot each NET algae) in saved matches")
+    s.add_argument("key"); s.set_defaults(f=cmd_hold)
     s = sub.add_parser("calibrate-cams", help="fit the close-up cameras from robots seen in them and the wide shot")
     s.add_argument("event_key"); s.set_defaults(f=cmd_calibrate_cams)
     s = sub.add_parser("recollect", help="re-collect airborne-piece blobs from video (no robot detection)")

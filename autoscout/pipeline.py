@@ -323,6 +323,10 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
                  for name, (lo, hi) in plugin.launch_pieces.items()}
     for L in launchers.values():
         L.online = opts.debug_video
+    from .vision.held_pieces import BallFinder
+
+    # round pieces in view, sampled with the robots: who holds one is worked out after tracking
+    finders = {name: BallFinder(lo, hi, robot_hz) for name, (lo, hi, _) in plugin.hold_pieces.items()}
     tracker = RobotTracker(cal, fm, {"red": m.red, "blue": m.blue})
     evidence = IdentityEvidence()
     # from a few seconds before AUTO: robots sit still in their start positions, the easiest moment to
@@ -468,6 +472,8 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
             for name, L in launchers.items():
                 (L if line is None else steps[name]).step(t, lv)
             if (i * launch_step) % robot_every < launch_step:
+                for finder in finders.values():
+                    finder.step(t, frame)
                 if line is None:
                     seen = None
                     if closeups is not None:
@@ -502,6 +508,9 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     blobs = {k: np.array(L.blobs, dtype=np.float32).reshape(-1, 6) for k, L in launchers.items()}
     np.savez_compressed(RESULTS_DIR / f"{match_key}_blobs.npz", **blobs, view=np.array(lview))
+    balls = {k: f.array() for k, f in finders.items()}
+    if balls:
+        np.savez_compressed(RESULTS_DIR / f"{match_key}_balls.npz", **balls)
     if line is not None:
         line.launches.wait()
     launches = {}
@@ -561,6 +570,7 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     ctx.aux_reads = aux_reads
     ctx.aux_boxes = aux_boxes
     ctx.blobs, ctx.blob_view = blobs, tuple(lview)
+    ctx.balls = balls
     ctx.element_changes = watcher.changes() if watcher is not None else []
     ctx.coral_changes = (coral_job.result() if coral_job else
                          _coral_changes(match_key, m.event_key, plugin.year, video, clock, normalize_aux))
@@ -765,6 +775,10 @@ def reanalyze(match_key: str, tba: TBA | None = None, save: bool = True) -> dict
         z = np.load(bp)
         ctx.blobs = {k: z[k] for k in z.files if k != "view"}
         ctx.blob_view = tuple(int(v) for v in z["view"]) if "view" in z.files else tuple(cal.view)
+    hp = RESULTS_DIR / f"{match_key}_balls.npz"
+    if hp.exists():
+        z = np.load(hp)
+        ctx.balls = {k: z[k] for k in z.files}
     evidence = IdentityEvidence()
     for key, val in old.get("identity_scores", {}).items():
         slot, team = key.split(":")
@@ -1298,6 +1312,28 @@ def lift_pass(match_key: str, video_path: str | None = None) -> dict:
                                                 _scaled_views(base, video) if base else None,
                                                 normalize_aux=old.get("aux_coordinates") == "canonical")
     path.write_text(json.dumps(old, default=_json_default))
+    return reanalyze(match_key)
+
+
+def hold_pass(match_key: str, video_path: str | None = None) -> dict:
+    """Find the round pieces in view (vision/held_pieces.py) for a match processed before that pass, then
+    reanalyze: who held which piece is worked out from them and the saved tracks."""
+    from . import games
+    from .vision.held_pieces import collect
+
+    path = RESULTS_DIR / f"{match_key}.json"
+    old = json.loads(path.read_text())
+    plugin = games.get(old["year"])
+    if not plugin.hold_pieces:
+        return reanalyze(match_key)
+    if video_path is None:
+        video_path = str(next(Path(VIDEO_DIR).glob(f"{old['video']}.*")))
+    video = Video(video_path)
+    clock = old["clock"]
+    t0 = max(0.0, clock["auto_end_vt"] - clock.get("auto_len", 15) - PRE_MATCH_S)
+    balls = {name: collect(video, t0, clock["teleop_end_vt"] + 3.5, lo, hi)
+             for name, (lo, hi, _) in plugin.hold_pieces.items()}
+    np.savez_compressed(RESULTS_DIR / f"{match_key}_balls.npz", **balls)
     return reanalyze(match_key)
 
 

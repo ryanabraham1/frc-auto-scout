@@ -42,6 +42,7 @@ class MatchContext:
     blobs: dict = field(default_factory=dict, repr=False)  # piece -> moving-piece blobs (t, x, y, area, w, h)
     blob_view: tuple | None = None  # image offset of the blob coordinates
     lift_obs: dict = field(default_factory=dict)  # slot -> [[t, reach above the chassis]] (vision/lift.py)
+    balls: dict = field(default_factory=dict, repr=False)  # piece -> [[t, x, y, r]] round pieces seen (vision/held_pieces.py)
     coral_changes: list = field(default_factory=list)  # coral detected resting on a REEF branch (coral_track.py)
     element_changes: list = field(default_factory=list)  # pieces seen appearing on elements (element_changes.py)
     _ts: dict = field(default_factory=dict, repr=False)  # slot -> track times (lookup cache)
@@ -104,6 +105,7 @@ class GamePlugin:
     launch_pieces: dict[str, tuple] = {}  # name -> (hsv_lo, hsv_hi)
     aux_every: float = 1.0  # s between close-up camera reads
     measure_reach: bool = False  # measure robots' elevator/arm reach above the chassis (vision/lift.py)
+    hold_pieces: dict[str, tuple] = {}  # name -> (hsv_lo, hsv_hi, radius m): round pieces robots are seen holding
     watch_elements: tuple[str, ...] = ()  # elements whose placed pieces are watched in the wide shot
     metric_defs: list[dict] = []  # [{"key", "label", "group", "fmt"}]
 
