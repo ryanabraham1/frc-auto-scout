@@ -98,3 +98,41 @@ def test_net_scores_go_to_the_robots_that_let_go_beside_the_barge(monkeypatch):
     winners = [max(A["p"], key=A["p"].get) for A in actions]
     assert sorted(winners) == [1323, 2910, 4272]
     assert all("released" in A for A in actions)
+
+
+def _hp_case(mode, monkeypatch):
+    from collections import defaultdict
+    from types import SimpleNamespace
+
+    from autoscout.games import reefscape2025 as r
+
+    monkeypatch.setattr(r, "HP_NET", mode)
+    plugin = r.Reefscape2025()
+    weights = {ph: defaultdict(lambda: defaultdict(float)) for ph in ("auto", "teleop")}
+    for who in (1, 2):
+        weights["teleop"][who]["net"] = 1.0
+    events = [{"t": 40.0, "alliance": "red", "kind": "processor", "team": 4},
+              # blue: a NET before any red PROCESSOR post (can't be the human player), a robot seen shooting,
+              # and one nobody was seen shooting after the PROCESSOR post
+              {"t": 30.0, "alliance": "blue", "kind": "net", "phase": "teleop", "team": 1, "shares": {"1": .6}, "_w": {1: 1.0}},
+              {"t": 45.0, "alliance": "blue", "kind": "net", "phase": "teleop", "team": 1, "shares": {"1": .9},
+               "released": {"t": 44.0, "team": 1}, "_w": {1: .0}},
+              {"t": 50.0, "alliance": "blue", "kind": "net", "phase": "teleop", "team": 2, "shares": {"2": .5}, "_w": {2: 1.0}}]
+    ctx = SimpleNamespace(match=SimpleNamespace(breakdown={"red": {"wallAlgaeCount": 1}, "blue": {"wallAlgaeCount": 0}}))
+    n = plugin._human_player_net(ctx, events, weights)
+    return n, events, weights
+
+
+def test_the_human_player_throws_only_what_the_other_alliance_processed(monkeypatch):
+    n, events, weights = _hp_case("all", monkeypatch)
+    assert n == {"red": 0, "blue": 1}
+    hp = [e for e in events if e.get("human_player")]
+    # one throw, after the PROCESSOR post, and the NET no robot was seen shooting
+    assert [e["t"] for e in hp] == [50.0] and hp[0]["team"] is None
+    assert weights["teleop"][2]["net"] == 0.0 and weights["teleop"][1]["net"] == 1.0
+    assert not any("_w" in e for e in events)
+
+
+def test_no_human_player_throws_when_switched_off(monkeypatch):
+    n, events, _ = _hp_case("off", monkeypatch)
+    assert n == {"red": 0, "blue": 0} and not any(e.get("human_player") for e in events)

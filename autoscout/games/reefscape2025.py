@@ -50,6 +50,11 @@ ALGAE_HOLD = True  # NET shooters from who was seen holding an algae up and let 
 HOLD_NET_NEAR = 3.0  # m from the BARGE's centre line, on the shooter's own side, a NET shot is released within
 HOLD_NET_AT = 1.5  # m: shots are taken right at the BARGE; a release farther out costs this much more to pair...
 HOLD_FAR_COST = 1.0  # ...per m (pairing costs are seconds off the usual post delay)
+# Algae scored in an alliance's PROCESSOR goes to the other alliance's human player, who throws it into
+# their own NET: those NET points are no robot's. On 20 casj matches the NET points scouts gave to no
+# robot (37 of 70) matched the opponent's PROCESSOR count (35) almost alliance by alliance.
+HP_NET = "all"  # "off" | "unreleased": only NET posts no robot was seen shooting | "all": any, weakest evidence first
+HP_DELAY = 1.0  # s: a thrown algae posts at least this long after the PROCESSOR post that supplied it
 ALGAE_RADIUS = 0.205  # m (16 in ball)
 NET_BOX = ((8.774 - .35, 0.2, 1.9), (8.774 + .35, 7.85, 2.8))  # where scored algae rest: a piece there is not held
 COAST_MIN_SEEN = 3  # sightings in the seconds before a coast needed for it to count
@@ -326,10 +331,13 @@ class Reefscape2025(GamePlugin):
         team_slot = {v: k for k, v in ctx.identity.items()}
         weights = {ph: defaultdict(lambda: defaultdict(float)) for ph in ("auto", "teleop")}
         events = []
+        hp_net = {"red": 0, "blue": 0}
         if ctx.timeline is not None and ctx.clock is not None:
             for a in ("red", "blue"):
                 if DECODE == "joint":
                     self._decode_alliance(ctx, a, teams[a], weights, events)
+                    if a == "blue":
+                        hp_net = self._human_player_net(ctx, events, weights)
                     continue
                 for t, d in ctx.timeline.deltas(a):
                     phase, _ = ctx.match_time(t)
@@ -414,6 +422,8 @@ class Reefscape2025(GamePlugin):
             for ph in ("auto", "teleop"):
                 for cat in CATS:
                     official = counts[ph][cat] if counts else sum(weights[ph][t][cat] for t in teams[a])
+                    if counts and cat == "net" and ph == "teleop":
+                        official = max(0, official - hp_net[a])  # the human player's throws are no robot's
                     w = {t: weights[ph][t][cat] for t in teams[a]}
                     if ph == "auto" and AUTO_SHRINK > 0 and sum(w.values()) > 0:
                         # in AUTO nearly every robot scores its preloaded coral: the video only tilts the split
@@ -430,7 +440,8 @@ class Reefscape2025(GamePlugin):
             explained = sum(sum(weights[ph][t][c] for t in teams[a] for c in CATS) for ph in ("auto", "teleop"))
             off_total = sum(sum(counts[ph].values()) for ph in counts) if counts else None
             alliances[a] = {"official_actions": off_total, "explained_score_events": int(explained),
-                            "coverage": round(explained / off_total, 2) if off_total else None}
+                            "coverage": round(explained / off_total, 2) if off_total else None,
+                            "human_player_net": hp_net[a]}
             for i, team in enumerate(teams[a]):
                 st = i + 1
                 leave = bd[a].get(f"autoLineRobot{st}") == "Yes" if bd else None
@@ -1533,6 +1544,8 @@ class Reefscape2025(GamePlugin):
             k = A["conf"] if CONF_WEIGHT else 1.0
             for who, share in cr.items():
                 weights[A["phase"]][who][A["cat"]] += share * max(k, 0.05)
+            # kept until the human player's NET throws are picked out (then dropped from the output)
+            given = {"_w": {who: share * max(k, 0.05) for who, share in cr.items()}} if A["cat"] == "net" else {}
             vals = AUTO_VALUES if A["phase"] == "auto" else TELE_VALUES
             events.append({"t": round(A["t"], 2), "alliance": a, "phase": A["phase"], "points": vals[A["cat"]],
                            "jump": A["jump"], "team": max(cr, key=cr.get) if cr else None, "kind": A["cat"],
@@ -1541,7 +1554,55 @@ class Reefscape2025(GamePlugin):
                            **({"launched": A["launched"]} if "launched" in A else {}),
                            **({"released": A["released"]} if "released" in A else {}),
                            **({"node": A["node"]} if "node" in A else {}),
-                           **({"placed": A["placed"], "placed_views": A["placed_views"]} if "placed" in A else {})})
+                           **({"placed": A["placed"], "placed_views": A["placed_views"]} if "placed" in A else {}),
+                           **given})
+
+    def _human_player_net(self, ctx: MatchContext, events: list, weights) -> dict[str, int]:
+        """Mark the NET posts each alliance's human player threw (no robot's), take their credit back from
+        the robots, and say how many per alliance. The human player only gets algae the other alliance put
+        in its PROCESSOR, so at most that many, each posting after a PROCESSOR post that supplied it;
+        NET posts no robot was seen letting go of an algae for go first."""
+        bd = ctx.match.breakdown or {}
+        out = {}
+        for a, b in (("red", "blue"), ("blue", "red")):
+            out[a] = 0
+            if HP_NET == "off":
+                continue
+            supply = sorted(e["t"] for e in events if e.get("alliance") == b and e.get("kind") == "processor")
+            if bd.get(b):
+                supply = supply[:bd[b].get("wallAlgaeCount", len(supply))]
+            nets = [e for e in events if e.get("alliance") == a and e.get("kind") == "net"]
+            if not supply or not nets:
+                continue
+            order = sorted(nets, key=lambda e: ("released" in e or "launched" in e,
+                                                max(e.get("shares", {}).values(), default=0.0), e["t"]))
+            if HP_NET == "unreleased":
+                order = [e for e in order if "released" not in e and "launched" not in e]
+            chosen: list = []
+
+            def feasible(posts):
+                # each throw needs its own earlier PROCESSOR post: match in time order, earliest first
+                free = list(supply)
+                for t in sorted(e["t"] for e in posts):
+                    ok = [x for x in free if x + HP_DELAY <= t]
+                    if not ok:
+                        return False
+                    free.remove(ok[0])
+                return True
+
+            for e in order:
+                if len(chosen) >= len(supply):
+                    break
+                if feasible(chosen + [e]):
+                    chosen.append(e)
+            for e in chosen:
+                for who, w in e.get("_w", {}).items():
+                    weights[e["phase"]][int(who) if not isinstance(who, int) else who]["net"] -= w
+                e.update({"team": None, "shares": {}, "human_player": True})
+            out[a] = len(chosen)
+        for e in events:
+            e.pop("_w", None)
+        return out
 
     @staticmethod
     def official_tokens(bd_a: dict, counts: dict) -> tuple[dict[str, int], int]:

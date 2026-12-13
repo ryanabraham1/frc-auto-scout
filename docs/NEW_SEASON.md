@@ -189,5 +189,12 @@ the 2025 plugin grew them late, on top of older logic that did worse.
   Einstein: 17 of 18 NET posts paired with a release, the first volley one each; casj NET agreement
   with scouts 66% -> 69%, no alliance worse. Lessons for a 2027 shooting game: a held piece is easy
   to see and robots are tracked, so possession is cheap evidence; the crowd and pieces at rest must
-  be scenery; never turn "can't tell" into "empty". Still open: human players also score in the NET
-  (about a quarter of casj's NET points scouts give to no robot): those need their own detection.
+  be scenery; never turn "can't tell" into "empty".
+- **Know every way a goal can be scored, and who can't have done it.** Half of casj's NET points (37 of
+  70 by scout sheets) were human players throwing the algae the other alliance put in its PROCESSOR,
+  and every one was credited to a robot. The rule caps it: a human player throws at most what the
+  opponent processed, each after the PROCESSOR post that supplied it. Up to that many NET posts per
+  alliance, those no robot was seen shooting first, are the human player's and come off the robots.
+  casj robot NET counts vs scouts: absolute error 50 (proximity) -> 46 (releases) -> 19 (and human
+  player). Read the manual for non-robot scorers (human players, auto-dispensed pieces) before
+  splitting any official count among robots.
