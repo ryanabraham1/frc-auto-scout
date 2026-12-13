@@ -117,11 +117,22 @@ def test_simultaneous_coral_credit_is_invariant_to_action_order():
         assert got[k] == pytest.approx(expected[i])
 
 
-def test_simultaneous_coral_respects_single_piece_capacity():
+def test_simultaneous_coral_respects_single_piece_capacity(monkeypatch):
+    from autoscout.games import reefscape2025
+
+    monkeypatch.setattr(reefscape2025, "REFRACTORY_COST", 1.0)  # the spacing rule, when switched on
     actions = [{"t": 10., "cat": "L4", "piece": "coral", "p": {1: .6, 2: .4}} for _ in range(3)]
     credits = Reefscape2025.assign_actions(actions, [1, 2])
     assert all(c == pytest.approx(credits[0]) for c in credits)
     assert credits[0][1] < .58  # repeated ownership is penalized symmetrically
+
+
+def test_a_fast_cycler_is_not_argued_out_of_quick_coral():
+    # off by default: robots place coral under 2 s apart; the evidence for each piece decides
+    actions = [{"t": 10., "cat": "L4", "piece": "coral", "p": {1: .9, 2: .1}},
+               {"t": 11., "cat": "L4", "piece": "coral", "p": {1: .9, 2: .1}}]
+    credits = Reefscape2025.assign_actions(actions, [1, 2])
+    assert all(c[1] > .85 for c in credits)
 
 
 def test_clear_placement_wins_over_event_prior():

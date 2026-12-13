@@ -159,3 +159,14 @@ the 2025 plugin grew them late, on top of older logic that did worse.
   close-up camera, where only far tags are readable include REEF tags placed by hand (two far tags
   cannot tell a far long lens from a near wide one: the first Einstein solve put a BARGE-mounted
   camera 13 m away); run the branch classifier (casj's model read Einstein's end state 71/72 right).
+- **Audit every scored piece, not just the ones scouts confirm.** For each L2-L4 coral: was its branch
+  seen filling, and was exactly one robot at that branch then? On 20 casj matches 88% were clean; on
+  Einstein F1 (fast cycling) only 64%. The biggest gap was robots scoring on the far side of the REEF:
+  hidden from the wide shot, they had no box, so "who stood at the branch" found nobody and the coral
+  went to a robot in view. The tracker already holds a hidden robot where it vanished; that held
+  position now counts at the branch, but only when no robot is seen there (a seen robot outranks an
+  assumed one: letting them compete cost casj 0.8%). A coral first seen after its robot backed away
+  goes to the last robot at that branch up to 4 s earlier. Einstein clean 64% -> 81%; casj unchanged.
+- **Prefer evidence to spacing rules.** "One robot can't score twice within N s" kept handing a fast
+  cycler's second coral to a partner nearby. It is off (cost 0.6% on casj scout counts, within noise);
+  the evidence at the branch decides.

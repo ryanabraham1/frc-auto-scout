@@ -329,7 +329,10 @@ def test_closeup_trough_change_cannot_consume_a_high_coral_post():
     assert all(p["h"] > .6 for _, p in paired)
 
 
-def test_joint_credit_compares_placement_times_with_estimated_placement_times():
+def test_joint_credit_compares_placement_times_with_estimated_placement_times(monkeypatch):
+    from autoscout.games import reefscape2025
+
+    monkeypatch.setattr(reefscape2025, "REFRACTORY_COST", 1.0)  # the spacing rule, when switched on
     actions = [{"t": 20., "t_place": 17.5, "piece": "coral", "cat": "L3", "p": {1: .95, 2: .05}},
                {"t": 20.2, "piece": "coral", "cat": "L4", "p": {1: .6, 2: .4}}]
     credit = Reefscape2025.assign_actions(actions, [1, 2])

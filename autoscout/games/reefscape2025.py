@@ -29,7 +29,7 @@ CAM_BOOST_AUTO = 3.0  # the same during AUTO
 CAM_BOOST = 0.0  # per unit of reef close-up read confidence (off: hurt coral vs OPR; the close-up still feeds identity and decoding)
 JOINT_CREDIT = True  # credit all of an alliance's actions together (one piece per robot at a time)
 REFRACTORY = 2.0  # s: one robot doesn't score two pieces of the same kind closer together than this (the fastest cyclers place coral under 3 s apart)
-REFRACTORY_COST = 1.0  # objective cost of crediting one robot inside that window anyway (log-likelihood)
+REFRACTORY_COST = 0.0  # objective cost of crediting one robot inside that window anyway (0: off. Fast cyclers place coral under 2 s apart; who stood at the branch decides, not a spacing rule. 1.0 measured +0.6% on 2025casj scout counts, within noise)
 AUTO_SHRINK = 0.0  # pseudo-share each robot gets in splitting AUTO coral before the video's shares
 ELEM_TIME_W = 0.0  # weight of each robot's share of match time at the NET / PROCESSOR in algae credit
 UNSEEN_W = 0.5  # NET credit for a robot not detected around the post (the NET side is a detection blind spot)
@@ -84,6 +84,7 @@ NODE_LAG_MAX, NODE_LAG_COST = 60.0, 0.03  # s a post may trail its coral at all,
 NODE_SCORE_LAG = 1.5  # s before a score at which its coral went on, when the coral itself wasn't timed
 NODE_SPOT_GAIN = 4.0  # how much a robot at a branch's spot argues that this score filled that branch
 NODE_UNSEEN_COST, NODE_LATE_COST, NODE_EARLY_COST = 4.0, 3.0, 6.0  # pairing a score with a branch not seen filling then
+NODE_LOOKBACK = 4.0  # s further back to look for the robot at a branch when nobody stood there as its coral was seen (0: off)
 NODE_SCORE_TRUST = 0.5  # weight of a pairing timed by the score rather than by the coral (a box cut off at the bottom maps too far back)
 # A coral seen landing on a branch with no robot seen at its spot was placed by a robot out of sight
 # (behind the REEF). Partners seen more than NODE_AWAY_M from the spot at that moment did not place it.
@@ -115,6 +116,12 @@ SPOT_ANY_GAP = True  # a classifier-timed branch keeps its own time whichever sc
 SPOT_EARLY_COST = 0.5  # pairing cost per s that a score posts before the classifier saw its branch fill
 
 NODE_CAM = True
+# A robot scoring on the far side of its REEF is hidden from the wide shot, so it has no box there; the
+# tracker holds it where it vanished (behind the REEF) until it reappears. Those held rows say where it
+# stood. Off, a coral placed on a far-side branch found nobody at its spot and went to a robot in view.
+NODE_HIDDEN = True
+NODE_SIGMA_HIDDEN = 0.6  # m: a held position is where the robot's foot was last seen, rougher than a box
+NODE_HIDDEN_NEAR = 2.2  # m from the REEF's centre a held robot must be to count as behind it
 NODE_SIGMA_CAM = 0.6  # m: a close-up position is rougher than a wide-shot one
 NODE_ROBOT_WIDTH = 0.9  # m across a robot with bumpers, for distance from box width
 NODE_CAM_MIN_PX = 60.0  # px: narrower close-up boxes are robots far behind the REEF or cut off by it
@@ -925,6 +932,20 @@ class Reefscape2025(GamePlugin):
 
         seen_at: dict = {}  # robots at each timed node's spot when its coral came to rest (the same whichever score it takes)
 
+        def at_fill(node):
+            """Robots at the branch when its coral was seen there. A coral is often first seen only once the
+            robot that placed it has backed away, so when nobody stood there then, the last robot that did,
+            up to NODE_LOOKBACK earlier, placed it: a coral does not appear on a branch by itself."""
+            t = node["t"]
+            got = at_spot(node, t - NODE_PRE, t + NODE_POST)
+            back = 0.0
+            while max(got[0].values(), default=0.0) < 0.5 and back < NODE_LOOKBACK:
+                back = min(back + 0.5, NODE_LOOKBACK)
+                prev = at_spot(node, t - NODE_PRE - back, t - NODE_PRE - back + 1.0)
+                if max(prev[0].values(), default=0.0) >= 0.5:
+                    got = prev
+            return got
+
         def option(i, node):
             """(cost, time the coral went on, robot fits, timed by the coral itself?) of score i filling node."""
             tj = actions[i]["t"]
@@ -935,7 +956,7 @@ class Reefscape2025(GamePlugin):
                 # or phase). Prefer pairings in time order, but credit by the branch's own moment.
                 key = (node["branch"], node["level"])
                 if key not in seen_at:
-                    seen_at[key] = at_spot(node, node["t"] - NODE_PRE, node["t"] + NODE_POST)
+                    seen_at[key] = at_fill(node)
                 w = seen_at[key][0]
                 cost = (0.5 * abs(min(gap, NODE_GAP[1]) - 1.0) + NODE_LAG_COST * max(gap - NODE_GAP[1], 0.0)
                         + SPOT_EARLY_COST * max(NODE_GAP[0] - gap, 0.0))
@@ -943,7 +964,7 @@ class Reefscape2025(GamePlugin):
             if gap is not None and NODE_GAP[0] <= gap <= NODE_LAG_MAX:
                 key = (node["branch"], node["level"])
                 if key not in seen_at:
-                    seen_at[key] = at_spot(node, node["t"] - NODE_PRE, node["t"] + NODE_POST)
+                    seen_at[key] = at_fill(node)
                 w = seen_at[key][0]
                 # REEF scores are tapped in by people: most post within a second or two, some many seconds
                 # late, a few in a burst at the end. A late post is still that coral's score.
@@ -1068,12 +1089,24 @@ class Reefscape2025(GamePlugin):
                 if np.isfinite(c).all():
                     rows[tm].append((bt, float(c[0]), float(c[1])))
         near = {tm: np.array(sorted(v)).reshape(-1, 3) for tm, v in rows.items()}
+        rows = {tm: [] for tm in teams}
+        if NODE_HIDDEN:
+            rc = np.asarray(self.field.elements[f"{a}_reef"]["center"], float)
+            for slot, tr in ctx.tracks.items():
+                if slot[:-1] != a:
+                    continue
+                for r in tr:
+                    if not r[3] and np.hypot(r[1] - rc[0], r[2] - rc[1]) <= NODE_HIDDEN_NEAR:
+                        tm = ctx.team_at(slot, r[0])
+                        if tm in rows:
+                            rows[tm].append((r[0], float(r[1]), float(r[2])))
+        held = {tm: np.array(sorted(v)).reshape(-1, 3) for tm, v in rows.items()}
 
-        def at(poses, t0, t1):
+        def score(sources, poses, t0, t1):
             w, where = {}, {}
             for tm in teams:
                 best, dmin = 0.0, None
-                for P, sigma in ((centres[tm], NODE_SIGMA), (near[tm], NODE_SIGMA_CAM)):
+                for P, sigma in sources(tm):
                     if not len(P):
                         continue
                     m = (P[:, 0] >= t0) & (P[:, 0] <= t1)
@@ -1083,6 +1116,18 @@ class Reefscape2025(GamePlugin):
                         dmin = d if dmin is None else min(dmin, d)
                 w[tm] = best
                 where[tm] = None if dmin is None else "away" if dmin > NODE_AWAY_M else "at"
+            return w, where
+
+        def at(poses, t0, t1):
+            w, where = score(lambda tm: ((centres[tm], NODE_SIGMA), (near[tm], NODE_SIGMA_CAM)), poses, t0, t1)
+            if max(w.values(), default=0.0) < 0.5 and any(len(h) for h in held.values()):
+                # nobody seen at the branch: a robot the tracker holds behind the REEF may be (a robot seen
+                # there always outranks one only assumed there)
+                hw, hwhere = score(lambda tm: ((held[tm], NODE_SIGMA_HIDDEN),), poses, t0, t1)
+                for tm in teams:
+                    if hw[tm] > w[tm]:
+                        w[tm] = hw[tm]
+                        where[tm] = hwhere[tm] if where[tm] != "at" else "at"
             return w, where
 
         cache[a] = at
