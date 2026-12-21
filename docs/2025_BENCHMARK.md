@@ -284,3 +284,53 @@ patch, and distinguish a reveal from a placement. Keep scoreboard posts separate
 placement times. Use measured robot visits first and predictions as secondary evidence. Retain the
 official target ID and estimate the piece center from field geometry. Do not treat that geometry
 as an independent measurement of a piece's actual orientation.
+
+## Close-up positions, robots side by side and lowered algae, December 21 (credit not measured yet)
+
+These changes were made on a machine without a GPU. The numbers below come from pictures and tracks of
+2025casj, not from this benchmark. Run the comparison at the end of this section before relying on them.
+
+**Robots seen in the REEF close-ups are placed through solved cameras.** Before, a flat floor map placed
+them. The map was fitted to wide-shot positions, and it stopped where the panel's crop did, although the
+picture goes on below it. `scripts/calibrate_fixed_closeups.py` solves both close-ups from the AprilTags in
+them, with one shared lens (left-out tags off by 1.7 px; 4.7 px without a lens). A close-up robot goes from
+that camera to the true floor, and from there through the wide 3D camera onto the wide shot's own map
+(`fusion.SolvedView`). That last step matters because the wide map is right at the REEFs and up to about 2 m
+off in the corners. Skip it and robots count twice: of 644 extra close-up sightings in 48 s of qm11, 214 were
+robots the wide shot had already boxed. With it, 1 of 396 was.
+
+| 108 frames of 11 matches | Before | After |
+| --- | ---: | ---: |
+| Median gap between a robot's close-up and wide positions | 0.57 m | 0.35 m |
+| Gap over 1.6 m, the most a bumper read may be off | 17% | 13% |
+| Close-up boxes tied to one wide-shot robot | 295 | 349 |
+
+**Close-up tracking is therefore on for 2025casj** (`pipeline.MULTICAM`; it needs solved cameras). On those
+48 s, robots were tracked for 84% of the time instead of 74%. It costs detector time on every tracked frame.
+
+**Two robots side by side are cut twice, not on every frame** (`tracker.CUT_PARTNERS`, `CUT_OPPONENTS`). The
+old cuts left one-frame pieces, which the labelling drops. In simulation both robots were lost for about 70%
+of their time together, now for under 1%. For partners, some of what comes back carries the wrong name (14% of
+that time before, 31% now). On the real 48 s the gain was small: 84.1% to 84.9% of robot time.
+
+**A lowered algae is not a release** (`held_pieces.LOWERED`), and **an algae launch that already decided a NET
+post adds no second credit** (`reefscape2025.NET_LAUNCH`). On the same 48 s the first removes 5 of 20
+releases. All 5 were false in the video.
+
+To measure all of it, process matches that nothing was tuned on (qm45 to qm63) with both versions, each into
+its own data folder. In PowerShell, from a checkout of each version (`main` into `data-main`, this one into
+`data-new`):
+
+```
+robocopy data data-new /E /XD videos results
+cmd /c mklink /J data-new\videos data\videos
+$env:AUTOSCOUT_DATA = "data-new"
+.venv\Scripts\python.exe -m autoscout.cli run-event 2025casj --workers 1 --matches qm45,qm46,qm47,qm48,qm49,qm50,qm51,qm52
+.venv\Scripts\python.exe scripts\bench2025.py 2025casj --only scouts,plays,decode,fms --workers 2
+```
+
+The algae rules act on saved results, so one processed folder is enough to compare them:
+`--set autoscout.vision.held_pieces.LOWERED=False` and `--set autoscout.games.reefscape2025.NET_LAUNCH=all`.
+The rest acts while a match is processed. To switch one part off, change its constant and process again:
+`pipeline.MULTICAM`, `pipeline.CLOSEUP_3D`, `pipeline.TALL_CLOSEUPS`, or `tracker.CUT_PARTNERS` and
+`tracker.CUT_OPPONENTS` (`"every"` is the old behaviour).

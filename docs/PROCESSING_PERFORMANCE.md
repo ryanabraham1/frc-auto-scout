@@ -24,6 +24,20 @@ refer to full videos, not saved-tracklet replay.
 * Prepare reach masks and wide-camera alignment alongside tracking. Pack
   the binary masks losslessly until the robot boxes are known. Start the
   coral pass after the tracking frames, while the remaining OCR completes.
+* Read the REEF branches (`branch_scan.scan`) right after the coral pass, on its
+  decoder, while robots are being labelled. Only the robots' covers need the
+  finished tracks, and they are added at the end. This used to run by itself
+  in the analysis stage. On 210 frames of 2025casj_qm11 the output is byte for
+  byte the same. The time saved on a GPU has not been measured: on a 16-thread
+  CPU, reading and cutting the patches took 7 to 8 s a match.
+
+Memory per match: the scan opens no second decoder (about 140 MB each) and starts
+after the frame loop has let go of its frames. The branch model takes 512
+patches at a time instead of 2048 (970 to 273 MB peak on a CPU, same speed and
+numbers). The 14 whole frames sampled at the start (87 MB) are dropped before the
+frame loop. Events with solved close-up cameras, 2025casj among them since
+December 21, load a second copy of the robot detector for the close-ups and run
+it on every tracked frame. `pipeline.MULTICAM = False` turns that off.
 
 To check equivalence, run `python -m scripts.same_results compare BEFORE AFTER 2025casj_qm11`.
 Also compare the two `*_coral.json` and camera-shift files, and the arrays
