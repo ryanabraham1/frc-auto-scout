@@ -517,7 +517,7 @@ class RobotTracker:
         """Bumper reads in calibrated close-up cameras (vision/fusion.py) are reads of the tracklet standing
         at that field point, like a wide-shot bumper read: they label the tracklet, and a tracklet that
         jumped between two robots carries reads of both, so split_conflicts cuts it. Returns reads used."""
-        from .fusion import foot, to_field
+        from .fusion import place
 
         if getattr(self, "calibrated_reads", False):
             return 0  # already in these tracklets' reads (saved tracklets re-labelled)
@@ -527,7 +527,9 @@ class RobotTracker:
             a = self.alliance_of.get(team)
             if a is None or view not in cams:
                 continue
-            p = np.array(to_field(cams[view]["H"], *foot((x0, y0, x1, y1))))
+            p = place(cams[view], (x0, y0, x1, y1))
+            if p is None:
+                continue
             cand = []
             for tr in trs:
                 if not (tr.t0 - 0.3 <= t <= tr.t1 + 0.3) or tr.alliance_frac(a) < 0.5:

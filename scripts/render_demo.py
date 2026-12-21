@@ -98,21 +98,26 @@ aux = r.get("aux_reads", [])
 aux_boxes = sorted(r.get("aux_boxes", []), key=lambda b: b[0])
 aux_bt = np.array([b[0] for b in aux_boxes])
 # close-up camera fusion: where each close-up sighting lands on the field, drawn in the wide shot
-cams_p = Path(f"configs/events/{r['event_key']}_cams.json")
-cams = json.loads(cams_p.read_text()) if cams_p.exists() else {}
 fused_at = []  # (t, wide-shot px, team or None, alliance, fills a gap the wide shot missed)
-if cams and aux_boxes:
+cams = {}
+if aux_boxes:
     from autoscout.field import Calibration
-    from autoscout.vision.fusion import to_field
+    from autoscout.pipeline import closeup_maps
+    from autoscout.vision.fusion import place
 
     c = r["calibration"]
     wcal = Calibration(event_key=r["event_key"], year=r["year"], view=tuple(c["view"]),
                        points={k: tuple(v) for k, v in c["points"].items()})
+    cams = closeup_maps(r["event_key"], wcal)
+if cams:
     # every close-up sighting where the camera puts it (rings) ...
     for bt, view, x0, y0, x1, y1, al, team, conf in aux_boxes:
         if view not in cams:
             continue
-        fx, fy = to_field(cams[view]["H"], (x0 + x1) / 2, y1)
+        spot = place(cams[view], (x0, y0, x1, y1))
+        if spot is None:
+            continue
+        fx, fy = spot
         if -0.3 <= fx <= 17.85 and -0.3 <= fy <= 8.35:
             px = wcal.to_image([(fx, fy)])[0]
             fused_at.append((bt, (float(px[0]), float(px[1])), team, al, False))

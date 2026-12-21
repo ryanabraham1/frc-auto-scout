@@ -39,6 +39,8 @@ AUX_CONF = 0.15  # robot detection threshold in close-up views
 FUSE_CLOSEUPS = True
 FUSED_READ_YEARS = {2026}  # measured on 2026cc only
 CALIBRATED_IDENTITY = True  # close-up bumper reads name the wide-shot robot at the read's field position  # fill wide-shot tracks with robots seen in calibrated close-up cameras
+CLOSEUP_3D = True  # place close-up robots through the solved cameras (fusion.SolvedView) where an event has them, not its fitted homography
+TALL_CLOSEUPS = True  # look for robots down to where a close-up's picture ends, below the panel the REEF is read from
 MULTICAM = True  # track robots through the close-up cameras too (vision/multicam.py)
 PRE_MATCH_S = 4.0  # s tracked before AUTO starts
 TRACKER_EVIDENCE = 8.0  # the tracker labels robots by team, so its station slots are the identity
@@ -343,7 +345,8 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     aux_boxes: list = []
     watcher = element_watcher(cal, fm, plugin, (video.width, video.height), _aux_watch(base_cal, video))
     from .vision.aux_views import AuxViewNormalizer
-    normalize_aux = AuxViewNormalizer(mid, _scaled_views(base_cal, video))
+    robot_views = closeup_rects(base_cal, video)
+    normalize_aux = AuxViewNormalizer(mid, _scaled_views(base_cal, video), {n: r[3] for n, r in (robot_views or {}).items()})
     # robots the wide shot has no box for, seen by the close-up cameras (events with those cameras solved)
     from .vision.multicam import AIM_FRAMES, GHOST_CONF, is_ghost, match_closeups, still_boxes
     grab = lambda s: normalize_aux(f) if (f := video.frame_at(float(s))) is not None else None  # noqa: E731
@@ -353,8 +356,9 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     closeups = None
     if MULTICAM and base_cal.aux_views:
         closeups = match_closeups(
-            m.event_key, _scaled_views(base_cal, video), (video.width, video.height), samples, det, m.year,
-            expected_frames=static.expected_frames, cache=config.DATA_DIR / "cam3d_shift" / f"{match_key}_aims.json", grab=grab)
+            m.event_key, robot_views, (video.width, video.height), samples, det, m.year,
+            expected_frames=static.expected_frames, cache=config.DATA_DIR / "cam3d_shift" / f"{match_key}_aims.json", grab=grab,
+            maps=closeup_maps(m.event_key, cal))
         for name, aims in (closeups.aims if closeups is not None else {}).items():
             if len(aims) > 1:
                 log(f"close-up camera {name} was moved during the match: at " + ", ".join(f"{a['t']:.0f}s" for a in aims[1:]))
@@ -368,10 +372,9 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
             det.replay.prepare(det.model, sample)
         veto.people(sample)
         veto.replay.prepare(veto.model, sample)
-        views = _scaled_views(base_cal, video)
-        auxiliary = _aux_detector() if views else None
+        auxiliary = _aux_detector() if robot_views else None
         if isinstance(auxiliary, RobotDetector):
-            left, top, width, height = next(iter(views.values()))
+            left, top, width, height = next(iter(robot_views.values()))
             pane = np.ascontiguousarray(mid[top:top + height, left:left + width])
             if pane.size:
                 auxiliary(pane, conf=AUX_CONF)
@@ -546,7 +549,7 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
         tracker.embed()
         bank = load_bank(m.event_key, tracker.emb_size())
     tracker.finalize(aux_reads, lambda p, view: fm.dist_to_element(p, view) if view in fm.elements else None,
-                     aux_boxes=aux_boxes, cams=closeup_calibration(m.event_key) if CALIBRATED_IDENTITY else None,
+                     aux_boxes=aux_boxes, cams=closeup_maps(m.event_key, cal) if CALIBRATED_IDENTITY else None,
                      bank=bank, manual=labels)
     _finish_identity(m.event_key, match_key, tracker, labels)
     if m.year in FUSED_READ_YEARS:  # after labelling: these reads repair it, they do not re-solve it
@@ -822,7 +825,7 @@ def relabel(match_key: str, tba: TBA | None = None) -> dict:
               points={k: tuple(v) for k, v in c["points"].items()})
     tracker = RobotTracker.from_dict(json.loads(tp.read_text()), cal=cal, field_model=games.get(old["year"]).field)
     labels = load_labels(match_key)
-    cams = closeup_calibration(old["event_key"]) if CALIBRATED_IDENTITY else {}
+    cams = closeup_maps(old["event_key"], cal) if CALIBRATED_IDENTITY else {}
     if cams and old.get("aux_boxes") and tracker.add_calibrated_reads(old["aux_boxes"], cams):
         tracker.split_conflicts()
     bank = ridge.load(RESULTS_DIR / "ridge", match_key, tracker.all_teams) if tracker.ridge_identity else None
@@ -986,7 +989,7 @@ def _solve_identity(ctx, evidence: IdentityEvidence, m: MatchInfo, clock, ov: di
     read_spans: the tracker's {slot: [[from, to], ...]} when its robot's own number was read."""
     ev = copy.deepcopy(evidence)
     ev.t = None
-    cams = closeup_calibration(m.event_key)
+    cams = closeup_maps(m.event_key, ctx.cal)
     calibrated = {b[1] for b in ctx.aux_boxes} & set(cams)
     if not SLOT_CLOSEUP_EVIDENCE:
         pass
@@ -1099,19 +1102,21 @@ def collect_aux_reads(video: Video, base_cal: Calibration, timeline, teams: dict
     out = []
     from .vision.aux_views import AuxViewNormalizer
     reference_t = clock.teleop_start_vt + 20 if clock and hasattr(clock, "teleop_start_vt") else t0 + 30
+    robot_views = closeup_rects(base_cal, video)
     normalize_aux = AuxViewNormalizer(video.frame_at(reference_t) if len(views) == 2 else None,
-                                      _scaled_views(base_cal, video))
+                                      _scaled_views(base_cal, video), {n: r[3] for n, r in robot_views.items()})
 
     def inspect_frame(t, frame):
         frame = normalize_aux(frame)
         for name, rect in views.items():
             x, y, w, h = [int(v) for v in (rect[0] * sx, rect[1] * sy, rect[2] * sx, rect[3] * sy)]
+            full = robot_views[name][3]  # robots are looked for down to where the picture ends
             if boxes_out is not None or not ocr.has_vision():
                 # robots in the close-up are found with the robot detector and each bumper is scored
                 # against the match's teams (EasyOCR's text finder misses most bumper numbers here).
                 # Asking for boxes takes this path on every platform: Apple Vision reads text, not robots,
                 # and without boxes the close-up lift, tracks and placement credit all go quiet.
-                pane = np.ascontiguousarray(frame[y: y + h, x: x + w])
+                pane = np.ascontiguousarray(frame[y: y + full, x: x + w])
                 if not pane.size:
                     continue
                 # close-ups show robots big and from low down, unlike the wide shot the model learned from:
@@ -1179,10 +1184,18 @@ def closeup_calibration(event_key: str) -> dict:
     return json.loads(p.read_text()) if p.exists() else {}
 
 
+def closeup_maps(event_key: str, cal: Calibration) -> dict:
+    """{view: what places a robot seen in that close-up on the map of a match calibrated by `cal`}: the
+    solved camera (fusion.SolvedView) where the event has one, else the fitted homography."""
+    from .vision.fusion import solved_views
+
+    return {**closeup_calibration(event_key), **(solved_views(event_key, cal) if CLOSEUP_3D else {})}
+
+
 def fuse_closeups(ctx, event_key: str) -> int:
     from .vision.fusion import fuse_tracks
 
-    return fuse_tracks(ctx, closeup_calibration(event_key)) if FUSE_CLOSEUPS else 0
+    return fuse_tracks(ctx, closeup_maps(event_key, ctx.cal)) if FUSE_CLOSEUPS else 0
 
 
 def calibrate_closeups(event_key: str) -> dict:
@@ -1212,6 +1225,23 @@ def _scaled_views(base_cal: Calibration, video: Video) -> dict | None:
         return None
     sx, sy = video.width / base_cal.frame_size[0], video.height / base_cal.frame_size[1]
     return {k: [int(r[0] * sx), int(r[1] * sy), int(r[2] * sx), int(r[3] * sy)] for k, r in base_cal.aux_views.items()}
+
+
+def closeup_rects(base_cal: Calibration, video: Video) -> dict | None:
+    """_scaled_views, each made as tall as the camera's picture (its "region" in <event>_cam3d.json) where
+    that runs on below the panel. The panels stay as they are for everything read off the REEF; robots
+    close to the camera, and the bumpers under them, are in those last rows."""
+    from .vision.camera3d import view_spec
+
+    views = _scaled_views(base_cal, video)
+    if not views or not TALL_CLOSEUPS or (video.width, video.height) != tuple(base_cal.frame_size):
+        return views
+    out = {}
+    for name, (x, y, w, h) in views.items():
+        region = view_spec(base_cal.event_key, name).get("region")
+        fits = region and region[0] <= x and region[1] <= y and region[2] >= x + w
+        out[name] = [x, y, w, max(h, min(int(region[3]), video.height) - y) if fits else h]
+    return out
 
 
 def _aux_watch(base_cal: Calibration, video: Video) -> dict | None:
