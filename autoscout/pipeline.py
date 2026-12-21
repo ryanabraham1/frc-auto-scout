@@ -362,6 +362,7 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
         for name, aims in (closeups.aims if closeups is not None else {}).items():
             if len(aims) > 1:
                 log(f"close-up camera {name} was moved during the match: at " + ", ".join(f"{a['t']:.0f}s" for a in aims[1:]))
+    del samples  # whole frames, 6 MB each: not needed again
     # the panels are looked at while the wide shot is: with their own copy of the model, in their own thread
     own_closeups = closeups is not None and closeups.own_detector()
     early_passes = m.year == 2025 and config.device() == "cuda" and not opts.debug_video
@@ -525,9 +526,10 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
         "; rejected ground-rolling " + ", ".join(f"{k}={L.rejected_ground}" for k, L in launchers.items()))
 
     finish_stage("launch_extraction_and_debug_video")
-    coral_job = None
+    coral_job = branch_job = None
     if early_passes:
         coral_job = work.submit(_coral_changes, match_key, m.event_key, plugin.year, video, clock, normalize_aux)
+        branch_job = work.submit(_scan_branches, match_key, m, clock, video, normalize_aux, coral_job, camera_job)
     # ---- identity ------------------------------------------------------------------------
     # The tracker read bumpers while tracking; close-up reads join them, then every tracklet is
     # labelled with a team and slot "red0" is red's first team (bumper reads decide, not order).
@@ -602,18 +604,14 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     ctx.event_matches = _event_matches(tba, m)
     _attach_3d(ctx, match_key, extra3d, video, camera_job)
     if (m.year == 2025 and getattr(ctx, "coral_obs", None)
-            and not getattr(ctx, "spot_states", None) and SPOTS_NAME == "spots"):
-        from .vision.branch_scan import scan_match
+            and not getattr(ctx, "spot_states", None) and SPOTS_NAME == "spots" and (model := _branch_model(m.event_key))):
+        from .vision import branch_scan
 
-        # Use an event model when available, otherwise the cross-event REEF model.
-        model = config.DATA_DIR / "spot_states" / m.event_key / "all.pt"
-        if not model.exists():
-            model = config.ROOT / "models" / "reef-branches-2025.pt"
-        if model.exists():
-            states = scan_match(ctx, video, normalize_aux, model)
-            if states:
-                ctx.spot_states = states
-                (RESULTS_DIR / f"{match_key}_spots.json").write_text(json.dumps(states))
+        states = (branch_scan.finish(branch_job.result(), ctx.tracks, ctx.aux_boxes) if branch_job is not None else
+                  branch_scan.scan_match(ctx, video, normalize_aux, model))
+        if states:
+            ctx.spot_states = states
+            (RESULTS_DIR / f"{match_key}_spots.json").write_text(json.dumps(states))
     extra3d.pop("video")
     res = plugin.analyze(ctx)
     finish_stage("analysis")
@@ -1260,6 +1258,25 @@ def element_watcher(cal: Calibration, fm, plugin, frame_size, aux_watch: dict | 
         if view in plugin.watch_elements:
             regions[f"{view}@cam"] = (int(x0), int(y0), int(x1), int(y1))
     return ElementWatcher(regions, frame_size) if regions else None
+
+
+def _branch_model(event_key: str) -> Path | None:
+    """The 2025 branch reader: the event's own when there is one, otherwise the cross-event REEF model."""
+    return next((p for p in (config.DATA_DIR / "spot_states" / event_key / "all.pt",
+                             config.ROOT / "models" / "reef-branches-2025.pt") if p.exists()), None)
+
+
+def _scan_branches(match_key, m, clock, video, normalize, coral_job, camera_job):
+    """The part of the branch scan that needs no robots (branch_scan.scan), while they are being labelled.
+    It waits for the coral pass and goes on with that pass's decoder: no second one is held in memory."""
+    from .vision import branch_scan
+
+    coral_job.result()
+    side, model = RESULTS_DIR / f"{match_key}_coral.json", _branch_model(m.event_key)
+    if (model is None or SPOTS_NAME != "spots" or (RESULTS_DIR / f"{match_key}_spots.json").exists()
+            or (camera := camera_job.result()) is None or not side.exists() or not json.loads(side.read_text())):
+        return None
+    return branch_scan.scan(clock.to_dict(), m.event_key, match_key, camera, video, normalize, model)
 
 
 def _coral_changes(match_key: str, event_key: str, year: int, video: Video, clock, normalize) -> list:

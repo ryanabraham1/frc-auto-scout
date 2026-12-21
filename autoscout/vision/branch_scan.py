@@ -1,4 +1,8 @@
-"""Read occupancy of calibrated REEF branches in both broadcast views."""
+"""Read occupancy of calibrated REEF branches in both broadcast views.
+
+Reading the patches needs only the video and the solved cameras. How much of each a robot covers needs the
+finished tracks. So the two are separate steps: a match is read while its robots are still being labelled
+(`scan`), and covers are added after (`with_cover`)."""
 import numpy as np
 
 from . import reef3d, spot_state as S
@@ -39,10 +43,13 @@ class BranchPatches:
                         if reef3d.in_view(v, a, (box[0] + box[2]) / 2, (box[1] + box[3]) / 2):
                             self.spots.append((a, b, level, v, box))
         self.E = np.array([extra(v, lv, a) for a, b, lv, v, _ in self.spots])
-        # robot boxes: wide shot from the tracks, close-up from the close-up detections
-        self.wide_rows = [(row[0], row[4]) for tr in self.r["raw_tracks"].values() for row in tr if row[3] and len(row) > 4 and row[4]]
+        self.robots_from(self.r["raw_tracks"], self.r.get("aux_boxes", []))
+
+    def robots_from(self, tracks: dict, aux_boxes: list) -> None:
+        """Robot boxes: wide shot from the tracks, close-up from the close-up detections."""
+        self.wide_rows = [(row[0], row[4]) for tr in tracks.values() for row in tr if row[3] and len(row) > 4 and row[4]]
         self.wide_t = np.array([w[0] for w in self.wide_rows])
-        self.aux = [(x[0], x[1], x[2:6]) for x in self.r.get("aux_boxes", [])]
+        self.aux = [(x[0], x[1], x[2:6]) for x in aux_boxes]
         self.aux_t = np.array([x[0] for x in self.aux])
 
     def robots(self, t, view, alliance):
@@ -52,43 +59,56 @@ class BranchPatches:
         i = np.flatnonzero(np.abs(self.aux_t - t) < 0.25) if len(self.aux_t) else []
         return [self.aux[k][2] for k in i if self.aux[k][1] == f"{alliance}_reef"]
 
-    def patches(self, frame, t):
+    def crops(self, frame):
         f = self.norm(frame)
-        X = np.stack([S.crop(f, box) for *_, box in self.spots])
+        return np.stack([S.crop(f, box) for *_, box in self.spots])
+
+    def cover(self, t):
         boxes = {(v, a): self.robots(t, v, a) for v in VIEWS for a in ("red", "blue")}
-        cov = np.array([S.covered(box, boxes[v, a]) for a, b, lv, v, box in self.spots], np.float32)
-        return X, cov
+        return np.array([S.covered(box, boxes[v, a]) for a, b, lv, v, box in self.spots], np.float32)
+
+    def patches(self, frame, t):
+        return self.crops(frame), self.cover(t)
 
 
-def scan_patches(m, model, name, device):
-    times, P, C = [], [], []
+def read_patches(m, model, device):
+    """(times, [each spot's chance of holding a coral] per time), 32 frames of patches in memory at most."""
+    times, P = [], []
     buf, bt = [], []
 
     def flush():
-        X = np.concatenate([x for x, _ in buf])
+        X = np.concatenate(buf)
         p = S.predict(model, X, np.concatenate([m.E] * len(buf)), device)
         P.extend(p.reshape(len(buf), -1))
-        C.extend(c for _, c in buf)
         times.extend(bt)
         buf.clear(); bt.clear()
 
     for t, frame in m.video.iter_frames(m.start - 1.0, m.end + 4.0, step=max(1, round(m.video.fps / HZ))):
-        buf.append(m.patches(frame, t))
+        buf.append(m.crops(frame))
         bt.append(t)
         if len(buf) == 32:
             flush()
     if buf:
         flush()
+    return times, P
+
+
+def with_cover(m, name, times, P):
+    """The scan as it is saved. m must know the match's robots by now (`robots_from`)."""
     if not times:
         return None
-    P, C = np.array(P), np.array(C)
+    P, C = np.array(P), np.array([m.cover(t) for t in times])
     return {"model": name, "hz": HZ, "times": [round(t, 3) for t in times],
            "spots": [{"alliance": a, "branch": b, "level": lv, "view": v, "p": np.round(P[:, i], 3).tolist(),
                       "cover": np.round(C[:, i], 2).tolist()} for i, (a, b, lv, v, _) in enumerate(m.spots)]}
 
 
-def scan_match(ctx, video, normalize, path):
-    """Run only on a fresh, calibrated match with an installed branch model."""
+def scan_patches(m, model, name, device):
+    return with_cover(m, name, *read_patches(m, model, device))
+
+
+def scan(clock: dict, event_key: str, key: str, cam3d, video, normalize, path):
+    """A match's patches read, for `finish` once its robots are known. None: no branch is in view."""
     import torch
 
     from .. import config
@@ -96,8 +116,18 @@ def scan_match(ctx, video, normalize, path):
     model = S.net(7)
     model.load_state_dict(torch.load(path, map_location="cpu", weights_only=True))
     device = config.device()
-    result = {"clock": ctx.clock.to_dict(), "event_key": ctx.match.event_key,
-              "raw_tracks": ctx.tracks, "aux_boxes": ctx.aux_boxes}
-    patches = BranchPatches(ctx.match.key, result, video, normalize, ctx.cam3d)
-    if patches.spots:
-        return scan_patches(patches, model.to(device).eval(), path.stem, device)
+    m = BranchPatches(key, {"clock": clock, "event_key": event_key, "raw_tracks": {}}, video, normalize, cam3d)
+    return (m, path.stem, *read_patches(m, model.to(device).eval(), device)) if m.spots else None
+
+
+def finish(scanned, tracks: dict, aux_boxes: list):
+    if scanned is None:
+        return None
+    scanned[0].robots_from(tracks, aux_boxes)
+    return with_cover(*scanned)
+
+
+def scan_match(ctx, video, normalize, path):
+    """Run only on a fresh, calibrated match with an installed branch model."""
+    scanned = scan(ctx.clock.to_dict(), ctx.match.event_key, ctx.match.key, ctx.cam3d, video, normalize, path)
+    return finish(scanned, ctx.tracks, ctx.aux_boxes)
