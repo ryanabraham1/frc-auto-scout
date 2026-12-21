@@ -62,6 +62,13 @@ MATCH_APP_TOP = 3  # a team's similarity: mean of its closest anchors
 ANCHOR_COST = 10.0  # cost per unit of clear bumper read for labelling that tracklet as anyone else
 NOT_ROBOT = 0  # manual label: the tracklet is not a robot (a person, a cart...)
 NEAR = 0.8  # m: two robots this close can be confused, so their tracklets are cut
+NEAR_PART = 1.0  # m: two that were that close have parted again
+# When the two are cut: "meet" = as they come together and as they part, so the time side by side is a piece
+# of its own; "never"; "every" = each frame they stay close, which leaves one-frame pieces that the labelling
+# drops, so both robots vanish for as long as they stand together (A/B runs only). Bumper colours keep two
+# robots of opposing alliances apart, so those are not cut.
+CUT_PARTNERS = "meet"
+CUT_OPPONENTS = "never"
 PART_HEIGHT, PART_BOTTOM = 0.6, 0.25  # a box under this share of a robot's height, this near its bottom, is its bumpers
 PART_WIDTH, PART_INSIDE = 0.6, 0.8  # a box this much narrower, standing on the same line and this much inside, is its side
 LINK_GAP = 0.3  # s: longest miss a tracklet continues across
@@ -247,6 +254,7 @@ class RobotTracker:
         self.ridge_identity = False
         self.read_spans: dict = {}  # slot -> [[from, to], ...] video times its robot's number was read (paths.py)
         self._honor_anchors = False  # clear bumper reads carry ANCHOR_COST only during the repair pass
+        self._together: set = set()  # pairs {id, id} of tracklets that came within NEAR and have not parted
         self.spare: list = []  # boxes no tracklet took: (t, x, y, box, alliance, view, conf)
         # Bumper reads are only used once the match has played (finalize), and they are the slowest part
         # of an update. Set to a workers.InOrder, each frame's reads run behind the tracker on its thread,
@@ -412,11 +420,7 @@ class RobotTracker:
                 self._add(tr, t, dets[j], foot[j])
                 live.append(tr)
         # cut tracklets of robots close enough to be confused: each side starts fresh
-        cur = [tr for tr in live if tr.t1 == t]
-        cut = set()
-        for a, b in itertools.combinations(cur, 2):
-            if np.linalg.norm(a.p1 - b.p1) < NEAR:
-                cut.update((a.id, b.id))
+        cut, together = self._close_pairs([tr for tr in live if tr.t1 == t], {tr.id for tr in live})
         self._confirm_weak(t, frame, dets[:n_wide], foot[:n_wide], used, live)
         taken = {(o[3], obs_view(o)) for tr in live if tr.t1 == t for o in tr.obs[-1:]}
         for j, d in enumerate(dets):
@@ -433,8 +437,10 @@ class RobotTracker:
                 self._next += 1
                 nt.obs.append(last)
                 self.active.append(nt)
+                together = {frozenset(nt.id if i == tr.id else i for i in pair) for pair in together}
             else:
                 self.active.append(tr)
+        self._together = together
         # bumper reads (batched: every robot due for a read in this frame at once)
         due = [tr for tr in self.active if tr.obs[-1][0] == t and t - tr.last_read >= READ_EVERY
                and tr.obs[-1][3][2] - tr.obs[-1][3][0] >= 24]
@@ -459,6 +465,31 @@ class RobotTracker:
                     th = frame[max(0, y0 - m): y1 + m, max(0, x0 - m): x1 + m]
                     tr.thumb = cv2.resize(th, (max(1, int(th.shape[1] * 160 / th.shape[0])), 160))
                     tr.thumb_area = (x1 - x0) * (y1 - y0)
+
+    def _close_pairs(self, seen: list[Tracklet], live: set) -> tuple[set, set]:
+        """(ids of tracklets to cut now, pairs of ids that are side by side) for the tracklets seen this
+        frame; `live`: the ids of every tracklet still being followed."""
+        ids = {tr.id for tr in seen}
+        # a pair with a robot unseen this frame stays as it was until that one is seen again or lost
+        together = {p for p in self._together if p <= live and not p <= ids}
+        # its partner lost while they stood together: the one box left may be either robot
+        cut = {i for p in self._together if not p <= live for i in p & live}
+        for a, b in itertools.combinations(seen, 2):
+            pair = frozenset((a.id, b.id))
+            was = pair in self._together
+            if float(np.linalg.norm(a.p1 - b.p1)) >= (NEAR_PART if was else NEAR):
+                if was:
+                    cut |= pair
+                continue
+            sure = max(a.alliance_frac("red") * b.alliance_frac("blue"), a.alliance_frac("blue") * b.alliance_frac("red"))
+            when = CUT_OPPONENTS if sure > 0.8 else CUT_PARTNERS
+            if when == "every":
+                cut |= pair
+            elif when == "meet":
+                together.add(pair)
+                if not was:
+                    cut |= pair
+        return cut, together
 
     def wait_reads(self) -> None:
         """Until every bumper read handed to `reads_later` is in its tracklet."""
