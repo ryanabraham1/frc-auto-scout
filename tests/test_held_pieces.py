@@ -136,3 +136,49 @@ def test_the_human_player_throws_only_what_the_other_alliance_processed(monkeypa
 def test_no_human_player_throws_when_switched_off(monkeypatch):
     n, events, _ = _hp_case("off", monkeypatch)
     assert n == {"red": 0, "blue": 0} and not any(e.get("human_player") for e in events)
+
+
+def _z(*runs):
+    """Samples at 10 Hz from t = 30 s: (height, count) runs, or a list of heights as they are."""
+    zs = [z for r in runs for z in (r if isinstance(r, list) else [r[0]] * r[1])]
+    return [[round(30 + i / 10, 2), z] for i, z in enumerate(zs)]
+
+
+def test_a_piece_lowered_in_its_hands_was_not_let_go_of(monkeypatch):
+    carried = _z((1.3, 10), [1.1, 0.95, 0.8], (0.8, 15))
+    assert hp.releases(carried) == []
+    # nor when it lets go of it down there (the PROCESSOR, the carpet): that is no shot
+    assert hp.releases(carried + [[34.0 + i / 10, -1.0] for i in range(10)]) == []
+    monkeypatch.setattr(hp, "LOWERED", False)  # what it said before: three sightings under 1 m were a release
+    assert hp.releases(carried) == [(30.0, 31.0)]
+
+
+def test_a_shot_right_after_raising_it_again_still_counts():
+    assert hp.releases(_z((2.0, 5), [1.6, 1.3, 0.95, 0.75, 1.05], (1.4, 3), (-1.0, 6))) == [(30.0, 31.2)]
+
+
+def test_heights_that_waver_around_the_threshold_are_one_hold():
+    assert hp.releases(_z([1.1, 1.0, 0.9, 1.0, 1.1, 0.9, 0.9], (-1.0, 6))) == [(30.0, 30.6)]
+    # flicker, then seen again a little lower: still its own
+    assert hp.releases(_z((1.2, 5), (-1.0, 2), (0.9, 10))) == []
+
+
+def test_another_piece_on_the_carpet_does_not_hide_a_release():
+    # it shot from 1.9 m; the next blob on its line lies at 0.2 m, farther down than a hand moves in 0.1 s
+    assert hp.releases(_z((1.9, 8), (0.2, 6))) == [(30.0, 30.7)]
+
+
+def test_an_algae_shot_seen_twice_is_credited_once(monkeypatch):
+    from types import SimpleNamespace
+
+    from autoscout.games import reefscape2025 as r
+
+    counted = r.Reefscape2025._shot_counted
+    shot = [{"t": 40.0, "team": 1}]
+    assert not counted(SimpleNamespace(t0=40.4), 2, shot)  # another robot's launch
+    assert not counted(SimpleNamespace(t0=45.0), 1, shot)  # another shot of its own
+    assert counted(SimpleNamespace(t0=40.4), 1, shot) and shot == []  # the one let go of at 40.0 s
+    assert not counted(SimpleNamespace(t0=41.0), 1, shot)  # one release is one shot
+    assert counted(SimpleNamespace(t0=50.0, kind="net_shot"), 1, [])  # its flight was paired itself
+    monkeypatch.setattr(r, "NET_LAUNCH", "all")
+    assert not counted(SimpleNamespace(t0=50.0, kind="net_shot"), 1, [])
