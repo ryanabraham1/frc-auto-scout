@@ -50,6 +50,9 @@ ALGAE_HOLD = True  # NET shooters from who was seen holding an algae up and let 
 HOLD_NET_NEAR = 3.0  # m from the BARGE's centre line, on the shooter's own side, a NET shot is released within
 HOLD_NET_AT = 1.5  # m: shots are taken right at the BARGE; a release farther out costs this much more to pair...
 HOLD_FAR_COST = 1.0  # ...per m (pairing costs are seconds off the usual post delay)
+NET_LAUNCH_W = 0.5  # NET credit for an algae seen launched beside the BARGE...
+NET_LAUNCH = "unpaired"  # ...unless its shot already decided a NET post | "all": counts such a shot twice
+NET_LAUNCH_NEAR = (-0.5, 1.5)  # s from letting go of an algae to the first sighting of its flight
 # Algae scored in an alliance's PROCESSOR goes to the other alliance's human player, who throws it into
 # their own NET: those NET points are no robot's. On 20 casj matches the NET points scouts gave to no
 # robot (37 of 70) matched the opponent's PROCESSOR count (35) almost alliance by alliance.
@@ -376,6 +379,7 @@ class Reefscape2025(GamePlugin):
                         events.append({"t": round(t, 2), "alliance": a, "phase": phase, "points": vals[cat],
                                        "team": team, "kind": cat})
         # Algae launches near the barge are direct evidence of NET shots.
+        paired = [e["released"] for e in events if e["kind"] == "net" and "released" in e]
         for L in ctx.launches.get("algae", []):
             if not getattr(L, "rising", True):
                 continue
@@ -387,7 +391,8 @@ class Reefscape2025(GamePlugin):
             if r and self.field.dist_to_element(r[:2], f"{a}_net_zone") < NEAR["net"]:
                 phase, _ = ctx.match_time(L.t0)
                 phase = "auto" if phase in ("auto", "pause") else "teleop"
-                weights[phase][team]["net"] += 0.5
+                if not self._shot_counted(L, team, paired):
+                    weights[phase][team]["net"] += NET_LAUNCH_W
                 events.append({"t": round(L.t0, 2), "alliance": a, "phase": phase, "team": team, "kind": "net_shot_seen"})
 
         # Time near each element (fallback weights) + defense time.
@@ -1400,6 +1405,20 @@ class Reefscape2025(GamePlugin):
                     out.append({"t": t_last, "slot": slot, "x": float(r[0]), "y": float(r[1]), "held": t_last - t_first})
         ctx._algae_releases = sorted(out, key=lambda e: e["t"])
         return ctx._algae_releases
+
+    @staticmethod
+    def _shot_counted(L, team: int, paired: list[dict]) -> bool:
+        """Did this launch already decide a NET post, by its flight or as the algae its robot let go of?
+        paired: the releases that did ({"t", "team"}); the one this launch is gets used up."""
+        if NET_LAUNCH == "all":
+            return False
+        if getattr(L, "kind", None) == "net_shot":
+            return True
+        lo, hi = NET_LAUNCH_NEAR
+        same = [shot for shot in paired if shot["team"] == team and lo <= L.t0 - shot["t"] <= hi]
+        if same:
+            paired.remove(min(same, key=lambda shot: abs(L.t0 - shot["t"])))
+        return bool(same)
 
     def _match_algae(self, ctx: MatchContext, alliance: str, actions: list[dict]) -> None:
         """Use each observed net shot for one decoded net score, never a processor. A shot is a robot that

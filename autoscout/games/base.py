@@ -330,13 +330,15 @@ def add_calibrated_closeup_evidence(ctx: MatchContext, evidence, cams: dict, wei
     """Bumper reads in calibrated close-up cameras (vision/fusion.py): the read robot stands at a known
     field point, so the read names the wide-shot slot standing there at that moment (not just "the
     one nearest the element"). Returns the number of reads used."""
-    from ..vision.fusion import foot, to_field
+    from ..vision.fusion import place
 
     used = 0
     for t, view, x0, y0, x1, y1, al, team, conf in ctx.aux_boxes:
         if team is None or view not in cams:
             continue
-        p = to_field(cams[view]["H"], *foot((x0, y0, x1, y1)))
+        p = place(cams[view], (x0, y0, x1, y1))
+        if p is None:
+            continue
         a = "red" if team in ctx.match.teams("red") else "blue"
         d = {}
         for i in range(3):

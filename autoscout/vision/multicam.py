@@ -51,6 +51,7 @@ class View:
     rect: tuple[int, int, int, int]  # x, y, w, h of the camera's picture in the frame
     ghosts: list | None = None  # the event's empty-field boxes (panel px), None when never measured
     plan: list | None = None  # [(from t, camera or None, ghosts)] when the camera was moved during the match
+    covers: tuple = ()  # broadcast graphics over the picture (x, y, w, h, full-frame px)
 
     def at(self, t: float) -> None:
         """Use the camera as it stood at video time t (None while its tags are lost)."""
@@ -62,20 +63,32 @@ class View:
         """(field xy, range m) of a robot from its box (full-frame px), or None when the box doesn't
         show where it stands."""
         x, y, w, h = self.rect
-        if self.cam is None or d.w < MIN_BOX_W or d.y1 >= y + h - EDGE:
+        if self.cam is None or d.w < MIN_BOX_W or d.y1 >= y + h - EDGE or self._foot_covered(d):
             return None
-        a = self.cam.floor([d.foot])[0]
-        if not np.all(np.isfinite(a)):
-            return None
-        c = self.cam.centre[:2]
-        rng = float(np.linalg.norm(a - c))
-        if rng > MAX_RANGE or rng < 0.3:
-            return None
-        mid = a + ROBOT_HALF * (a - c) / rng
-        if wide_centre is not None:  # the edge the wide camera sees
-            u = mid - np.asarray(wide_centre[:2], float)
-            mid = mid - ROBOT_HALF * u / max(np.linalg.norm(u), 1e-6)
-        return mid, rng
+        return near_edge(self.cam, d.foot, wide_centre, MAX_RANGE)
+
+    def _foot_covered(self, d: Det) -> bool:
+        """Does the box end where a broadcast graphic (`covers`) begins? Then its bottom is the graphic's
+        edge, not where the robot stands."""
+        return any(cx <= d.foot[0] < cx + cw and cy - EDGE <= d.y1 < cy + ch for cx, cy, cw, ch in self.covers)
+
+
+def near_edge(cam: camera3d.Camera, foot, wide_centre=None, max_range: float = MAX_RANGE):
+    """(field xy, range m) of the robot whose box has its bottom middle at pixel `foot` in a close-up: its
+    middle, or the edge of it nearest `wide_centre`, which is the point the wide shot's boxes give. None
+    when that pixel is not on the floor within `max_range` m."""
+    a = cam.floor([foot])[0]
+    if not np.all(np.isfinite(a)):
+        return None
+    c = cam.centre[:2]
+    rng = float(np.linalg.norm(a - c))
+    if rng > max_range or rng < 0.3:
+        return None
+    mid = a + ROBOT_HALF * (a - c) / rng
+    if wide_centre is not None:  # the edge the wide camera sees
+        u = mid - np.asarray(wide_centre[:2], float)
+        mid = mid - ROBOT_HALF * u / max(np.linalg.norm(u), 1e-6)
+    return mid, rng
 
 
 REAIM_RMS = 2.5  # px: a re-aimed camera that misses its tags by more than this is not that camera any more
@@ -152,6 +165,10 @@ def measure_aims(event_key: str, rects: dict, samples: list, year: int, grab=Non
         cam = camera3d.load_event_camera(event_key, name)
         if cam is None:
             continue
+        if camera3d.view_spec(event_key, name).get("fixed"):  # bolted down: solved over many matches, nothing to measure
+            out[name] = [{"t": 0.0, "f": cam.f, "rvec": [float(v) for v in cam.rvec], "tvec": [float(v) for v in cam.tvec],
+                          "rms": cam.rms, "tags": cam.tags}]
+            continue
         x, y, w, h = [int(v) for v in rect]
         region = (x, y, x + w, y + h)
         # a close-up shows its tags large: no need to enlarge the picture to decode them
@@ -202,7 +219,8 @@ def load_views(event_key: str, rects: dict, frame_size, aims: dict | None = None
         if ref is None or not (aims or {}).get(name):
             continue
         rect = tuple(int(v) for v in rect)
-        saved = camera3d.view_spec(event_key, name).get("ghosts")
+        spec = camera3d.view_spec(event_key, name)
+        saved, covers = spec.get("ghosts"), tuple(tuple(c) for c in spec.get("covers", ()))
         plan = []
         for aim in aims[name]:
             if aim.get("lost"):
@@ -212,7 +230,7 @@ def load_views(event_key: str, rects: dict, frame_size, aims: dict | None = None
                                   np.array(aim["tvec"], float), ref.size, aim.get("rms", 0.0), ref.n_points, aim.get("tags", []))
             plan.append((aim["t"], cam, None if saved is None else _ghosts_as_aimed(saved, ref, cam, rect)))
         first = next(p for p in plan if p[1] is not None)
-        out.append(View(name, first[1], rect, first[2], plan if len(plan) > 1 else None))
+        out.append(View(name, first[1], rect, first[2], plan if len(plan) > 1 else None, covers))
     return out
 
 
@@ -238,11 +256,14 @@ def same_robot(p, q, cam_centre, rng: float) -> bool:
     return across <= SAME_ACROSS and abs(along) <= SAME_ALONG + range_slack(rng)
 
 
-def closeup_sightings(views: list[View], dets: dict[str, list[Det]], wide: list[Det], wide_xy, wide_centre=None):
+def closeup_sightings(views: list[View], dets: dict[str, list[Det]], wide: list[Det], wide_xy, wide_centre=None,
+                      maps: dict | None = None):
     """Close-up detections the wide shot has no box for, as Dets with .field, .view and .range set.
 
     dets: {view name: boxes in full-frame px}. wide / wide_xy: the wide shot's boxes and their field
-    points. A close-up box of a robot the wide shot also boxed is dropped (the wide box places it better)
+    points. maps: {view name: fusion.SolvedView} for an event whose wide shot's floor map is not the true
+    field; a sighting is then put where that map would have it, beside its own robot's wide boxes.
+    A close-up box of a robot the wide shot also boxed is dropped (the wide box places it better)
     after lending that box its confidence: two cameras agreeing is a robot. Of two close-ups showing one
     robot the nearer is kept.
     """
@@ -250,6 +271,9 @@ def closeup_sightings(views: list[View], dets: dict[str, list[Det]], wide: list[
     for v in views:
         for d in dets.get(v.name, []):
             got = v.robot(d, wide_centre)
+            if got is not None and v.name in (maps or {}):
+                on_map = maps[v.name].on_wide_map(got[0])
+                got = None if on_map is None else (np.array(on_map), got[1])
             if got is None:
                 continue
             d.field, d.range, d.view, d.cam_centre = got[0], got[1], v.name, v.cam.centre
@@ -332,8 +356,9 @@ class Closeups:
     """A match's close-up cameras: finds the robots in each and hands the tracker the ones the wide shot
     has no box for. Built once per match; `detect` on every tracked frame, then `sightings`."""
 
-    def __init__(self, views: list[View], detector, wide_centre=None, expected_frames: int = 0, frames=()):
+    def __init__(self, views: list[View], detector, wide_centre=None, expected_frames: int = 0, frames=(), maps=None):
         self.views = views
+        self.maps = maps or {}
         # one model at one scale: a panel is small already
         self.detector = getattr(detector, "detector", None) or getattr(detector, "detectors", [detector])[0]
         # an engine's size is fixed
@@ -391,17 +416,17 @@ class Closeups:
     def sightings(self, wide: list[Det], wide_xy, seen: tuple | None = None) -> list[Det]:
         """`seen`: what `detect` returned for the frame (default: the last frame looked at)."""
         views, dets = seen if seen is not None else (self.views, self.dets)
-        out = closeup_sightings(views, dets, wide, wide_xy, self.wide_centre)
+        out = closeup_sightings(views, dets, wide, wide_xy, self.wide_centre, self.maps)
         self.used += len(out)
         return out
 
 
 def match_closeups(event_key: str, rects: dict | None, frame_size, samples, detector, year: int,
-                   expected_frames: int = 0, cache=None, grab=None) -> Closeups | None:
+                   expected_frames: int = 0, cache=None, grab=None, maps: dict | None = None) -> Closeups | None:
     """The close-up cameras for one match, or None when the event has none solved or none can be found
     in this video. samples: [(video t, frame)] from across the match, to see where each camera points
     and whether it was moved part-way (tags don't move, cameras do); `grab(t)` fetches another frame.
-    cache: a json path that keeps the measured aims."""
+    cache: a json path that keeps the measured aims. maps: see closeup_sightings."""
     import json
 
     if not rects or not any(camera3d.load_event_camera(event_key, n) for n in rects):
@@ -420,6 +445,6 @@ def match_closeups(event_key: str, rects: dict | None, frame_size, samples, dete
     if not views:
         return None
     wide = camera3d.load_event_camera(event_key)
-    out = Closeups(views, detector, None if wide is None else wide.centre, expected_frames, [f for _, f in samples])
+    out = Closeups(views, detector, None if wide is None else wide.centre, expected_frames, [f for _, f in samples], maps)
     out.aims = aims
     return out
