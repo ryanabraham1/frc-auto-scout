@@ -108,7 +108,7 @@ if aux_boxes:
     c = r["calibration"]
     wcal = Calibration(event_key=r["event_key"], year=r["year"], view=tuple(c["view"]),
                        points={k: tuple(v) for k, v in c["points"].items()})
-    cams = closeup_maps(r["event_key"], wcal)
+    cams = closeup_maps(r["event_key"], wcal, r.get("closeup_tracked", False))
 if cams:
     # every close-up sighting where the camera puts it (rings) ...
     for bt, view, x0, y0, x1, y1, al, team, conf in aux_boxes:

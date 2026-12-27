@@ -551,7 +551,7 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
         tracker.embed()
         bank = load_bank(m.event_key, tracker.emb_size())
     tracker.finalize(aux_reads, lambda p, view: fm.dist_to_element(p, view) if view in fm.elements else None,
-                     aux_boxes=aux_boxes, cams=closeup_maps(m.event_key, cal) if CALIBRATED_IDENTITY else None,
+                     aux_boxes=aux_boxes, cams=closeup_maps(m.event_key, cal, closeups is not None) if CALIBRATED_IDENTITY else None,
                      bank=bank, manual=labels)
     _finish_identity(m.event_key, match_key, tracker, labels)
     if m.year in FUSED_READ_YEARS:  # after labelling: these reads repair it, they do not re-solve it
@@ -574,6 +574,7 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
                              identity={}, identity_conf={}, launches=launches)
     ctx.aux_reads = aux_reads
     ctx.aux_boxes = aux_boxes
+    ctx.closeup_tracked = closeups is not None
     ctx.blobs, ctx.blob_view = blobs, tuple(lview)
     ctx.balls = balls
     ctx.element_changes = watcher.changes() if watcher is not None else []
@@ -634,6 +635,7 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
         "aux_boxes": ctx.aux_boxes,
         "aux_coordinates": "canonical",
         "fused_sightings": fused,
+        "closeup_tracked": ctx.closeup_tracked,
         "lift_obs": ctx.lift_obs,
         "aux_reach": getattr(ctx, "aux_reach", []),
         "fused_rows": getattr(ctx, "fused_rows", []),
@@ -767,6 +769,7 @@ def reanalyze(match_key: str, tba: TBA | None = None, save: bool = True) -> dict
                              identity={}, identity_conf={}, launches=launches)
     ctx.aux_reads = [tuple(x) for x in old.get("aux_reads", [])]
     ctx.aux_boxes = old.get("aux_boxes", [])
+    ctx.closeup_tracked = old.get("closeup_tracked", False)
     ctx.element_changes = old.get("element_changes", [])
     ctx.coral_changes = old.get("coral_changes", [])
     ctx.lift_obs = old.get("lift_obs", {})
@@ -823,7 +826,7 @@ def relabel(match_key: str, tba: TBA | None = None) -> dict:
               points={k: tuple(v) for k, v in c["points"].items()})
     tracker = RobotTracker.from_dict(json.loads(tp.read_text()), cal=cal, field_model=games.get(old["year"]).field)
     labels = load_labels(match_key)
-    cams = closeup_maps(old["event_key"], cal) if CALIBRATED_IDENTITY else {}
+    cams = closeup_maps(old["event_key"], cal, old.get("closeup_tracked", False)) if CALIBRATED_IDENTITY else {}
     if cams and old.get("aux_boxes") and tracker.add_calibrated_reads(old["aux_boxes"], cams):
         tracker.split_conflicts()
     bank = ridge.load(RESULTS_DIR / "ridge", match_key, tracker.all_teams) if tracker.ridge_identity else None
@@ -987,7 +990,7 @@ def _solve_identity(ctx, evidence: IdentityEvidence, m: MatchInfo, clock, ov: di
     read_spans: the tracker's {slot: [[from, to], ...]} when its robot's own number was read."""
     ev = copy.deepcopy(evidence)
     ev.t = None
-    cams = closeup_maps(m.event_key, ctx.cal)
+    cams = closeup_maps(m.event_key, ctx.cal, getattr(ctx, "closeup_tracked", False))
     calibrated = {b[1] for b in ctx.aux_boxes} & set(cams)
     if not SLOT_CLOSEUP_EVIDENCE:
         pass
@@ -1182,18 +1185,22 @@ def closeup_calibration(event_key: str) -> dict:
     return json.loads(p.read_text()) if p.exists() else {}
 
 
-def closeup_maps(event_key: str, cal: Calibration) -> dict:
+def closeup_maps(event_key: str, cal: Calibration, tracked: bool = True) -> dict:
     """{view: what places a robot seen in that close-up on the map of a match calibrated by `cal`}: the
-    solved camera (fusion.SolvedView) where the event has one, else the fitted homography."""
+    solved camera (fusion.SolvedView) where the event has one, else the fitted homography.
+    tracked: were this match's robots tracked through the close-ups (its result's "closeup_tracked")? Matches
+    processed before that keep the homography. Their close-ups stop at the panel, so many boxes end above the
+    robot's feet, and they lean on those sightings to fill in robots the wide shot lost: on 62 saved 2025casj
+    matches the solved cameras kept under half of them, and coral credit fell from 95.2% to 94.8%."""
     from .vision.fusion import solved_views
 
-    return {**closeup_calibration(event_key), **(solved_views(event_key, cal) if CLOSEUP_3D else {})}
+    return {**closeup_calibration(event_key), **(solved_views(event_key, cal) if CLOSEUP_3D and tracked else {})}
 
 
 def fuse_closeups(ctx, event_key: str) -> int:
     from .vision.fusion import fuse_tracks
 
-    return fuse_tracks(ctx, closeup_maps(event_key, ctx.cal)) if FUSE_CLOSEUPS else 0
+    return fuse_tracks(ctx, closeup_maps(event_key, ctx.cal, getattr(ctx, "closeup_tracked", False))) if FUSE_CLOSEUPS else 0
 
 
 def calibrate_closeups(event_key: str) -> dict:

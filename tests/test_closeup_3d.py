@@ -199,3 +199,11 @@ def test_a_fixed_camera_is_not_measured_again(monkeypatch):
     views = mc.load_views("2025casj", rects, (1920, 1080), aims)
     assert [v.name for v in views] == ["blue_reef", "red_reef"] and all(v.covers for v in views)
     assert np.allclose(views[0].cam.centre, c3.load_event_camera("2025casj", "blue_reef").centre)
+
+
+def test_a_match_saved_before_close_up_tracking_keeps_the_homography():
+    from autoscout.field import Calibration
+
+    base = Calibration.load("2025casj")
+    assert all(isinstance(v, fusion.SolvedView) for v in pipeline.closeup_maps("2025casj", base, True).values())
+    assert all("H" in v for v in pipeline.closeup_maps("2025casj", base, False).values())

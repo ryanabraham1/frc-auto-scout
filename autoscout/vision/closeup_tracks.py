@@ -18,6 +18,7 @@ LINK_DIST = 0.9  # box widths a robot's box centre may move between linked close
 SIZE_RATIO = 2.0  # max ratio of linked box widths (a robot doesn't change size abruptly)
 READ_MIN = 0.5  # read confidence for a box to name its track
 LABEL_REACH_S = 3.0  # s along a track a read names other boxes (a long track may still hold a bad link)
+ONE_PLACE = True  # a robot read in a frame gives its name to no other robot in that frame
 
 
 def link(boxes: list) -> list[int]:
@@ -67,9 +68,17 @@ def link(boxes: list) -> list[int]:
     return track
 
 
+def _apart(p, q) -> bool:
+    """Do two boxes (x0, y0, x1, y1) of one frame not touch? Only then are they surely two robots: one is
+    often boxed twice, whole and as its bumpers, or in two halves with its elevator up."""
+    return min(p[2], q[2]) <= max(p[0], q[0]) or min(p[3], q[3]) <= max(p[1], q[1])
+
+
 def label(boxes: list, slot_team=None) -> list[int | None]:
     """Team per close-up box: its own read, else the nearest confident read on its track within
-    LABEL_REACH_S, else the wide-shot robot its track was fused with (slot_team(i) -> team | None)."""
+    LABEL_REACH_S, else the wide-shot robot its track was fused with (slot_team(i) -> team | None).
+    A borrowed name is dropped where that team's own bumper is read on another robot in the same frame:
+    the track slid from one robot to the next (2025casj_qm49 at 85.8 s: 670 took 4990's name so)."""
     track = link(boxes)
     members = defaultdict(list)
     for i, k in enumerate(track):
@@ -96,4 +105,14 @@ def label(boxes: list, slot_team=None) -> list[int | None]:
                 out[i] = None  # reads either side disagree: the link between them may be wrong
             else:
                 out[i] = b if b is not None else f if f is not None else fallback
+    if ONE_PLACE:
+        read_at = defaultdict(list)  # (view, t, team) -> boxes that team's bumper was read in
+        own = [b[7] is not None and b[8] >= READ_MIN for b in boxes]
+        for b, mine in zip(boxes, own):
+            if mine:
+                read_at[b[1], round(float(b[0]), 2), b[7]].append(b[2:6])
+        for i, b in enumerate(boxes):
+            seen = read_at.get((b[1], round(float(b[0]), 2), out[i]))
+            if not own[i] and seen and all(_apart(b[2:6], q) for q in seen):
+                out[i] = None
     return out

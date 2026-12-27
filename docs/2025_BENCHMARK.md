@@ -286,10 +286,35 @@ placement times. Use measured robot visits first and predictions as secondary ev
 official target ID and estimate the piece center from field geometry. Do not treat that geometry
 as an independent measurement of a piece's actual orientation.
 
-## Close-up positions, robots side by side and lowered algae, December 21 (credit not measured yet)
+## Close-up positions, robots side by side and lowered algae, December 21 (credit measured December 27)
 
-These changes were made on a machine without a GPU. The numbers below come from pictures and tracks of
-2025casj, not from this benchmark. Run the comparison at the end of this section before relying on them.
+**Measured December 27 on the GPU PC: credit is as good as before, and robots are seen more of the time.**
+
+| | Before | After |
+| --- | ---: | ---: |
+| qm45 to qm50 processed fresh by both: coral to the scouted robot (84) | 100% | 100% |
+| The same: L2-L4 plays with a known scorer | 41/41 | 41/41 |
+| qm45 to qm47: robot rows seen, not filled in | 76% | 86% |
+| 62 matches saved in November, reanalysed: coral (867) | 95.3% | 95.3% |
+| The same: L2-L4 plays with a known scorer | 421/431 | 421/431 |
+| qm50 alone on an RTX 3060 | 559 s | 522 s |
+
+The six fresh matches had no wrong coral to win back, so they only show nothing broke. Some of them were
+processed two at a time, which made the detector time out on a few frames in both versions. qm2 and qm58,
+processed fresh by the new version only, gave 97.8% of 45 coral against 91.1% in the November results (those
+also used an older robot detector, so not all of that is this change).
+
+As first written it was worse, in two ways the fresh matches alone would have hidden or nearly so:
+
+- An unread close-up robot took the name of a partner whose own bumper was being read elsewhere in the same frame
+  (qm49 at 85.8 s, 670's coral shared with 4990). Now a robot read in a frame lends its name to no other box
+  that does not touch its own (`closeup_tracks.ONE_PLACE`).
+- Reanalysing matches saved before close-up tracking lost coral (94.8%), NET (81% to 75%) and PROCESSOR (87% to 81%).
+  Those matches need the close-ups to fill in lost robots, and the solved cameras kept under half of the
+  sightings. They now keep the homography (`closeup_maps(..., tracked)`, "closeup_tracked" in the result).
+
+The changes were made on a machine without a GPU. The numbers below come from pictures and tracks of
+2025casj, not from this benchmark.
 
 **Robots seen in the REEF close-ups are placed through solved cameras.** Before, a flat floor map placed
 them. The map was fitted to wide-shot positions, and it stopped where the panel's crop did, although the
@@ -316,7 +341,7 @@ worse, 2.4 against 2.0). Five feet of the guardrail in the event still, 343 to 4
 land 0.08 to 0.26 m from the field's edge. The two farthest were 0.67 and 0.68 m off, now 0.18 and 0.19 m.
 Within 420 px positions move by 5 cm or less (median). The calibration scripts now warn when a lens folds
 inside its picture. 2026hop (wide and blue HUB), 2026cosp (red HUB) and 2026cur (wide) still do, and need solving
-again from their videos. Credit has not been measured.
+again from their videos.
 
 **Close-up tracking is therefore on for 2025casj** (`pipeline.MULTICAM`; it needs solved cameras). On those
 48 s, robots were tracked for 84% of the time instead of 74%. It costs detector time on every tracked frame.
@@ -330,7 +355,7 @@ that time before, 31% now). On the real 48 s the gain was small: 84.1% to 84.9% 
 post adds no second credit** (`reefscape2025.NET_LAUNCH`). On the same 48 s the first removes 5 of 20
 releases. All 5 were false in the video.
 
-To measure all of it, process matches that nothing was tuned on (qm45 to qm63) with both versions, each into
+To measure it again, process matches that nothing was tuned on (qm45 to qm63) with both versions, each into
 its own data folder. In PowerShell, from a checkout of each version (`main` into `data-main`, this one into
 `data-new`):
 

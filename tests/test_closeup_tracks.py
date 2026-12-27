@@ -32,3 +32,21 @@ def test_far_jumps_other_views_and_other_colours_do_not_link():
 def test_a_track_without_reads_takes_its_fused_wide_shot_robot():
     boxes = [_box(10.0, 300), _box(10.5, 310)]
     assert label(boxes, lambda i: 649 if i == 1 else None) == [649, 649]
+
+
+def test_a_robot_read_elsewhere_in_the_frame_does_not_name_a_second_robot():
+    # an unread box borrows 4990 along its track while 4990's own bumper is read on another robot
+    boxes = [_box(10.0, 100, 4990, 1.0), _box(10.25, 110), _box(10.25, 600, 4990, 1.0)]
+    assert label(boxes) == [4990, None, 4990]
+
+
+def test_a_robot_boxed_twice_in_a_frame_keeps_its_name_in_both():
+    whole = _box(10.25, 110)
+    t, view, x0, y0, x1, y1, *_ = whole
+    bumpers = [t, view, x0, (y0 + y1) / 2, x1, y1, "blue", 4990, 1.0]
+    assert label([_box(10.0, 100, 4990, 1.0), whole, bumpers])[1:] == [4990, 4990]
+
+
+def test_two_halves_of_a_raised_robot_are_not_two_robots():
+    boxes = [_box(10.0, 100, 4990, 1.0), _box(10.25, 110), _box(10.25, 180, 4990, 1.0)]
+    assert label(boxes)[1] == 4990
