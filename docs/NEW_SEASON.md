@@ -11,7 +11,8 @@ Day 1, after the game reveal:
    - `zones` (rectangles in meters) and `elements` (scoring locations with a `center` and a `size` or `radius`)
    - `game_pieces` HSV color ranges (check them on a frame with `scripts/grid.py`)
 2. Copy `autoscout/games/template_new_season.py` to `autoscout/games/<game>2027.py`. Set `year = 2027` and add the
-   import to `games/__init__.py`.
+   import to `games/__init__.py`. With the plugin and the field file in place, the bridge, the API and the dashboard
+   accept the new season's events by themselves (`autoscout/seasons.py`).
 3. Implement `analyze(ctx)` with the shared recipe:
    - **Official totals:** read them from `ctx.match.breakdown`. Look at one TBA match JSON to learn the field names.
    - **Evidence:**
@@ -21,13 +22,22 @@ Day 1, after the game reveal:
    - **Split:** `self.proportional_split(official_total, evidence_weights, fallback_weights)`
    - **Per-station results** (climbs and the like) are exact. Also use them in `identity_evidence` to tell robots apart.
 4. Add `metric_defs` for the dashboard columns.
+5. If the season has raised calibration points like 2026's hub tops, allow them in `bridge.field_points`.
+   Add the season to `METRICS` in `autoscout/evaluation.py` to get accuracy against OPR.
+6. Update the scouting app's Auto-Scout tab (`3256-apps/scouting`), which still draws 2026:
+   - `src/dash/autoScoutGeometry.ts`: field size, landmark positions and the outline drawn over the picture.
+     Landmark names must match `configs/fields/<year>.yaml`.
+   - `src/dash/AutoScoutCalibration.tsx`: the points a lead taps, and which two settle the camera's side.
+   - `src/dash/autoScoutStats.ts`, `autoScoutClient.ts`, `AutoScoutTab.tsx`, `AutoScoutCards.tsx`: the stat names shown
+     (2026 reads `fuel_scored`, `fuel_scored_auto`, `fuel_scored_teleop`, `fuel_fed`).
+7. Update the bridge computer: see `docs/SCOUTING_APP_INTEGRATION.md`.
 
 Week 0 / week 1:
-5. Calibrate one event (`autoscout calibrate <match>`, then the dashboard's Calibrate page).
-6. Label about 150 frames of robots (dashboard → Label robots), then run `autoscout train-robots`. Robot appearance
+8. Calibrate one event (`autoscout calibrate <match>`, then the dashboard's Calibrate page).
+9. Label about 150 frames of robots (dashboard → Label robots), then run `autoscout train-robots`. Robot appearance
    carries over between seasons, so start from the previous season's `autoscout-robots.pt` (`--base`).
-7. Run a few matches with `--debug-video` and check that launches and robot boxes look right.
-8. Check `autoscout report <event>`: the overlay score must match the official scores, and identity confidence
+10. Run a few matches with `--debug-video` and check that launches and robot boxes look right.
+11. Check `autoscout report <event>`: the overlay score must match the official scores, and identity confidence
    should be high.
 
 ## If the game is pick and place

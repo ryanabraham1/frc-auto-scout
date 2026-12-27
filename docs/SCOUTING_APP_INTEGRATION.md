@@ -59,6 +59,15 @@ Store only its SHA-256 in the app's private `autoscout_worker_secret` table (see
 powershell -ExecutionPolicy Bypass -File scripts\install_bridge_task.ps1 -Python .venv\Scripts\python.exe
 ```
 
+Deploy from a separate clone, not a git worktree, with a real `.secrets` folder rather than a link to
+another checkout's. On December 14, 2026 a worktree cleanup deleted the deploy folder and, through the
+link, the main checkout's keys too.
+
+To update it: check nothing is running in the app's Auto-Scout tab, `git pull --ff-only` in the deploy
+clone, stop the task **and** its `autoscout.cli bridge` Python process, then start the task again.
+`bridge.log` should say `bridge up`. Each start also updates yt-dlp, because YouTube changes break old
+versions: if downloads start failing mid-event, restart the task first.
+
 Disable automatic sleep while plugged in. Output goes to `bridge.log`, and full job logs to
 `data/integration/<job-id>.log`. Rotate the token on both sides if it is exposed.
 

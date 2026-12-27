@@ -14,6 +14,8 @@ if (-not (Test-Path $Python)) { throw "No Python at $Python" }
 $launcher = Join-Path $repo "scripts\run_bridge.cmd"
 $lines = @("@echo off", "cd /d `"$repo`"")
 if ($Data) { $lines += "set AUTOSCOUT_DATA=$Data" }
+# YouTube changes often break an old yt-dlp. A failed update (no network yet) must not stop the bridge.
+$lines += "`"$Python`" -m pip install -q -U --timeout 10 --retries 1 `"yt-dlp[default]`" >> `"$repo\bridge.log`" 2>&1"
 $lines += "`"$Python`" -m autoscout.cli bridge >> `"$repo\bridge.log`" 2>&1"
 Set-Content -Path $launcher -Value $lines -Encoding ascii
 

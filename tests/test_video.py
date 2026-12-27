@@ -126,3 +126,25 @@ def test_iter_at_gives_the_frames_a_full_read_gives(tmp_path):
     assert [t for t, _ in got] == want
     assert all(np.array_equal(f, full[ts[k]]) for (_, f), k in zip(got, (7, 8, 31, 80)))
     assert list(Video(path).iter_at([])) == []
+
+
+def test_download_tries_signed_out_last(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from autoscout import config, video as module
+
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        if "--cookies-from-browser" not in cmd:
+            (tmp_path / "video.mp4").write_bytes(b"video")
+        return SimpleNamespace(returncode=1, stderr="Requested format is not available")
+
+    monkeypatch.setattr(module.subprocess, "run", run)
+    monkeypatch.setattr(module, "ensure_decodable", lambda p: p)
+    monkeypatch.setattr(config, "yt_cookies", lambda: None)
+    monkeypatch.setenv("YT_COOKIES_BROWSER", "firefox:C:/Profile With Spaces")
+    assert module.download("video", tmp_path).name == "video.mp4"
+    assert len(calls) == 5 and "firefox:C:/Profile With Spaces" not in calls[-1]
+    assert calls[-1][-1].endswith("v=video")
