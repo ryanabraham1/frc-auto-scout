@@ -84,6 +84,7 @@ pending independent, frame-level identities and scoring labels from other events
 | `plays` | Scores a person checked on footage | `benchmarks/attribution/*.user_verified.json`, then AI-read footage checks, reported apart. |
 | `scouts` | Scout sheets, only where FMS confirms them | See below. |
 | `opr` | Official counts split by leave-one-match-out component OPR | Comparing two versions (paired bootstrap). Too noisy to grade one version. |
+| `chance` | none (robots moved 20 s in time) | How often a branch finds a robot at its spot by luck. Only runs when named in `--only`: it reanalyses every match twice. |
 | `timing` | none (a count) | Of L2-L4 scores: paired with a branch, timed by its own coral, robot seen at the spot. |
 | `decode` | Official counts | Decoded score-jump actions against the official counts. |
 
@@ -284,3 +285,96 @@ patch, and distinguish a reveal from a placement. Keep scoreboard posts separate
 placement times. Use measured robot visits first and predictions as secondary evidence. Retain the
 official target ID and estimate the piece center from field geometry. Do not treat that geometry
 as an independent measurement of a piece's actual orientation.
+
+## Close-up positions, robots side by side and lowered algae, December 21 (credit measured December 27)
+
+**Measured December 27 on the GPU PC: credit is as good as before, and robots are seen more of the time.**
+
+| | Before | After |
+| --- | ---: | ---: |
+| qm45 to qm50 processed fresh by both: coral to the scouted robot (84) | 100% | 100% |
+| The same: L2-L4 plays with a known scorer | 41/41 | 41/41 |
+| qm45 to qm47: robot rows seen, not filled in | 76% | 86% |
+| 62 matches saved in November, reanalysed: coral (867) | 95.3% | 95.3% |
+| The same: L2-L4 plays with a known scorer | 421/431 | 421/431 |
+| qm50 alone on an RTX 3060 | 559 s | 522 s |
+
+The six fresh matches had no wrong coral to win back, so they only show nothing broke. Some of them were
+processed two at a time, which made the detector time out on a few frames in both versions. qm2 and qm58,
+processed fresh by the new version only, gave 97.8% of 45 coral against 91.1% in the November results (those
+also used an older robot detector, so not all of that is this change).
+
+As first written it was worse, in two ways the fresh matches alone would have hidden or nearly so:
+
+- An unread close-up robot took the name of a partner whose own bumper was being read elsewhere in the same frame
+  (qm49 at 85.8 s, 670's coral shared with 4990). Now a robot read in a frame lends its name to no other box
+  that does not touch its own (`closeup_tracks.ONE_PLACE`).
+- Reanalysing matches saved before close-up tracking lost coral (94.8%), NET (81% to 75%) and PROCESSOR (87% to 81%).
+  Those matches need the close-ups to fill in lost robots, and the solved cameras kept under half of the
+  sightings. They now keep the homography (`closeup_maps(..., tracked)`, "closeup_tracked" in the result).
+
+The changes were made on a machine without a GPU. The numbers below come from pictures and tracks of
+2025casj, not from this benchmark.
+
+**Robots seen in the REEF close-ups are placed through solved cameras.** Before, a flat floor map placed
+them. The map was fitted to wide-shot positions, and it stopped where the panel's crop did, although the
+picture goes on below it. `scripts/calibrate_fixed_closeups.py` solves both close-ups from the AprilTags in
+them, with one shared lens (left-out tags off by 1.7 px; 4.7 px without a lens). A close-up robot goes from
+that camera to the true floor, and from there through the wide 3D camera onto the wide shot's own map
+(`fusion.SolvedView`). That last step matters because the wide map is right at the REEFs and up to about 2 m
+off in the corners. Skip it and robots count twice: of 644 extra close-up sightings in 48 s of qm11, 214 were
+robots the wide shot had already boxed. With it, 1 of 396 was.
+
+| 108 frames of 11 matches | Before | After |
+| --- | ---: | ---: |
+| Median gap between a robot's close-up and wide positions | 0.57 m | 0.35 m |
+| Gap over 1.6 m, the most a bumper read may be off | 17% | 13% |
+| Close-up boxes tied to one wide-shot robot | 295 | 349 |
+
+**December 26: the close-ups' lens now holds to the panels' corners.** (The numbers above were measured with
+the lens before.) A `k1` lens fitted the tags, which end 375 px from the lens's middle, but folded the picture
+over at 442 px, and the corners are at 571 px. 14% of each panel's floor (below row 850) is over 420 px out:
+a robot there got a position up to metres off, or none. OpenCV's undistortion also stops after five rounds, tens
+of pixels short near the fold. Both close-ups are re-solved from the same saved tags with a division lens, which
+cannot fold. It fits the tags as well (a tag left out is predicted to 1.6 px, median, 1.7 before; the mean is
+worse, 2.4 against 2.0). Five feet of the guardrail in the event still, 343 to 469 px out and used in no fit, now
+land 0.08 to 0.26 m from the field's edge. The two farthest were 0.67 and 0.68 m off, now 0.18 and 0.19 m.
+Within 420 px positions move by 5 cm or less (median). The calibration scripts now warn when a lens folds
+inside its picture. 2026hop (wide and blue HUB), 2026cosp (red HUB) and 2026cur (wide) still do, and need solving
+again from their videos.
+
+**Close-up tracking is therefore on for 2025casj** (`pipeline.MULTICAM`; it needs solved cameras). On those
+48 s, robots were tracked for 84% of the time instead of 74%. It costs detector time on every tracked frame.
+
+**Two robots side by side are cut twice, not on every frame** (`tracker.CUT_PARTNERS`, `CUT_OPPONENTS`). The
+old cuts left one-frame pieces, which the labelling drops. In simulation both robots were lost for about 70%
+of their time together, now for under 1%. For partners, some of what comes back carries the wrong name (14% of
+that time before, 31% now). On the real 48 s the gain was small: 84.1% to 84.9% of robot time.
+
+**A lowered algae is not a release** (`held_pieces.LOWERED`), and **an algae launch that already decided a NET
+post adds no second credit** (`reefscape2025.NET_LAUNCH`). On the same 48 s the first removes 5 of 20
+releases. All 5 were false in the video.
+
+To measure it again, process matches that nothing was tuned on (qm45 to qm63) with both versions, each into
+its own data folder. In PowerShell, from a checkout of each version (`main` into `data-main`, this one into
+`data-new`):
+
+```
+robocopy data data-new /E /XD videos results
+cmd /c mklink /J data-new\videos data\videos
+$env:AUTOSCOUT_DATA = "data-new"
+.venv\Scripts\python.exe -m autoscout.cli run-event 2025casj --workers 1 --matches qm45,qm46,qm47,qm48,qm49,qm50,qm51,qm52
+.venv\Scripts\python.exe scripts\bench2025.py 2025casj --only scouts,plays,decode,fms --workers 2
+```
+
+To see how much of "a robot was at the branch" is luck, on any processed event (no labels needed):
+
+```
+.venv\Scripts\python.exe scripts\bench2025.py 2025casj --only timing,chance --workers 2
+```
+
+The algae rules act on saved results, so one processed folder is enough to compare them:
+`--set autoscout.vision.held_pieces.LOWERED=False` and `--set autoscout.games.reefscape2025.NET_LAUNCH=all`.
+The rest acts while a match is processed. To switch one part off, change its constant and process again:
+`pipeline.MULTICAM`, `pipeline.CLOSEUP_3D`, `pipeline.TALL_CLOSEUPS`, or `tracker.CUT_PARTNERS` and
+`tracker.CUT_OPPONENTS` (`"every"` is the old behaviour).

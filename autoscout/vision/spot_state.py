@@ -123,7 +123,7 @@ def train(X: np.ndarray, E: np.ndarray, y: np.ndarray, w: np.ndarray | None = No
     return m.eval()
 
 
-def predict(model, X: np.ndarray, E: np.ndarray, device: str = "cpu", batch: int = 2048) -> np.ndarray:
+def predict(model, X: np.ndarray, E: np.ndarray, device: str = "cpu", batch: int = 512) -> np.ndarray:
     import torch
 
     out = []

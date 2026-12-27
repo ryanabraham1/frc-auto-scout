@@ -32,6 +32,11 @@ FIT_MARGIN = 0.3  # the runner-up robot must fit this much worse
 SIZE = (0.6, 1.7)  # observed / expected radius at the robot's depth
 Z_MAX = 2.8  # m: a piece can be held no higher (tall arms; floor spots are a few tenths off)
 HIGH = 1.0  # m: a piece held at least this high is raised to shoot
+# A piece followed down from there was lowered, not let go of (False: any sighting under HIGH counts as empty)
+LOWERED = True
+LOWER_BAND = 0.15  # m under HIGH that is still raised, once it was (heights are good to about this)
+LOWER_STEP, LOWER_MAX = 0.35, 0.5  # m a held piece comes down per sample, and at most between two sightings...
+LOWER_GAP = 0.5  # s: ...no farther apart than this; a lower piece than that is another one, on the carpet
 NEAR_Z = 0.7  # m: only a blob at least this high on a robot's line can hide whether it holds one up
 
 
@@ -164,24 +169,40 @@ def holding(cam, balls: np.ndarray, tracks: dict, radius_m: float, tol: float = 
     return out
 
 
+def _comes_down(was: tuple, now: tuple) -> bool:
+    """Is the piece sighted at `now` (t, z) the one held at `was`, no higher than HIGH any more?"""
+    (t0, z0), (t, z) = was, now
+    return (LOWERED and z >= 0 and t - t0 <= LOWER_GAP
+            and z0 - z <= min(LOWER_MAX, LOWER_STEP * max(1.0, (t - t0) * HZ)))
+
+
 def releases(samples: list, gap: float = 0.8, hold_min: float = 0.25, gone_n: int = 3, gone_win: float = 2.5,
              high: float = HIGH) -> list[tuple[float, float]]:
     """[(t_first, t_last)] of each spell a robot held a piece at least `high` m up and was then seen without
-    it (`gone_n` empty sightings within `gone_win` s, before holding one again)."""
-    out, run = [], None
+    it (`gone_n` empty sightings within `gone_win` s, before holding one again). A piece that comes down in
+    its hands (`_comes_down`) is still held: letting go of it down there is no release from up high."""
+    out, run, held, down = [], None, None, False  # held: (t, z) of the piece's last sighting; down: it was lowered
     for i, (t, z) in enumerate(samples):
         if z >= high:
             run = [t, t] if run is None or t - run[1] > gap else [run[0], t]
+            held, down = (t, z), False
             continue
         if run is None:
             continue
-        after = []
+        if _comes_down(held, (t, z)):
+            held = (t, z)
+            if z >= high - LOWER_BAND and not down:
+                run[1] = t
+            else:
+                down = True
+            continue
+        gone = 0
         for t2, z2 in samples[i:]:
-            if t2 > run[1] + gone_win or z2 >= high:
+            if t2 > held[0] + gone_win or z2 >= high or _comes_down(held, (t2, z2)):
                 break
-            after.append(t2)
-        if len(after) >= gone_n:
-            if run[1] - run[0] >= hold_min:
+            gone += 1
+        if gone >= gone_n:
+            if run[1] - run[0] >= hold_min and not down:
                 out.append((run[0], run[1]))
             run = None
     return out

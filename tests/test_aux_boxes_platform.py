@@ -20,7 +20,7 @@ def test_boxes_are_collected_when_apple_vision_is_available(monkeypatch, paralle
     monkeypatch.setattr(ocr, "has_vision", lambda: True)
     monkeypatch.setattr(pipeline, "_aux_detector", lambda: lambda pane, conf: [Det(10, 100, 90, 190, .9, "blue")])
     monkeypatch.setattr(pipeline, "reader", lambda: SimpleNamespace(read_many=lambda crops, teams: [{1351: .9}]))
-    cal = SimpleNamespace(aux_views={"blue_reef": (0, 0, 200, 200)}, frame_size=(200, 200))
+    cal = SimpleNamespace(event_key="test", aux_views={"blue_reef": (0, 0, 200, 200)}, frame_size=(200, 200))
     timeline = SimpleNamespace(clock=None, samples=[SimpleNamespace(t=0.0), SimpleNamespace(t=5.0)])
     boxes: list = []
 
@@ -41,7 +41,7 @@ def test_parallel_reads_preserve_frame_order_and_propagate_errors(monkeypatch):
 
     monkeypatch.setattr(pipeline, "_aux_detector", lambda: lambda pane, conf: [Det(10, 100, 90, 190, .9, "blue")])
     monkeypatch.setattr(pipeline, "reader", lambda: SimpleNamespace(read_many=read))
-    cal = SimpleNamespace(aux_views={"blue_reef": (0, 0, 200, 200)}, frame_size=(200, 200))
+    cal = SimpleNamespace(event_key="test", aux_views={"blue_reef": (0, 0, 200, 200)}, frame_size=(200, 200))
     timeline = SimpleNamespace(clock=None, samples=[SimpleNamespace(t=0.0), SimpleNamespace(t=5.0)])
     args = Video(), cal, timeline, {"red": [254], "blue": [1351]}, 0.25
     sequential, parallel = [], []

@@ -39,8 +39,13 @@ def match_view(src, dst):
 
 
 class AuxViewNormalizer:
-    def __init__(self, reference, views):
+    """`views`: {name: [x, y, w, h]} of the two panels, which is what a re-laid-out frame is matched on.
+    `tall`: {name: height} of a panel whose picture runs on below that (floor behind a caption): those
+    rows are moved with the rest, and the rows `views` covers come out the same with or without it."""
+
+    def __init__(self, reference, views, tall=None):
         self.views = sorted((views or {}).items(), key=lambda item: item[1][0])
+        self.tall = {name: h for name, h in (tall or {}).items() if name in (views or {}) and h > views[name][3]}
         self.reference = reference
         self.transforms = {}
         self.band = None
@@ -67,4 +72,8 @@ class AuxViewNormalizer:
                     self.transforms[key] = matrix
             out[y:y + h, x:x + w] = (cv2.warpAffine(pane, matrix, (w, h))
                                      if matrix is not None else 0)
+            if (full := self.tall.get(name)) is not None:
+                more = frame[ry:y + full, rx:rx + rw]
+                out[y + h:y + full, x:x + w] = (cv2.warpAffine(more, matrix, (w, full))[h:]
+                                                if matrix is not None else 0)
         return out

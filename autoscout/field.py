@@ -123,8 +123,10 @@ class Calibration:
         if self.lens is None:
             return px
         f, cx, cy, k1 = self.lens
-        K = np.array([[f, 0, cx], [0, f, cy], [0, 0, 1.0]])
-        return cv2.undistortPoints(px.reshape(-1, 1, 2), K, np.array([k1, 0, 0, 0, 0.0]), P=K).reshape(px.shape)
+        from .vision.camera3d import Camera
+
+        lens = Camera(f, cx, cy, k1, np.zeros(3), np.zeros(3), self.frame_size)
+        return (lens.straight(px) * f + (cx, cy)).reshape(px.shape)
 
     def _bent(self, px: np.ndarray) -> np.ndarray:
         """The other way: where this lens shows a straightened pixel."""

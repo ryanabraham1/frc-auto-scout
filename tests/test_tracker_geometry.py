@@ -68,3 +68,65 @@ def test_gap_fill_goes_round_a_reef_not_through_it():
     assert way((2.0, 1.0), (2.0, 2.0)) == 1.0  # clear of the REEF: straight
     straight = float(np.hypot(5.7 - 3.9, 5.4 - 2.8))
     assert way((5.7, 5.4), (3.9, 2.8)) > straight + 0.5  # across it: the way round
+
+
+def _two_robots(monkeypatch, other, second, meet=(1.0, 3.0), missing=(), ends=4.0, **consts):
+    """A tracker fed one still blue robot and `second`, an `other`-alliance robot that stands 0.6 m from it
+    between `meet` and 2 m away otherwise. missing: times the second one is not detected."""
+    from autoscout.vision import identity
+
+    monkeypatch.setattr(identity, "read_team_numbers_many", lambda frame, boxes, teams, **kw: [{} for _ in boxes])
+    for k, v in consts.items():
+        monkeypatch.setattr(trk, k, v)
+    cal = Calibration.load("2025casj")
+    tr = trk.RobotTracker(cal, FieldModel.load(2025), {"red": [1, 2, 3], "blue": [4, 5, 6]})
+
+    def box(x, y, alliance):
+        (fx, fy), ppm = cal.to_image([(x, y)])[0], cal.px_per_meter_x((x, y))
+        return Det(fx - 0.475 * ppm, fy - 0.66 * ppm, fx + 0.475 * ppm, fy, 0.7, alliance)
+
+    frame = np.zeros((1080, 1920, 3), np.uint8)
+    for t in np.round(np.arange(0, ends, 0.1), 3):
+        dets = [box(6.6, 2.3, "blue")]
+        if second(t) and not any(abs(t - m) < 1e-6 for m in missing):
+            # it drives off over 0.5 s: a jump would break its tracklet anyway
+            far = float(np.clip(max(meet[0] - t, t - meet[1]) / 0.5, 0, 1))
+            dets.append(box(6.6 + 0.6 + 1.4 * far, 2.3, other))
+        tr.update(float(t), frame, dets)
+    pieces = [x for x in tr.done + tr.active if x.obs]
+    return [sorted((x for x in pieces if (np.mean([o[1] for o in x.obs]) < 6.8) == left), key=lambda x: x.t0)
+            for left in (True, False)]
+
+
+def _seen(pieces, a, b, least=2):
+    """Frames between a and b in pieces the labelling keeps (it drops one-frame pieces)."""
+    return sum(a <= o[0] < b for x in pieces if len(x.obs) >= least for o in x.obs)
+
+
+def test_partners_side_by_side_are_a_piece_of_their_own_not_dropped(monkeypatch):
+    for pieces in _two_robots(monkeypatch, "blue", lambda t: True):
+        assert len(pieces) == 3  # before, side by side, after: each can be labelled on its own evidence
+        assert _seen(pieces, 1.0, 3.0) == 20  # and no frame of it is lost
+        assert 1.5 < len(pieces[1].obs) * 0.1 < 2.7
+
+
+def test_cutting_every_frame_lost_both_robots_while_they_stood_together(monkeypatch):
+    for pieces in _two_robots(monkeypatch, "blue", lambda t: True, CUT_PARTNERS="every"):
+        assert _seen(pieces, 1.0, 3.0) <= 1
+
+
+def test_bumper_colours_keep_opponents_apart_without_a_cut(monkeypatch):
+    for pieces in _two_robots(monkeypatch, "red", lambda t: True):
+        assert len(pieces) == 1 and _seen(pieces, 0.0, 4.0) == 40
+
+
+def test_a_missed_frame_side_by_side_is_not_a_new_meeting(monkeypatch):
+    for pieces in _two_robots(monkeypatch, "blue", lambda t: True, missing=(2.0, 2.5)):
+        assert len(pieces) == 3
+
+
+def test_the_robot_left_when_its_partner_is_lost_may_be_either(monkeypatch):
+    left, right = _two_robots(monkeypatch, "blue", lambda t: t < 2.0)
+    assert len(right) == 2  # it never leaves the pair's side again
+    assert len(left) == 3  # alone; with its partner; and after the partner was lost, when it may be that one
+    assert left[2].t0 < 2.0 + 0.1 + trk.LINK_GAP + 0.11 and _seen(left, 0.0, 4.0) == 40

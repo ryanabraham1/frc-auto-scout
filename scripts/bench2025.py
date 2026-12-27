@@ -12,6 +12,9 @@ the part being tested kept away from that record:
            CORAL detector directly.
   timing   With the node map known: how many official branches vision timed, and how many of those times
            line up with a score jump of that level (the scoreboard clock is a second witness).
+  chance   Only with --only: the same credit with every robot's path moved CHANCE_S in time. A branch that
+           still finds a robot at its spot found it by luck, so this is how much "a robot was there" is
+           worth. Needs no labels: it works on any event. Reanalyses the matches a second time.
   fms      Per-robot facts FMS records: AUTO coral credited to a robot that never left its start line
            (provably wrong), and whether the robot we call team X is where FMS says team X ended the
            match (BARGE) and whether it moved in AUTO (LEAVE). These test identity and tracking.
@@ -51,6 +54,7 @@ CORAL = ("L1", "L2", "L3", "L4")
 COMPONENTS = ("L1", "L2", "L3", "L4", "net", "processor")
 AUTO_PTS = {"L2": 4, "L3": 6, "L4": 7}
 TELE_PTS = {"L2": 3, "L3": 4, "L4": 5}
+CHANCE_S = 20.0  # s: far enough that a robot is on another errand
 CAGE_DX, MOVED_M = 0.9, 0.6  # reefscape2025.identity_evidence's own thresholds
 
 
@@ -72,6 +76,39 @@ def _apply(patches: dict) -> None:
     for name, value in patches.items():
         mod, attr = name.rsplit(".", 1)
         setattr(importlib.import_module(mod), attr, value)
+
+
+def _in_match(ctx, t, by: float):
+    """Time(s) moved `by` s, running off one end of the match and in at the other."""
+    a, b = ctx.clock.start_vt, ctx.clock.teleop_end_vt
+    return a + np.mod(np.asarray(t, float) - a + by, b - a)
+
+
+def _robots_elsewhen(by: float) -> None:
+    """From here on in this process, branches are credited with the robots of `by` s later. Only the two
+    places that ask "who was at this branch then" see the moved robots; coral and scores keep their times."""
+    from autoscout.games.reefscape2025 import Reefscape2025
+    from autoscout.vision import branch_visit
+
+    evidence, paths = Reefscape2025._spot_evidence, branch_visit.trajectories
+
+    def moved_evidence(self, ctx, a, cams):
+        at = evidence(self, ctx, a, cams)
+
+        def moved(poses, t0, t1):
+            mid = float(_in_match(ctx, (t0 + t1) / 2, by))
+            return at(poses, mid - (t1 - t0) / 2, mid + (t1 - t0) / 2)
+        return moved
+
+    def moved_paths(ctx, alliance, teams):
+        out = {}
+        for team, p in paths(ctx, alliance, teams).items():
+            q = p.copy()
+            q[:, 0] = _in_match(ctx, p[:, 0], -by)
+            out[team] = q[q[:, 0].argsort(kind="stable")]
+        return out
+
+    Reefscape2025._spot_evidence, branch_visit.trajectories = moved_evidence, moved_paths
 
 
 def _one(args) -> dict:
@@ -112,9 +149,10 @@ def track_facts(r: dict, fm) -> dict:
     return out
 
 
-def reanalyzed(keys: list[str], patches: dict | None = None, workers: int = 6) -> dict:
+def reanalyzed(keys: list[str], patches: dict | None = None, workers: int = 6, elsewhen: float = 0.0) -> dict:
     patches = patches or {}
-    with ProcessPoolExecutor(workers) as ex:
+    moved = {"initializer": _robots_elsewhen, "initargs": (elsewhen,)} if elsewhen else {}
+    with ProcessPoolExecutor(workers, **moved) as ex:
         return {r["match_key"]: r for r in ex.map(_one, [(k, patches, keys) for k in keys])}
 
 
@@ -184,7 +222,7 @@ def reef(keys: list[str], event: str, patches: dict | None = None, workers: int 
 def timing(results: dict) -> dict:
     """Of the scored L2-L4 actions, how many were paired with a branch, timed by its own coral, and
     found a robot at the spot (the three steps node credit needs)."""
-    n = paired = timed = spot = 0
+    n = paired = timed = spot = timed_spot = 0
     for r in results.values():
         for e in r["events"]:
             if e.get("kind") in ("L2", "L3", "L4") and "shares" in e:
@@ -192,10 +230,12 @@ def timing(results: dict) -> dict:
                 node = e.get("node")
                 if node:
                     paired += 1
+                    there = max(node["at_spot"].values(), default=0.0) >= 0.5
                     timed += node["timed"] == "coral"
-                    spot += max(node["at_spot"].values(), default=0.0) >= 0.5
+                    spot += there
+                    timed_spot += there and node["timed"] == "coral"
     return {"scores": n, "paired": paired / max(n, 1), "timed_by_coral": timed / max(n, 1),
-            "robot_at_spot": spot / max(n, 1)}
+            "robot_at_spot": spot / max(n, 1), "timed": timed, "robot_at_timed_spot": timed_spot / max(timed, 1)}
 
 
 # ---- fms: per-robot facts the field recorded ----------------------------------------------------
@@ -480,12 +520,17 @@ def run(event: str, keys: list[str], patches: dict | None = None, only=None, wor
     byk = event_matches(event)
     want = lambda s: only is None or s in only  # noqa: E731
     rep = {"event": event, "matches": keys, "patches": {k: repr(v) for k, v in (patches or {}).items()}}
+    chance = only is not None and "chance" in only
     if want("reef"):
         rep["reef"] = reef(keys, event, patches, workers)
-    if any(want(s) for s in ("timing", "fms", "plays", "opr", "decode", "scouts")):
+    if any(want(s) for s in ("timing", "fms", "plays", "opr", "decode", "scouts")) or chance:
         res = reanalyzed(keys, patches, workers)
         if want("timing"):
             rep["timing"] = timing(res)
+        if chance:  # only branches timed by their own coral: a score's own time is picked to suit the robots
+            luck = timing(reanalyzed(keys, patches, workers, elsewhen=CHANCE_S))
+            rep["chance"] = {"shift_s": CHANCE_S, **{k: [v[x] for x in ("timed", "robot_at_timed_spot")]
+                                                     for k, v in (("as_seen", timing(res)), ("moved", luck))}}
         if want("fms"):
             rep["fms"] = fms(res, byk)
         if want("plays"):
@@ -514,6 +559,10 @@ def show(rep: dict) -> None:
         t = rep["timing"]
         print(f"  L2-L4 scores ({t['scores']}): paired with a branch {t['paired']:.0%}, timed by its coral "
               f"{t['timed_by_coral']:.0%}, robot seen at the spot {t['robot_at_spot']:.0%}")
+    if "chance" in rep:
+        (n, seen), (_, luck) = rep["chance"]["as_seen"], rep["chance"]["moved"]
+        print(f"  a robot at the branch as its coral lands: {seen:.0%} of {n}; with the robots moved "
+              f"{rep['chance']['shift_s']:.0f} s, so by luck: {luck:.0%}")
     if "fms" in rep:
         f = rep["fms"]
         x = f["auto_coral_to_non_leavers"]
@@ -560,7 +609,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("event")
     ap.add_argument("--matches", type=Path, help="JSON list of match keys (default: every processed match with coral boxes)")
-    ap.add_argument("--only", help="comma-separated checks: reef,timing,fms,plays,opr,decode,scouts")
+    ap.add_argument("--only", help="comma-separated checks: reef,timing,chance,fms,plays,opr,decode,scouts")
     ap.add_argument("--set", action="append", default=[], metavar="MODULE.CONST=VALUE",
                     help="also run with this constant changed and print the difference (repeatable)")
     ap.add_argument("--workers", type=int, default=6)

@@ -115,6 +115,11 @@ the 2025 plugin grew them late, on top of older logic that did worse.
   close-ups, or keep to what sits near the tags. On the sim, bumper reads placed through these
   close-ups' floor maps put more track on the wrong robot (2.2-3.3% of observations without them,
   3.9-4.2% with them).
+- **Close-ups that never move: solve them once, together, and place robots on the wide shot's own map.**
+  `scripts/calibrate_fixed_closeups.py EVENT` finds the AprilTags in frames of several matches, checks that the
+  cameras hold still, and solves cameras of one make with a shared lens (one panel alone shows too few tags to
+  fix its own). If the wide shot's floor map was clicked by hand, keep the close-ups on that map
+  (`fusion.SolvedView`), even where it is wrong. The two views must agree, or one robot is tracked as two.
 - **Grade tracking the way it is used, and find out which stage failed.** Count positions the tracker
   coasted through (right place, robot hidden) as well as seen ones: on the sim that is 91-95% of the
   match on the right robot, not 70%. Then split the misses by stage against the truth: no detection,

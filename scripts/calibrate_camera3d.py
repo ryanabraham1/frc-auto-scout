@@ -63,6 +63,13 @@ def draw(cam, img, fm, year, seen=()):
     return img
 
 
+def warn_fold(cam, region):
+    """A strong k1 fitted to tags near the middle can fold the picture over before its corners."""
+    if not cam.covers(region):
+        print(f"  WARNING: this lens folds over {cam.reach:.0f} px from its middle, inside the picture: no floor "
+              "position past that. More tags near the edges would settle it")
+
+
 def solve_wide(a, res, frames, cal, year):
     h, w = frames[0].shape[:2]
     bottom = a.bottom or min(h, cal.view[1] + cal.view[3] + 3)
@@ -76,6 +83,7 @@ def solve_wide(a, res, frames, cal, year):
         sys.exit(f"not enough tags: decoded {sorted(obs)}, clicked {sorted(clicks)}")
     print(f"decoded {sorted(obs)} clicked {sorted(clicks)}: rms {cam.rms:.2f} px over {cam.n_points} points, "
           f"f {cam.f:.0f}, k1 {cam.k1:.3f}, camera at {np.round(cam.centre, 2).tolist()}")
+    warn_fold(cam, region)
     return {"camera": cam.to_dict(), "from_match": a.match, "region": list(region),
             "ref_tags": {str(i): np.round(c, 2).tolist() for i, c in obs.items()},
             "clicks": {str(i): v for i, v in clicks.items()}}, cam, obs, bottom
@@ -135,6 +143,7 @@ def solve_views(a, res, frames, cal, year) -> dict:
             continue
         print(f"{name}: f {ref.f:.0f}, k1 {ref.k1:.3f}, camera at {np.round(ref.centre, 2).tolist()}; tags missed by "
               + ", ".join(f"{k.split('_')[1]} {c.rms:.2f}" for k, c in zip(keys, got[1]) if c is not None) + " px")
+        warn_fold(ref, region)
         out[name] = {"camera": ref.to_dict(), "from_match": a.match, "region": list(region),
                      "ref_tags": {str(i): np.round(c, 2).tolist() for i, c in seen[0].items()}}
         cams[name] = dict(zip(keys, got[1]))

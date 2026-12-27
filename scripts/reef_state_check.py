@@ -35,7 +35,7 @@ def detect_tags(view_img):
                                 cv2.aruco.DetectorParameters())
     g = cv2.resize(cv2.cvtColor(view_img, cv2.COLOR_BGR2GRAY), None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
     cs, ids, _ = d.detectMarkers(g)
-    return {int(i): c[0] / 2 for i, c in zip(ids.ravel(), cs) if int(i) in F.TAGS} if ids is not None else {}
+    return {int(i): (c[0] + 0.5) / 2 - 0.5 for i, c in zip(ids.ravel(), cs) if int(i) in F.TAGS} if ids is not None else {}
 
 
 RED_TAGS, BLUE_TAGS = {1, 2, 6, 7, 8, 9, 10, 11}, {12, 13, 17, 18, 19, 20, 21, 22}

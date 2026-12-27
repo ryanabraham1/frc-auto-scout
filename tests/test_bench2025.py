@@ -58,3 +58,29 @@ def test_paired_bootstrap_sees_a_change_that_holds_in_every_match():
     better = {"per_match": {f"m{i}": {"n_L4": 10.0, "err_L4": 4.0} for i in range(12)}}
     d, lo, hi = b.bootstrap_diff(a, better, ("L4",), n=500)
     assert abs(d - 0.1) < 1e-9 and lo > 0  # (6 - 4) / (2 * 10) in every resample
+
+
+def test_the_luck_check_moves_the_robots_and_nothing_else(monkeypatch):
+    import numpy as np
+
+    from autoscout.games.reefscape2025 import Reefscape2025
+    from autoscout.vision import branch_visit
+
+    # one robot, at the branch from 60 to 62 s of a match that runs from 10 to 170 s
+    def evidence(self, ctx, a, cams):
+        return lambda poses, t0, t1: ({1: float(t0 < 62 and t1 > 60)}, {1: "at"})
+
+    monkeypatch.setattr(Reefscape2025, "_spot_evidence", evidence)
+    monkeypatch.setattr(branch_visit, "trajectories", lambda ctx, a, teams: {1: np.array([[25.0, 5, 5, 1], [61.0, 1, 2, 1]])})
+    b._robots_elsewhen(20.0)
+    ctx = SimpleNamespace(clock=SimpleNamespace(start_vt=10.0, teleop_end_vt=170.0))
+    at = Reefscape2025._spot_evidence(None, ctx, "red", {})
+    assert at([], 60.5, 61.5)[0][1] == 0.0 and at([], 40.5, 41.5)[0][1] == 1.0
+    p = branch_visit.trajectories(ctx, "red", [1])[1]
+    assert p[:, 0].tolist() == [41.0, 165.0] and p[0, 1:3].tolist() == [1, 2]  # 5 s before the start comes in at the end
+
+
+def test_luck_is_read_off_branches_timed_by_their_own_coral():
+    ev = lambda timed, w: {"kind": "L4", "shares": {1: 1.0}, "node": {"timed": timed, "at_spot": {"1": w}}}  # noqa: E731
+    t = b.timing({"m": {"events": [ev("coral", 0.9), ev("coral", 0.1), ev("score", 0.9)]}})
+    assert t["timed"] == 2 and t["robot_at_timed_spot"] == 0.5
