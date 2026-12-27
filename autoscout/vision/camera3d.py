@@ -63,6 +63,40 @@ class Camera:
     rms: float = 0.0  # px, over the points it was solved from
     n_points: int = 0
     tags: list = field(default_factory=list)
+    # The lens bend, one of two ways. k1 (OpenCV's) turns back on itself when it is strongly negative: past
+    # `reach` px from the middle the picture folds over, and pixels there have no answer. `div` (the division
+    # model: straight = bent / (1 + div * bent^2), in focal lengths) never does. When set, k1 is not used.
+    div: float = 0.0
+
+    @property
+    def reach(self) -> float:
+        """How far from the lens's middle (px) this lens model holds; inf when it holds everywhere."""
+        if self.div:
+            return self.f / np.sqrt(-self.div) if self.div < 0 else np.inf
+        return self.f * 2 / 3 * np.sqrt(-1 / (3 * self.k1)) if self.k1 < 0 else np.inf
+
+    def covers(self, region) -> bool:
+        """Does the lens model hold over the whole of a picture (x0, y0, x1, y1)?"""
+        x0, y0, x1, y1 = region
+        return bool(max(np.hypot(x - self.cx, y - self.cy) for x in (x0, x1) for y in (y0, y1)) < self.reach)
+
+    def straight(self, px) -> np.ndarray:
+        """Pixels -> where a lens that does not bend shows them, in focal lengths from the middle. Past
+        `reach` the direction stops at the last one the model has."""
+        d = (np.asarray(px, np.float64).reshape(-1, 2) - (self.cx, self.cy)) / self.f
+        if self.div:
+            r2 = np.minimum((d ** 2).sum(1, keepdims=True), (0.999 * self.reach / self.f) ** 2)
+            return d / (1 + self.div * r2)
+        if not self.k1:
+            return d
+        # u * (1 + k1 u^2) = r, by Newton. cv2.undistortPoints stops after five rounds, which near the
+        # fold is up to tens of pixels short.
+        r = np.linalg.norm(d, axis=1, keepdims=True)
+        top = np.sqrt(-1 / (3 * self.k1)) if self.k1 < 0 else np.inf
+        u = np.minimum(r, top * 0.999)
+        for _ in range(30):
+            u = np.clip(u - (u * (1 + self.k1 * u * u) - r) / np.maximum(1 + 3 * self.k1 * u * u, 1e-6), 0.0, top)
+        return d * (u / np.maximum(r, 1e-12))
 
     @property
     def K(self) -> np.ndarray:
@@ -88,6 +122,11 @@ class Camera:
         p = np.asarray(pts, np.float64).reshape(-1, 1, 3)
         if not len(p):
             return np.zeros((0, 2))
+        if self.div:
+            q = p.reshape(-1, 3) @ self.R.T + np.asarray(self.tvec, float).reshape(3)
+            u = q[:, :2] / np.where(np.abs(q[:, 2:]) < 1e-9, 1e-9, q[:, 2:])
+            bend = 2 / (1 + np.sqrt(np.maximum(1 - 4 * self.div * (u ** 2).sum(1, keepdims=True), 0.0)))
+            return self.f * bend * u + (self.cx, self.cy)
         out, _ = cv2.projectPoints(p, np.asarray(self.rvec, float), np.asarray(self.tvec, float), self.K, self.dist)
         return out.reshape(-1, 2)
 
@@ -98,25 +137,25 @@ class Camera:
 
     def rays(self, px) -> tuple[np.ndarray, np.ndarray]:
         """(camera centre, Nx3 unit directions in the field frame) of the rays through pixels."""
-        import cv2
-
-        p = np.asarray(px, np.float64).reshape(-1, 1, 2)
-        n = cv2.undistortPoints(p, self.K, self.dist).reshape(-1, 2)
+        n = self.straight(px)
         d = np.c_[n, np.ones(len(n))] @ self.R  # R.T @ d for every row
         return self.centre, d / np.linalg.norm(d, axis=1, keepdims=True)
 
     def floor(self, px, z: float = 0.0) -> np.ndarray:
-        """Field (x, y) where each pixel's ray meets the horizontal plane at height z (nan above the horizon)."""
+        """Field (x, y) where each pixel's ray meets the horizontal plane at height z (nan above the horizon, and
+        where the lens model does not reach)."""
         c, d = self.rays(px)
         with np.errstate(divide="ignore", invalid="ignore"):
             lam = (z - c[2]) / d[:, 2]
         out = c[:2] + lam[:, None] * d[:, :2]
-        out[~(lam > 0)] = np.nan
+        far = np.hypot(*(np.asarray(px, np.float64).reshape(-1, 2) - (self.cx, self.cy)).T) >= self.reach
+        out[~(lam > 0) | far] = np.nan
         return out
 
     def to_dict(self) -> dict:
         return {"f": round(float(self.f), 3), "cx": round(float(self.cx), 2), "cy": round(float(self.cy), 2),
-                "k1": round(float(self.k1), 5), "rvec": [round(float(v), 6) for v in np.ravel(self.rvec)],
+                "k1": round(float(self.k1), 5), **({"div": round(float(self.div), 5)} if self.div else {}),
+                "rvec": [round(float(v), 6) for v in np.ravel(self.rvec)],
                 "tvec": [round(float(v), 5) for v in np.ravel(self.tvec)], "size": list(self.size),
                 "rms": round(float(self.rms), 3), "n_points": int(self.n_points), "tags": list(self.tags)}
 
@@ -124,12 +163,12 @@ class Camera:
     def from_dict(cls, d: dict) -> "Camera":
         return cls(f=d["f"], cx=d["cx"], cy=d["cy"], k1=d.get("k1", 0.0), rvec=np.array(d["rvec"], float),
                    tvec=np.array(d["tvec"], float), size=tuple(d["size"]), rms=d.get("rms", 0.0),
-                   n_points=d.get("n_points", 0), tags=d.get("tags", []))
+                   n_points=d.get("n_points", 0), tags=d.get("tags", []), div=d.get("div", 0.0))
 
     def shifted(self, dx: float, dy: float) -> "Camera":
         """The same camera for a picture moved (dx, dy) px inside the frame (a re-laid-out broadcast)."""
         return Camera(self.f, self.cx + dx, self.cy + dy, self.k1, self.rvec, self.tvec, self.size, self.rms,
-                      self.n_points, self.tags)
+                      self.n_points, self.tags, self.div)
 
 
 def detect_tags(frame, region=None, scales=(1, 2, 3, 4)) -> dict[int, np.ndarray]:
@@ -309,9 +348,8 @@ def reaim(cam: Camera, obs: dict[int, np.ndarray], year: int, zoom: float = ZOOM
 
         def res(p):
             R = cv2.Rodrigues(p[:3])[0]
-            K = np.array([[p[3], 0, cam.cx], [0, p[3], cam.cy], [0, 0, 1.0]])
-            pr, _ = cv2.projectPoints(obj, p[:3], -R @ centre, K, cam.dist)
-            return (pr.reshape(-1, 2) - img).ravel()
+            aimed = Camera(p[3], cam.cx, cam.cy, cam.k1, p[:3], -R @ centre, cam.size, div=cam.div)
+            return (aimed.project(obj) - img).ravel()
 
         sol = min((least_squares(res, np.r_[rv, cam.f], bounds=(np.r_[[-np.inf] * 3, cam.f - span], np.r_[[np.inf] * 3, cam.f + span]),
                                  loss="soft_l1", f_scale=2.0, x_scale=np.r_[[0.1] * 3, cam.f]) for rv in starts),
@@ -319,7 +357,7 @@ def reaim(cam: Camera, obs: dict[int, np.ndarray], year: int, zoom: float = ZOOM
         err = np.sqrt((res(sol.x).reshape(-1, 4, 2) ** 2).sum(2).mean(1))  # per tag
         R = cv2.Rodrigues(sol.x[:3])[0]
         out = Camera(float(sol.x[3]), cam.cx, cam.cy, cam.k1, sol.x[:3].copy(), -R @ centre, cam.size,
-                     float(np.sqrt((err ** 2).mean())), len(obj), list(ids))
+                     float(np.sqrt((err ** 2).mean())), len(obj), list(ids), cam.div)
         return out, err
 
     out, err = fit(ids)
@@ -432,8 +470,10 @@ def solve_same_lens(views: dict[str, dict[int, np.ndarray]], centres: dict[str, 
     focal length, lens bend and how far the picture's middle sits from the lens's (`centres`: each panel's
     middle; only the height is fitted). A broadcast's two REEF close-ups show four or five tags each. Alone
     that cannot tell a lens's bend from its distance, and the two solves come out metres of floor apart;
-    together it can: at 2025casj a tag left out of the solve is then predicted to 1.4 px (median), against
-    4.7 px with a straight lens. `views`: {name: observe_tags output}; `starts`: a rough camera for each."""
+    together it can: at 2025casj a tag left out of the solve is then predicted to 1.6 px (median), against
+    5 px with a straight lens. The bend is the division model's: k1 fits the tags as well, but folds the
+    picture over 442 px from the middle, and the panels' corners are 571 px out.
+    `views`: {name: observe_tags output}; `starts`: a rough camera for each."""
     from scipy.optimize import least_squares
 
     tags, _ = tag_layout(year)
@@ -444,8 +484,8 @@ def solve_same_lens(views: dict[str, dict[int, np.ndarray]], centres: dict[str, 
         return None
 
     def cams(p):
-        return {n: Camera(float(p[0]), centres[n][0], centres[n][1] + float(p[2]), float(p[1]), p[3 + 6 * k: 6 + 6 * k],
-                          p[6 + 6 * k: 9 + 6 * k], tuple(size)) for k, n in enumerate(names)}
+        return {n: Camera(float(p[0]), centres[n][0], centres[n][1] + float(p[2]), 0.0, p[3 + 6 * k: 6 + 6 * k],
+                          p[6 + 6 * k: 9 + 6 * k], tuple(size), div=float(p[1])) for k, n in enumerate(names)}
 
     def res(p):
         c = cams(p)
@@ -453,11 +493,11 @@ def solve_same_lens(views: dict[str, dict[int, np.ndarray]], centres: dict[str, 
 
     f0 = float(np.mean([starts[n].f for n in names]))
     pose = np.concatenate([np.r_[np.ravel(starts[n].rvec), np.ravel(starts[n].tvec)] for n in names])
-    lo = np.r_[0.5 * f0, -0.7, -400.0, np.full(len(pose), -np.inf)]
+    lo = np.r_[0.5 * f0, -1.2, -400.0, np.full(len(pose), -np.inf)]
     hi = np.r_[2.0 * f0, 0.4, 400.0, np.full(len(pose), np.inf)]
-    fits = [least_squares(res, np.r_[f0, k1, dy, pose], bounds=(lo, hi), loss="soft_l1", f_scale=2.0,
+    fits = [least_squares(res, np.r_[f0, bend, dy, pose], bounds=(lo, hi), loss="soft_l1", f_scale=2.0,
                           x_scale=np.r_[f0, 0.1, 50.0, np.tile([0.1] * 3 + [1.0] * 3, len(names))])
-            for k1, dy in ((0.0, 0.0), (-0.2, 70.0))]
+            for bend, dy in ((0.0, 0.0), (-0.3, 70.0))]
     out = cams(min(fits, key=lambda s: s.cost).x)
     for n, c in out.items():
         c.rvec, c.tvec = c.rvec.copy(), c.tvec.copy()

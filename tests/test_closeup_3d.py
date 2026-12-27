@@ -12,16 +12,16 @@ from autoscout.vision.aux_views import AuxViewNormalizer
 from autoscout.vision.detect import Det
 
 
-def _camera(centre, look, f, cx, cy, k1=0.0, size=(1920, 1080)):
+def _camera(centre, look, f, cx, cy, k1=0.0, size=(1920, 1080), div=0.0):
     z = np.subtract(look, centre) / np.linalg.norm(np.subtract(look, centre))
     x = np.cross(z, [0, 0, 1.0])
     x /= np.linalg.norm(x)
     R = np.array([x, np.cross(z, x), z])
-    return c3.Camera(f, cx, cy, k1, cv2.Rodrigues(R)[0].ravel(), -R @ np.asarray(centre, float), size)
+    return c3.Camera(f, cx, cy, k1, cv2.Rodrigues(R)[0].ravel(), -R @ np.asarray(centre, float), size, div=div)
 
 
 WIDE = _camera((8.7, -9.0, 4.7), (8.7, 4.0, 0.0), 1290, 960, 320)
-CLOSE = _camera((8.4, 4.0, 2.1), (4.5, 4.0, 0.7), 660, 480, 950, -0.33)
+CLOSE = _camera((8.4, 4.0, 2.1), (4.5, 4.0, 0.7), 700, 480, 950, div=-0.6)
 
 
 def _bent_map():
@@ -95,17 +95,50 @@ def test_saved_close_up_cameras_show_the_tags_where_they_were_seen():
             assert np.linalg.norm(cam.project(c3.tag_corners(2025, tag)) - px, axis=1).max() < 2.0
 
 
+def test_saved_close_up_lenses_hold_to_the_panels_corners():
+    """A k1 lens fitted to the same tags folded 442 px out: robots near a panel's sides landed metres away."""
+    for name in ("blue_reef", "red_reef"):
+        cam = c3.load_event_camera("2025casj", name)
+        x0, y0, x1, y1 = c3.view_spec("2025casj", name)["region"]
+        assert cam.covers((x0, y0, x1, y1))
+        px = np.array([(x, y) for x in np.linspace(x0, x1 - 1, 25) for y in np.linspace(870, y1 - 1, 9)])
+        floor = cam.floor(px)
+        assert np.allclose(cam.project(np.c_[floor, np.zeros(len(px))]), px, atol=1e-3)
+
+
+# feet of the guardrail panels in configs/events/2025casj_ref.jpg, full-frame px: 343 to 469 px from the lens's middle
+GUARDRAIL = [(141, 914), (75, 957), (14, 1015), (887, 938), (940, 984)]
+
+
+def test_the_guardrail_runs_to_the_panels_edge_in_the_event_still():
+    """The foot of the guardrail, read off configs/events/2025casj_ref.jpg far outside the tags."""
+    cam = c3.load_event_camera("2025casj", "blue_reef")
+    for px in GUARDRAIL:
+        y = cam.floor([px])[0, 1]
+        assert min(abs(y), abs(y - 8.052)) < 0.3  # the rail stands a little outside the field's edge
+
+
+def test_a_folding_lens_says_so_and_gives_no_position_past_the_fold():
+    cam = _camera((8.4, 4.0, 2.1), (4.5, 4.0, 0.7), 660, 480, 950, -0.33)
+    assert not cam.covers((0, 645, 960, 1080)) and cam.covers((200, 800, 760, 1080))
+    inside, past = (480 + cam.reach - 6, 950), (480 + cam.reach + 6, 950)
+    spot = cam.floor([inside, past])
+    assert np.isnan(spot[1]).all()
+    assert np.allclose(cam.project([[*spot[0], 0.0]])[0], inside, atol=0.01)  # five rounds of cv2 miss by 10 px and more
+    assert np.isfinite(cam.rays([past])[1]).all()
+
+
 def test_two_cameras_of_one_make_are_solved_from_few_tags():
     centres = {"blue": (480, 830), "red": (1440, 830)}
-    true = {"blue": _camera((8.4, 4.0, 2.1), (4.5, 4.0, 0.7), 660, 480, 950, -0.33),
-            "red": _camera((9.2, 4.0, 2.1), (13.1, 4.0, 0.7), 660, 1440, 950, -0.33)}
+    true = {"blue": _camera((8.4, 4.0, 2.1), (4.5, 4.0, 0.7), 700, 480, 950, div=-0.6),
+            "red": _camera((9.2, 4.0, 2.1), (13.1, 4.0, 0.7), 700, 1440, 950, div=-0.6)}
     tags = {"blue": (12, 13, 21, 22), "red": (1, 2, 9, 10, 11)}
     obs = {n: {i: true[n].project(c3.tag_corners(2025, i)) for i in tags[n]} for n in true}
     rough = {n: _camera(c.centre + [0.2, 0.1, -0.1], (4.5 if n == "blue" else 13.1, 4.1, 0.8), 610, *centres[n]) for n, c in true.items()}
     got = c3.solve_same_lens(obs, centres, (1920, 1080), 2025, rough)
     for n, c in true.items():
         assert np.allclose(got[n].centre, c.centre, atol=0.02)
-        assert got[n].k1 == pytest.approx(-0.33, abs=0.01) and got[n].cy == pytest.approx(950, abs=3)
+        assert got[n].div == pytest.approx(-0.6, abs=0.02) and got[n].cy == pytest.approx(950, abs=3)
     assert c3.solve_same_lens({"blue": obs["blue"]}, centres, (1920, 1080), 2025, rough) is None
 
 

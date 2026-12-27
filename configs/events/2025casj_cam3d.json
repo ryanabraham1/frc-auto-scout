@@ -92,25 +92,26 @@
  },
  "blue_reef": {
   "camera": {
-   "f": 661.735,
+   "f": 704.489,
    "cx": 480.0,
-   "cy": 954.1,
-   "k1": -0.33229,
+   "cy": 962.9,
+   "k1": 0.0,
+   "div": -0.60282,
    "rvec": [
-    1.452835,
-    1.551905,
-    -1.024895
+    1.464881,
+    1.56384,
+    -1.01507
    ],
    "tvec": [
-    -3.51538,
-    -1.40539,
-    8.74124
+    -3.51357,
+    -1.53549,
+    8.94429
    ],
    "size": [
     1920,
     1080
    ],
-   "rms": 0.583,
+   "rms": 0.549,
    "n_points": 16,
    "tags": [
     12,
@@ -208,29 +209,30 @@
     ]
    ]
   },
-  "by": "scripts/calibrate_fixed_closeups.py, 54 frames; a tag left out is predicted to 1.7 px (median)"
+  "by": "scripts/calibrate_fixed_closeups.py, 54 frames; a tag left out is predicted to 1.6 px (median)"
  },
  "red_reef": {
   "camera": {
-   "f": 661.735,
+   "f": 704.489,
    "cx": 1440.0,
-   "cy": 954.1,
-   "k1": -0.33229,
+   "cy": 962.9,
+   "k1": 0.0,
+   "div": -0.60282,
    "rvec": [
-    1.544983,
-    -1.506218,
-    0.949313
+    1.557086,
+    -1.518524,
+    0.938779
    ],
    "tvec": [
-    3.76337,
-    5.92057,
-    -7.44742
+    3.76876,
+    6.06393,
+    -7.11886
    ],
    "size": [
     1920,
     1080
    ],
-   "rms": 0.757,
+   "rms": 0.709,
    "n_points": 20,
    "tags": [
     1,
@@ -347,6 +349,6 @@
     ]
    ]
   },
-  "by": "scripts/calibrate_fixed_closeups.py, 54 frames; a tag left out is predicted to 1.7 px (median)"
+  "by": "scripts/calibrate_fixed_closeups.py, 54 frames; a tag left out is predicted to 1.6 px (median)"
  }
 }

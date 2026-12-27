@@ -104,7 +104,9 @@ def main(a) -> None:
             if got and n in got:
                 left[f"{n}:{i}"] = miss(got[n], i, obs[n][i])
     for n, c in cams.items():
-        print(f"{n}: f {c.f:.0f}, k1 {c.k1:+.3f}, middle row {c.cy:.0f}, camera at {np.round(c.centre, 2).tolist()}, tags fit to {c.rms:.2f} px")
+        print(f"{n}: f {c.f:.0f}, bend {c.div:+.3f}, middle row {c.cy:.0f}, camera at {np.round(c.centre, 2).tolist()}, tags fit to {c.rms:.2f} px")
+        if not c.covers(regions[n]):
+            print(f"  WARNING: this lens only holds {c.reach:.0f} px from its middle, short of the panel's corners")
     print("left out and predicted: " + ", ".join(f"{k} {v:.1f}" for k, v in left.items()) + f" px (median {np.median(list(left.values())):.1f})")
     if not a.write:
         return

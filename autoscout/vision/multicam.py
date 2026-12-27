@@ -227,7 +227,7 @@ def load_views(event_key: str, rects: dict, frame_size, aims: dict | None = None
                 plan.append((aim["t"], None, None))
                 continue
             cam = camera3d.Camera(aim.get("f", ref.f), ref.cx, ref.cy, ref.k1, np.array(aim["rvec"], float),
-                                  np.array(aim["tvec"], float), ref.size, aim.get("rms", 0.0), ref.n_points, aim.get("tags", []))
+                                  np.array(aim["tvec"], float), ref.size, aim.get("rms", 0.0), ref.n_points, aim.get("tags", []), ref.div)
             plan.append((aim["t"], cam, None if saved is None else _ghosts_as_aimed(saved, ref, cam, rect)))
         first = next(p for p in plan if p[1] is not None)
         out.append(View(name, first[1], rect, first[2], plan if len(plan) > 1 else None, covers))
@@ -432,7 +432,7 @@ def match_closeups(event_key: str, rects: dict | None, frame_size, samples, dete
     if not rects or not any(camera3d.load_event_camera(event_key, n) for n in rects):
         return None
     # aims are of the event's cameras as solved now: a re-solved event measures again
-    solved = {n: [round(float(v), 3) for v in (c.f, c.k1, *c.centre)] for n in rects
+    solved = {n: [round(float(v), 3) for v in (c.f, c.div or c.k1, *c.centre)] for n in rects
               if (c := camera3d.load_event_camera(event_key, n)) is not None}
     saved = json.loads(cache.read_text()) if cache is not None and cache.exists() else {}
     aims = saved.get("aims") if saved.get("cameras") == solved else None

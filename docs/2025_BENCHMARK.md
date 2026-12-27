@@ -84,6 +84,7 @@ pending independent, frame-level identities and scoring labels from other events
 | `plays` | Scores a person checked on footage | `benchmarks/attribution/*.user_verified.json`, then AI-read footage checks, reported apart. |
 | `scouts` | Scout sheets, only where FMS confirms them | See below. |
 | `opr` | Official counts split by leave-one-match-out component OPR | Comparing two versions (paired bootstrap). Too noisy to grade one version. |
+| `chance` | none (robots moved 20 s in time) | How often a branch finds a robot at its spot by luck. Only runs when named in `--only`: it reanalyses every match twice. |
 | `timing` | none (a count) | Of L2-L4 scores: paired with a branch, timed by its own coral, robot seen at the spot. |
 | `decode` | Official counts | Decoded score-jump actions against the official counts. |
 
@@ -305,6 +306,18 @@ robots the wide shot had already boxed. With it, 1 of 396 was.
 | Gap over 1.6 m, the most a bumper read may be off | 17% | 13% |
 | Close-up boxes tied to one wide-shot robot | 295 | 349 |
 
+**December 26: the close-ups' lens now holds to the panels' corners.** (The numbers above were measured with
+the lens before.) A `k1` lens fitted the tags, which end 375 px from the lens's middle, but folded the picture
+over at 442 px, and the corners are at 571 px. 14% of each panel's floor (below row 850) is over 420 px out:
+a robot there got a position up to metres off, or none. OpenCV's undistortion also stops after five rounds, tens
+of pixels short near the fold. Both close-ups are re-solved from the same saved tags with a division lens, which
+cannot fold. It fits the tags as well (a tag left out is predicted to 1.6 px, median, 1.7 before; the mean is
+worse, 2.4 against 2.0). Five feet of the guardrail in the event still, 343 to 469 px out and used in no fit, now
+land 0.08 to 0.26 m from the field's edge. The two farthest were 0.67 and 0.68 m off, now 0.18 and 0.19 m.
+Within 420 px positions move by 5 cm or less (median). The calibration scripts now warn when a lens folds
+inside its picture. 2026hop (wide and blue HUB), 2026cosp (red HUB) and 2026cur (wide) still do, and need solving
+again from their videos. Credit has not been measured.
+
 **Close-up tracking is therefore on for 2025casj** (`pipeline.MULTICAM`; it needs solved cameras). On those
 48 s, robots were tracked for 84% of the time instead of 74%. It costs detector time on every tracked frame.
 
@@ -327,6 +340,12 @@ cmd /c mklink /J data-new\videos data\videos
 $env:AUTOSCOUT_DATA = "data-new"
 .venv\Scripts\python.exe -m autoscout.cli run-event 2025casj --workers 1 --matches qm45,qm46,qm47,qm48,qm49,qm50,qm51,qm52
 .venv\Scripts\python.exe scripts\bench2025.py 2025casj --only scouts,plays,decode,fms --workers 2
+```
+
+To see how much of "a robot was at the branch" is luck, on any processed event (no labels needed):
+
+```
+.venv\Scripts\python.exe scripts\bench2025.py 2025casj --only timing,chance --workers 2
 ```
 
 The algae rules act on saved results, so one processed folder is enough to compare them:
