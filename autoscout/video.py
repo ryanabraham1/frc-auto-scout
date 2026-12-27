@@ -46,21 +46,28 @@ def download(youtube_id: str, out_dir: Path | None = None, height: int = 720) ->
         "-o", str(out_dir / "%(id)s.%(ext)s"),
         "--js-runtimes", "node", "--remote-components", "ejs:github",
     ]
-    cookies = config.yt_cookies()
-    if cookies:
-        cmd += ["--cookies", str(cookies)]
+    login: list[str] = []
+    if cookies := config.yt_cookies():
+        login = ["--cookies", str(cookies)]
     elif browser := config.yt_cookies_browser():
-        cmd += ["--cookies-from-browser", browser]
+        login = ["--cookies-from-browser", browser]
+    cmd += login
     cmd.append(f"https://www.youtube.com/watch?v={youtube_id}")
     last_err = ""
     # When YouTube answers the default client with "confirm you're not a bot" (it does after many
     # downloads from one address), other player clients usually still work: web_embedded serves
     # 1080p H.264, mweb/android_vr are further fallbacks.
-    clients = [None, "web_embedded", "mweb", "android_vr"]
-    for attempt in range(len(clients)):
+    # YouTube sometimes hides the formats from a signed-in account only, so the last try is signed out.
+    tries = [(client, True) for client in (None, "web_embedded", "mweb", "android_vr")]
+    if login:
+        tries.append((None, False))
+    for client, signed_in in tries:
         args = list(cmd)
-        if clients[attempt]:
-            args[-1:-1] = ["--extractor-args", f"youtube:player_client={clients[attempt]}"]
+        if not signed_in:
+            i = args.index(login[0])
+            del args[i : i + 2]
+        if client:
+            args[-1:-1] = ["--extractor-args", f"youtube:player_client={client}"]
         res = subprocess.run(args, capture_output=True, text=True)
         for ext in ("mp4", "mkv", "webm"):
             p = out_dir / f"{youtube_id}.{ext}"
