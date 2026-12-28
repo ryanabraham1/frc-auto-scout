@@ -2,14 +2,24 @@
 from __future__ import annotations
 
 import functools
+import threading
 import warnings
 
 import cv2
 import numpy as np
 
 
-@functools.lru_cache(maxsize=1)
+_loading = threading.Lock()
+
+
 def reader():
+    """The engine, loaded once: whoever asks while another thread is loading it waits for that one."""
+    with _loading:
+        return _load()
+
+
+@functools.lru_cache(maxsize=1)
+def _load():
     import easyocr
 
     from . import config

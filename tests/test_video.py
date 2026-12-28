@@ -126,3 +126,38 @@ def test_iter_at_gives_the_frames_a_full_read_gives(tmp_path):
     assert [t for t, _ in got] == want
     assert all(np.array_equal(f, full[ts[k]]) for (_, f), k in zip(got, (7, 8, 31, 80)))
     assert list(Video(path).iter_at([])) == []
+
+
+@pytest.mark.parametrize("step", [4, 7, 30])
+def test_few_frames_come_out_as_a_full_read_gives_them(tmp_path, monkeypatch, step):
+    """Leaving the frames nobody asked for undecoded changes none of those somebody did (H.264 with B-frames)."""
+    import av
+
+    from autoscout import video as module
+
+    path = tmp_path / "b.mp4"
+    rng = np.random.default_rng(7)
+    with av.open(str(path), "w") as box:
+        stream = box.add_stream("libx264", rate=30, options={"bf": "3", "g": "40", "b-pyramid": "none"})
+        stream.width, stream.height, stream.pix_fmt = 160, 96, "yuv420p"
+        noise = rng.integers(0, 256, (96, 400, 3), dtype=np.uint8)
+        for k in range(100):
+            box.mux(stream.encode(av.VideoFrame.from_ndarray(noise[:, 2 * k: 2 * k + 160].copy(), format="bgr24")))
+        box.mux(stream.encode())
+    full = [f for _, f in Video(path).iter_frames()]
+    assert len(full) == 100
+
+    skips, real = [], module._Sequence._pictures
+
+    def watched(self, wanted):
+        for got in real(self, wanted):
+            skips.append(got[0])
+            yield got
+
+    monkeypatch.setattr(module._Sequence, "_pictures", watched)
+    for t0 in (0.0, 0.5):
+        first = round(t0 * 30)
+        got = list(Video(path).iter_frames(t0, step=step))
+        assert [round(t * 30) for t, _ in got] == list(range(first, 100, step))
+        assert all(np.array_equal(f, full[round(t * 30)]) for t, f in got)
+    assert 0 < len(skips) < 185  # some were in fact left out
