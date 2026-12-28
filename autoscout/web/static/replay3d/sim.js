@@ -13,9 +13,12 @@
 // held at its last seen position and heading; its coasted estimate is dropped.
 // INFERRED here: heading where it is not measured (direction of travel, smoothed, held when slow; turned toward the
 // target while launching), and which side is the front where only the angle is measured;
-// robot type (tall / low, from the team's measured trench passes over all its matches, see build_data.py); a launch
+// a launch
 // the software classed as a hub shot is drawn as a pass when the robot was outside its own ALLIANCE ZONE (G407).
-// SIMULATED here: fuel on the floor, pick-ups, how much each robot carries, the outpost stock, fuel leaving the hubs,
+// autoscout: MEASURED too, where the export has it (m.seenFuel): the balls on the carpet in the wide camera's view. They are
+// shown where it saw them, and a ball that vanishes beside a robot went into it; only out of its sight are balls simulated.
+// Balls are then not conserved: what goes behind something and what comes out from there are not matched up.
+// SIMULATED here (all of it without m.seenFuel): fuel on the floor, pick-ups, how much each robot carries, the outpost stock, fuel leaving the hubs,
 // and the ball physics (bounces, rolling, bumpers shoving balls; see physics.js).
 // The simulation conserves fuel: 504 balls all match, none created, none lost.
 import { createFloor, createHubs } from "./physics.js";
@@ -36,7 +39,8 @@ export const PRELOAD = 8;                         // at most 8 FUEL per robot at
 // holds; intake rate = balls per second it can take in while collecting.
 export const ROBOT_TYPES = {
   tall: { cap: 48, rate: 18, height: 29.5 * IN, shooterZ: 0.72 },
-  low: { cap: 24, rate: 14, height: 21.5 * IN, shooterZ: 0.50 },
+  // autoscout: a low robot carries about as many as a tall one (its hopper opens over the intake), more than are drawn
+  low: { cap: 40, drawn: 28, rate: 18, height: 21.5 * IN, shooterZ: 0.50 },
 };
 export const TOTAL_FUEL = 504;                    // [6.3.4]
 export const CHUTE_START = 24;                    // FUEL in each OUTPOST chute at the start [6.3.4 B]
@@ -140,7 +144,7 @@ export function decode(m, geo) {
   for (const s of SLOTS) {
     const r = { ...((m.robots || {})[s] || {}) };
     r.alliance = r.alliance || (s[0] === "R" ? "red" : "blue");
-    r.type = r.type === "low" ? "low" : "tall"; r.spec = ROBOT_TYPES[r.type];
+    r.type = r.type === "tall" ? "tall" : "low"; r.spec = ROBOT_TYPES[r.type];
     robots[s] = r;
   }
   const eventKey = String(m.id || m.event || "").split("_")[0];
@@ -1028,13 +1032,21 @@ export function simulate(D, onFrame = null) {
     return floor.spawn(f, x, y, z, vx, vy, vz, extra);
   };
   const endLife = (life, f, end, by) => { floor.end(life, f, end, by); floorN--; };
+  // autoscout: the balls the wide camera saw on the carpet
+  const seen = D.raw.seenFuel || null, seenLives = [];
+  const isOpen = (x, y) => {
+    if (!seen) return false;
+    const i = Math.floor(x / seen.cell), j = Math.floor(y / seen.cell);
+    return i >= 0 && j >= 0 && i < seen.nx && j < seen.ny && seen.open[j * seen.nx + i] === "1";
+  };
+  const place = (x, y) => { if (!isOpen(x, y)) spawn(f0, x, y); };         // the balls that start on the carpet
 
   // neutral zone: box 206 in (across) x 72 in (along the field) at the centre [6.3.4.1], 360 FUEL
   const bx = 72 * IN, by = 206 * IN, nx = 12, ny = 30;
   for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) {
     const x = g.cx - bx / 2 + (i + 0.5) * (bx / nx) + (rng() - 0.5) * 0.002;
     const y = g.cy - by / 2 + (j + 0.5) * (by / ny) + (rng() - 0.5) * 0.02;
-    spawn(f0, x, y);
+    place(x, y);
   }
   // depots: 24 each [6.3.4 A]
   for (const al of ["red", "blue"]) {
@@ -1042,7 +1054,7 @@ export function simulate(D, onFrame = null) {
     for (let i = 0; i < 4; i++) for (let j = 0; j < 6; j++) {
       const x = b.x0 + m + (i + 0.5) * ((b.x1 - b.x0 - 2 * m) / 4);
       const y = b.y0 + m + (j + 0.5) * ((b.y1 - b.y0 - 2 * m) / 6);
-      spawn(f0, x, y);
+      place(x, y);
     }
   }
   // the preload of a robot that did not play: 8 more in the NEUTRAL ZONE [6.3.4 C, D: 360 to 408 there, depending on
@@ -1056,7 +1068,7 @@ export function simulate(D, onFrame = null) {
       const m = side[k], x = g.cx + sg * (bx / 2 + bx / nx / 2);
       for (let j = 0; j < m; j++) {
         const y = g.cy + (j - (m - 1) / 2) * (by / ny) + (rx() - 0.5) * 0.02;
-        spawn(f0, x + (rx() - 0.5) * 0.002, y);
+        place(x + (rx() - 0.5) * 0.002, y);
       }
     }
   }
@@ -1065,6 +1077,12 @@ export function simulate(D, onFrame = null) {
   const at = (f, e) => { f = Math.max(0, Math.round(f)); (ev.get(f) || ev.set(f, []).get(f)).push(e); };
   for (const F of launches) at(F.lf, { k: "launch", F });
   for (const u of unseen) at(u.lf, { k: "unseen", u });
+  if (seen) seen.balls.forEach((b, i) => {
+    const m = b.length / 3, keys = new Float32Array(4 * m);
+    for (let k = 0; k < m; k++) keys.set([b[3 * k], b[3 * k + 1], b[3 * k + 2], BALL_R + g.groundZ(b[3 * k + 1], b[3 * k + 2])], 4 * k);
+    const life = { id: 2e6 + i, t0: b[0], t1: Infinity, end: 6, by: -1, kf: keys, x: b[3 * m - 2], y: b[3 * m - 1], seen: 1 };
+    at(b[0], { k: "seen", life }); at(b[3 * m - 3] + 1, { k: "gone", life });
+  });
 
   const spec = Object.fromEntries(SLOTS.map((s) => [s, D.robots[s].spec]));
   const hop = {}, tokens = {}, hopArr = {}, feedT = {};
@@ -1101,6 +1119,7 @@ export function simulate(D, onFrame = null) {
         const F = e.F;
         if (F.hp) {
           if (stock[F.al] > 0) { stock[F.al]--; fly(F, f); continue; }
+          if (seen) { fly(F, f); continue; }
           // the human player has nothing: a ball near the outpost was pushed back in through the floor opening
           const o = g.outpost[F.al];
           const back = nearestFloor(o.x + (F.al === "red" ? -0.2 : 0.2), o.y, HP_BACK_R);
@@ -1113,6 +1132,7 @@ export function simulate(D, onFrame = null) {
           continue;
         }
         if (hop[F.src] > 0) { hop[F.src]--; fly(F, f); continue; }
+        if (seen) { st.uncounted = (st.uncounted || 0) + 1; fly(F, f); continue; }   // it held more than were seen going in
         // empty hopper: the nearest floor ball rolls in, to the robot, or for a robot not seen to the flight's start
         const i = clamp(f - f0, 0, n - 1), T = D.tracks[F.src];
         const cx = F.from ? F.from[0] : T.x[i], cy = F.from ? F.from[1] : T.y[i];
@@ -1133,6 +1153,7 @@ export function simulate(D, onFrame = null) {
           const life = nearestFloor(pp.x, pp.y, TAKE_R);
           if (life) { endLife(life, f, 1, slotIdx[u.pre]); life.far = Math.hypot(life.x - pp.x, life.y - pp.y); st.far++; hop[u.pre]++; src = u.pre; }
         }
+        if (!src && seen && u.credited && u.pre && !pp.ns && g.inOwnZone(u.al, pp.x)) { src = u.pre; hop[src]++; }
         if (!src) { st.unseenFlashOnly++; continue; }
         // no lane free just now (a lane needs LANE_REST_S between balls): a moment later
         let [lane, rest] = restedLane(src, f);
@@ -1144,6 +1165,28 @@ export function simulate(D, onFrame = null) {
         if (others) aimFrom(F, twin(others));
         F.inferred = true; F.pre = u.pre;
         fly(F, f);
+      } else if (e.k === "seen") {
+        // a ball comes into sight: one that has just left a hub or landed there is this one
+        const l = e.life, [, x, y] = l.kf;
+        let old = null, bd = 1.0;
+        for (const b of floor.near(x, y, 1.0, false)) { const d = Math.hypot(b.x - x, b.y - y); if (b.t0 > f - 2.5 * fps && d < bd) { bd = d; old = b; } }
+        if (old) endLife(old, f, 6, -1);
+        seenLives.push(l); floorN++;
+      } else if (e.k === "gone") {
+        // out of sight: into the robot beside it, or behind something, or no telling
+        const l = e.life, i = clamp(f - f0, 0, n - 1), m = l.kf.length;
+        let who = null, bd = ROBOT_HALF + 0.4;
+        for (const s of SLOTS) {
+          const T = D.tracks[s];
+          if (dnp[s] || T.ns[i]) continue;
+          const dx = l.x - T.x[i], dy = l.y - T.y[i], c = Math.cos(T.head[i]), sn = Math.sin(T.head[i]), d = Math.max(Math.abs(dx * c + dy * sn), Math.abs(dy * c - dx * sn));
+          if (d < bd) { bd = d; who = s; }
+        }
+        l.t1 = f; floorN--;
+        if (who) { l.end = 1; l.by = slotIdx[who]; hop[who]++; st.pickups++; st.seenPickups = (st.seenPickups || 0) + 1; } else if (m >= 8) {
+          const dt = Math.max(1, l.kf[m - 4] - l.kf[m - 8]) / fps, vx = (l.x - l.kf[m - 7]) / dt, vy = (l.y - l.kf[m - 6]) / dt;
+          if (Math.hypot(vx, vy) > 0.2 && !isOpen(l.x + 0.4 * vx, l.y + 0.4 * vy)) { l.next = spawn(f, l.x, l.y, undefined, vx, vy, 0); if (l.next) l.end = 7; }
+        }
       } else if (e.k === "arrive") {
         if (e.F.ghost) continue;
         airN--; hubN[e.F.al]++;
@@ -1234,13 +1277,15 @@ export function simulate(D, onFrame = null) {
         if (op && b.z < 0.25) { endLife(b, f + 1, 4, -1); stock[op]++; corralIn++; st.absorbed++; }
       }
     } else floor.step(f, [], () => false);
+    // a simulated ball lying where the camera sees the carpet, and saw none
+    if (seen && f % 5 === 0) for (const b of floor.lives) if (b.t1 === Infinity && f - b.t0 > 1.2 * fps && isOpen(b.x, b.y) && floor.grounded(b)) endLife(b, f, 6, -1);
     for (const b of hubs.step(f)) at(f + 1, { k: "exit", b });
     S.chute.red[f] = stock.red; S.chute.blue[f] = stock.blue;
     let hs = 0;
     for (const s of SLOTS) hs += hop[s];
     cnt.floor[f] = floorN; cnt.air[f] = airN; cnt.hub[f] = hubN.red + hubN.blue; cnt.robots[f] = hs;
     cnt.outposts[f] = stock.red + stock.blue;
-    if (onFrame) onFrame(f, S, [floor.lives, hubs.lives]);
+    if (onFrame) onFrame(f, S, [floor.lives, hubs.lives, seenLives]);
   }
   st.corralIn = corralIn;
   // conservation check over the whole match
@@ -1262,7 +1307,7 @@ export function simulate(D, onFrame = null) {
   S.mem = floor.finish();
   const hubKf = hubs.finish();
   S.mem.keyframes += hubKf; S.mem.bytes += hubKf * 16;
-  S.lives = floor.lives.concat(hubs.lives).sort((p, q) => p.t0 - q.t0 || p.id - q.id);
+  S.lives = floor.lives.concat(hubs.lives, seenLives).sort((p, q) => p.t0 - q.t0 || p.id - q.id);
   const ps = floor.stats;
   Object.assign(S.stats, { shoves: ps.shoves, launchedBounced: ps.bounced, bounces: ps.bounces, clampWall: ps.clampWall,
     clampFloor: ps.clampFloor, clampAt: ps.clampAt, ballHits: ps.ballHits, keyframes: ps.keyframes, maxAwake: ps.maxAwake });
@@ -1292,7 +1337,7 @@ export function simulate(D, onFrame = null) {
 //   first      only in the first part: { tur, hm, contacts, hubFlash }, known for the whole match before the first frame
 //   last       only in the last part: { stats, mem, ms }, ms: how long the simulation took
 export const PART_AHEAD_S = 2, PART_EVERY_S = 20;
-const LIFE_KEYS = ["id", "t0", "t1", "end", "by", "x", "y", "far", "tox", "toy", "ox", "oy"];
+const LIFE_KEYS = ["id", "t0", "t1", "end", "by", "x", "y", "far", "tox", "toy", "ox", "oy", "seen"];
 const COUNT_KEYS = ["floor", "air", "hub", "robots", "outposts"];
 
 // start: the video frame the view starts at. send(part) is called while the simulation runs. Returns simulate()'s result
@@ -1342,10 +1387,10 @@ export function simulateInParts(D, start, send) {
     send(part);
   }
 
-  const S = simulate(D, (f, S, [onFloor, inHubs]) => {
+  const S = simulate(D, (f, S, [onFloor, inHubs, inSight]) => {
     if (f < next || f >= N - 1) return;
     next = f + PART_EVERY_S * fps;
-    give(f + 1, S, onFloor.concat(inHubs));
+    give(f + 1, S, onFloor.concat(inHubs, inSight));
   });
   give(N, S, S.lives, { stats: S.stats, mem: S.mem, ms: performance.now() - t0 });
   return S;

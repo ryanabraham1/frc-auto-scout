@@ -33,6 +33,13 @@ Fresh 2025 runs with coral observations use an installed event model first, then
 For evaluation at Silicon Valley, use the fold-specific scans so the model has not trained on
 the evaluated match. Do not evaluate the all-match checkpoint as a held-out model at its source event.
 
+## `fuel-middles.pt`
+
+Marks the middle of every 2026 FUEL in the wide shot (`autoscout/vision/floor_fuel.py`). Ours: a small U-net taught on
+real balls cut out of 22 match videos of six events and laid in random piles on frames of those videos, so that every
+middle is known, and on the balls of six matches FRC Vision Scout simulated and published. No event with the held-out
+matches in it (Einstein's video, three simulated matches) was used.
+
 ## `headings.pt` and `headings-fronts.json`
 
 Two networks of 545,512 weights that say which way a robot faces from one small picture of it (one for the

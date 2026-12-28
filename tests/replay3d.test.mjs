@@ -68,6 +68,25 @@ test("2026 fuel: launches, counts by robot, and all 504 pieces accounted for at 
   assert.deepEqual([stats.totalMin, stats.totalMax], [504, 504]);
 });
 
+test("2026 fuel the camera saw lies where it saw it, and one that vanishes beside a robot is in it", () => {
+  const nx = 67, rows = Array.from({ length: 33 }, () => "1".repeat(nx));       // the whole carpet in sight
+  const fuel = { hz: 5, open: { cell: 0.25, nx, rows }, balls: [[0, 700, 600, 200, 700, 600], [5, 350, 300, 15, 350, 300], [20, 900, 200, 25, 1000, 200]] };
+  const D = decode(toMatch(toReplay(match(2026, [], { replay: { fuel } }))), makeGeo(FIELD_2026)), S = simulate(D);
+  const lying = (t) => S.lives.filter((l) => l.t0 <= at(t) && l.t1 > at(t)), i = (t) => at(t) - D.f0;
+  assert.equal(lying(3).length, 1 + 1); assert.equal(lying(20).length, 1);      // nothing made up where the camera looks
+  assert.equal(S.hop.R1[i(3.5)] - S.hop.R1[i(3)], 1);                          // robot 254 drove over the second at 3 s
+  const near = S.lives.find((l) => l.x === 10);
+  assert.deepEqual([near.seen, near.end], [1, 6]);                             // the third rolled off and nobody was there
+});
+
+test("a robot is low unless the video measured it high and it never drove under a trench", () => {
+  const type = (heights, over) => toMatch(toReplay(match(2026, [], { replay: { heights }, ...over }))).robots.R1.type;
+  assert.deepEqual([type(undefined), type({ frc254: 0.6 }), type({ frc254: 0.85 })], ["low", "low", "tall"]);
+  const paths = match(2026, []).paths;
+  paths.robots.frc254.runs = [[0, line(400, 60, 8)]];
+  assert.equal(type({ frc254: 0.85 }, { paths }), "low");
+});
+
 test("every described team can be drawn", () => {
   const hex = /^[0-9a-f]{6}$/, colours = (o, keys) => { for (const k of keys) if (typeof o[k] === "string") assert.match(o[k], hex, `${k} ${o[k]}`); };
   for (const [team, o] of Object.entries(LOOKS_2026)) {

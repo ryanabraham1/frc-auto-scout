@@ -14,6 +14,7 @@ runs/
 !models/reef-branches-2025.pt
 !models/bumper-reader.pt
 !models/headings.pt
+!models/fuel-middles.pt
 *.bundle
 demo/
 data_orig/

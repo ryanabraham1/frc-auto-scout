@@ -642,7 +642,7 @@ export function buildRobot(slot, team, alliance, type = "tall", { shadows = true
 // local hopper slots for carried fuel, in the order they fill (as many as the robot type carries): a loose heap, fixed by
 // the seed so that it never changes. Each layer starts as rows pushed about at random and is filled in a random order;
 // then the balls settle: pushed apart where they overlap, kept inside the walls, pulled down
-export function hopperSlots(type = "tall", seed = 1, max = ROBOT_TYPES[type].cap) {
+export function hopperSlots(type = "tall", seed = 1, max = ROBOT_TYPES[type].drawn || ROBOT_TYPES[type].cap) {
   const h = HOPPERS[type] || HOPPERS.tall, R = rng(4242 + seed * 77), r = BALL_R, D = 2 * r * 0.96, out = [];   // foam gives a little
   const lx = h.x1 - h.x0 - 2 * r, ly = h.y1 - h.y0 - 2 * r, nx = 3, ny = 4;
   for (let k = 0; out.length < max; k++) {

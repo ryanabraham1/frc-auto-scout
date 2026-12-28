@@ -27,7 +27,7 @@ from .vision.detect import PersonVeto, RobotDetector, StaticSuppressor, alliance
 from .vision.identity import IdentityEvidence, drivable_timeline, identity_timeline
 from .vision.appearance import add_to_bank, load_bank
 from .paths import POST_S, PRE_S
-from .vision import headings, ridge
+from .vision import floor_fuel, headings, ridge
 from .vision.fused_reads import add_fused_reads
 from .vision.bumper_ocr import reader
 from .vision.tracker import FAINT_CONF, WEAK_CONF, RobotTracker, saved_read_spans, whole_feet
@@ -431,6 +431,7 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     wide_watch = MoveWatch(cal, own_ref)
     looks = heading_looks(m)
     look_every = max(1, round(robot_hz / headings.HZ))
+    fuel_looks = carpet_fuel(m)
     faint_static = StaticSuppressor(frac=plugin.static_frac, expected_frames=static.expected_frames)  # faint furniture
 
     n_tracked = 0
@@ -458,6 +459,8 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
         tracker.cal = cal_now
         if looks is not None and n_tracked % look_every == 0:
             looks.add(t, frame, dets, cal_now.view, aux_frame, seen)
+        if fuel_looks is not None and n_tracked % look_every == 0:
+            fuel_looks.add(t, frame, cal_now.view, [(d.x0, d.y0, d.x1, d.y1) for d in dets])
         n_tracked += 1
         # weak ones only extend tracked robots; faint ones only join two sightings of one robot
         firm = [d for d in dets if d.alliance and d.conf >= WEAK_CONF]
@@ -647,8 +650,11 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     if looks is not None and (seen_looks := looks.table()):
         np.savez_compressed(RESULTS_DIR / f"{match_key}_looks.npz", **seen_looks)
         faced = match_headings(match_key, m.event_key, ctx.tracks, ctx.identity, clock)
+    if fuel_looks is not None and fuel_looks.t:
+        np.savez_compressed(RESULTS_DIR / f"{match_key}_fuel.npz", **fuel_looks.table())
     ctx.event_matches = _event_matches(tba, m)
     _attach_3d(ctx, match_key, extra3d, video, camera_job)
+    on_carpet = match_fuel(match_key, m.event_key, clock, cal, extra3d.get("cam3d_shift")) if fuel_looks is not None else None
     if (m.year == 2025 and getattr(ctx, "coral_obs", None)
             and not getattr(ctx, "spot_states", None) and SPOTS_NAME == "spots" and (model := _branch_model(m.event_key))):
         from .vision import branch_scan
@@ -695,6 +701,7 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
                               "scales": list(getattr(det, "sizes", [])), "device": config.device(),
                               "weak_conf": WEAK_CONF, "robot_hz": robot_hz},
         **({"headings": faced} if faced else {}),
+        **({"floor_fuel": on_carpet} if on_carpet else {}),
         "processing_s": round(time.time() - t_start, 1),
         "processing_stages_s": stage_timings,
         **extra3d,
@@ -773,6 +780,32 @@ def match_headings(match_key: str, event_key: str, tracks: dict, identity: dict,
     with np.load(path) as z:
         looks = {k: z[k] for k in z.files}
     return headings.track(looks, tracks, identity, event_key, clock.start_vt - PRE_S, clock.teleop_end_vt + POST_S)
+
+
+def carpet_fuel(m: MatchInfo) -> floor_fuel.FloorFuel | None:
+    """What marks the FUEL on the carpet, for its game at an event whose wide camera is solved."""
+    from .vision import camera3d
+
+    if m.year not in floor_fuel.YEARS or not floor_fuel.WEIGHTS.exists():
+        return None
+    cam = camera3d.load_event_camera(m.event_key)
+    return None if cam is None else floor_fuel.FloorFuel(cam)
+
+
+def match_fuel(match_key: str, event_key: str, clock, cal: Calibration, shift=None) -> dict | None:
+    """Where the FUEL lay and rolled on the carpet, from the marks saved when the video was processed."""
+    from .vision import camera3d
+
+    path, cam = RESULTS_DIR / f"{match_key}_fuel.npz", camera3d.load_event_camera(event_key)
+    if not path.exists() or cam is None:
+        return None
+    dx, dy, tags = (*(shift or ()), 0, 0, 0)[:3]
+    if tags:
+        cam = cam.shifted(dx, dy)
+    with np.load(path) as z:
+        table = {k: z[k] for k in z.files}
+    x, y, w, h = (v * cam.size[0] / cal.frame_size[0] for v in cal.view)
+    return floor_fuel.track(table, cam, clock.auto_end_vt - clock.auto_len, (x, y, x + w, y + h))
 
 
 def _json_default(o):
@@ -870,6 +903,8 @@ def reanalyze(match_key: str, tba: TBA | None = None, save: bool = True) -> dict
         old["headings"] = faced
     ctx.event_matches = _event_matches(tba, m)
     _attach_3d(ctx, match_key, old)
+    if on_carpet := match_fuel(match_key, m.event_key, clock, cal, old.get("cam3d_shift")):
+        old["floor_fuel"] = on_carpet
     res = plugin.analyze(ctx)
     old["identity_timeline"] = ctx.identity_tl
     old["launches"] = {name: [dict(L.to_dict(), pts=[[round(t, 3), round(x, 1), round(y, 1)]

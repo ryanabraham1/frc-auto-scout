@@ -180,12 +180,13 @@ const TEMPLATE = `
   <div class="panel" role="dialog" aria-label="About this view" tabindex="-1">
     <div class="phead"><h2>About this view</h2><button type="button" class="aboutClose" aria-label="Close">✕</button></div>
     <div class="pbody">
-    <p class="g26"><b>Measured:</b> where robots drive, when they shoot, the score. <b>Inferred:</b> which way they face, and which shots missed. <b>Simulated:</b> the fuel on the floor, in robots and in the air.</p>
+    <p class="g26"><b>Measured:</b> where robots drive, when they shoot, the score. <b>Inferred:</b> which way they face, and which shots missed. <b>Simulated:</b> the fuel in the air and in robots, and on the floor where no camera sees it.</p>
     <p class="g25"><b>Measured:</b> where robots drive, what was scored, when and by whom. <b>Inferred:</b> which way they face. <b>Only drawn:</b> elevators going up and pieces flying from a robot to where they were scored.</p>
     <h3>Measured from the video</h3>
     <ul>
       <li><b>Robots.</b> In colour: a camera saw it there. Grey and see-through in a dashed outline: no camera sees it right now. If it was seen again within 8 seconds it moves along an estimated path, else it waits where it was last seen. Not drawn: not seen yet. Positions are good to about 0.3 m.</li>
       <li class="g26"><b>Shots and passes.</b> Who and when. The software does not see every one, and where a pass comes down is a guess.</li>
+      <li class="g26 aboutFloor" hidden><b>Fuel on the floor.</b> Found in the picture five times a second where the wide camera sees the carpet. In a pile some hide behind others.</li>
       <li class="g26"><b>Fuel counts.</b> The official count, shared out between the robots by the software.</li>
       <li class="g25"><b>Coral.</b> The branch is from the official field map. The moment is when a camera saw it land; with a dashed label, no camera did and it is worked out from when the score came up.</li>
       <li class="g25"><b>Algae.</b> The net and processor scores on the scoreboard, credited to a robot by the software.</li>
@@ -203,7 +204,7 @@ const TEMPLATE = `
     </ul>
     <h3 class="g26">Simulated</h3>
     <ul class="g26">
-      <li><b>All 504 pieces of fuel.</b> Pick-ups, bounces, rolling, arcs and how much fuel a robot holds are worked out to fit what was seen. None of it is measured.</li>
+      <li><b>The other fuel.</b> Pick-ups, bounces, arcs, how much fuel a robot holds, and the floor where no camera sees it are worked out to fit what was seen.</li>
     </ul>
     <h3 class="g25">Not shown</h3>
     <p class="g25">Coral and algae on the carpet, algae waiting on the reef, what a robot carries before it scores, and climbing: none of these are tracked.</p>
@@ -1224,6 +1225,7 @@ export async function mount(rootEl, opts = {}) {
   }
   aboutStats();
   $("aboutFacing").hidden = !m.headings;
+  $("aboutFloor").hidden = !m.seenFuel;
   for (const e of app.querySelectorAll(".aboutFaced")) e.hidden = !!m.headings;
   $("aboutNames").hidden = !D.hasNames;   // what the label styles mean, only on a match with name states
   app.querySelector(".keyHelp").hidden = opts.keyboard === "none";
@@ -1452,13 +1454,15 @@ export async function mount(rootEl, opts = {}) {
       // the launch flash at the robot's hood; none for a flight from a robot not seen (it starts at the launch point)
       if (!F.hp && F.kind !== "x" && !F.from && !poses[F.src].ns && tt - F.lf < 4) robots[F.src].flashAt(F.lane, 0.9 * (1 - (tt - F.lf) / 4) * poses[F.src].vis);
     }
-    // floor fuel (simulated)
+    // floor fuel: where the camera saw it (l.seen), simulated elsewhere. Balls that come into sight or go out of it fade
     // loose balls: positions from the physics keyframes (computed once, so any time t gives the same state)
     for (const l of B.lives) {
       if (l.t0 > tt) break;
       if (tt < l.t1) {
         ballAt(l, tt, bp);
-        if (k + ka < MAXB) setBall(k++, bp[0], bp[1], bp[2], l.id);
+        if (k + ka < MAXB) setBall(k++, bp[0], bp[1], bp[2], l.id, 1, l.seen ? Math.min(1, (tt - l.t0 + 1) / 6) : 1);
+      } else if (l.end === 6 && tt < l.t1 + 8) {
+        if (k + ka < MAXB) setBall(k++, l.x, l.y, ballAt(l, l.t1, bp)[2], l.id, 1, 1 - (tt - l.t1) / 8);
       } else if (l.end === 1 && tt < l.t1 + (l.far ? Math.max(7, (l.far / 6) * fps) : 7)) {
         // being taken in: move into the robot's intake (from up to 5 m away when it launched with an empty hopper), or
         // for a launch by a robot not seen, to where that flight starts (tox, toy)
@@ -1665,7 +1669,7 @@ export async function mount(rootEl, opts = {}) {
       const more = `Match: ${r.numbers.map(([k, v]) => `${k} ${v}`).join(" · ")}`;
       if (E.cMore.textContent !== more) E.cMore.textContent = more;
       E.cGen.hidden = true;
-      E.cType.textContent = r.type === "low" ? "low (drives under trench)" : "tall";
+      E.cType.textContent = r.type === "low" ? "low (fits under the trench)" : "tall";
       E.cTrack.className = p.ns ? "cTrack ns" : p.est && p.gho > 0.5 ? "cTrack est" : "cTrack";
       E.cShoot.hidden = !shooting;
       E.cShoot.textContent = badge;

@@ -37,7 +37,9 @@ function numbersOf(t, game) {
   return out;
 }
 
-// A robot that drove under a TRENCH arm twice is a low one (22.25 in clear). Only from positions a camera saw.
+// Nearly every robot of 2026 fits under the TRENCH arms (22.25 in), so one is drawn low unless the video measured it
+// clearly higher (robot_heights in autoscout/replay.py: about 5 cm too high, and good to about 5 cm) and it was not seen driving under one.
+const TALL_M = 0.72;
 function drivesUnderTrench(runs, [, W]) {
   let passes = 0;
   for (const [, xy] of runs) for (let i = 2, inside = false; i < xy.length; i += 2) {
@@ -46,7 +48,7 @@ function drivesUnderTrench(runs, [, W]) {
     if (now && !inside) passes++;
     inside = now;
   }
-  return passes >= 2;
+  return passes > 0;
 }
 
 /** The Replay JSON of one exported match, or null when it has no paths or no clock (nothing to replay). */
@@ -67,7 +69,7 @@ export function toReplay(match) {
     if (p) {
       P[slot] = { seen: p.runs || [], est: p.links || [] };
       robot.seen = p.seen;
-      if (year === 2026 && drivesUnderTrench(p.runs || [], paths.field)) robot.low = true;
+      if (year === 2026 && num((extra.heights || {})[`frc${key}`]) > TALL_M && !drivesUnderTrench(p.runs || [], paths.field)) robot.tall = true;
     }
     robots.push(robot);
   });
@@ -92,6 +94,9 @@ export function toReplay(match) {
   if (year === 2026) {
     const KIND = { shot: "h", shot_inactive: "h", feed_flight: "p", human_player: "h" };
     out.auto_winner = match.auto_winner || null;
+    // the balls on the carpet as the wide camera saw them, and which part of the carpet it sees (vision/floor_fuel.py)
+    const seen = extra.fuel;
+    if (seen && num(seen.hz) && Array.isArray(seen.balls) && seen.balls.length && seen.open) out.fuel = { hz: seen.hz, balls: seen.balls, open: seen.open };
     // launches seen on the video: [t, who, "h" hub | "p" pass, how many, x cm, y cm]
     out.launches = [];
     for (const e of events) {
@@ -216,7 +221,7 @@ export function toMatch(R) {
     events: { match_start: F(0), match_end: F(end_s) }, red_right: R.red_on_right === true, robots: {}, tracks: {}, shooting: {}, fuel: {},
     official: { red: { score: R.final.red }, blue: { score: R.final.blue } }, sideKnown: typeof R.red_on_right === "boolean" };
   for (const r of R.robots) {
-    m.robots[r.slot] = { team: r.team, alliance: r.alliance, type: r.low ? "low" : "tall", numbers: r.numbers || [], endgame: r.endgame || null };
+    m.robots[r.slot] = { team: r.team, alliance: r.alliance, type: r.tall ? "tall" : "low", numbers: r.numbers || [], endgame: r.endgame || null };
     const t = R.paths.robots[r.slot] && track(R.paths.robots[r.slot], R.paths.hz, N);
     if (t) m.tracks[r.slot] = { ...t, ids: r.sure === false ? [["P", N]] : null };
   }
@@ -248,6 +253,16 @@ export function toMatch(R) {
     const runs = [];
     for (const f of by[s] || []) { const l = runs[runs.length - 1]; if (l && f - l[1] < FPS) l[1] = f + 10; else runs.push([Math.max(0, f - 5), f + 10]); }
     m.shooting[s] = runs;
+  }
+  if (R.fuel) {
+    // each ball as keyframes [frame, x m, y m, ...], within the replay's time
+    const { cell, nx, rows } = R.fuel.open, step = FPS / R.fuel.hz, balls = [];
+    for (const b of R.fuel.balls) {
+      const k = [];
+      for (let i = 0; i + 2 < b.length; i += 3) { const f = PRE_S * FPS + b[i] * step; if (f >= 0 && f < N) k.push(f, b[i + 1] / 100, b[i + 2] / 100); }
+      if (k.length) balls.push(k);
+    }
+    m.seenFuel = { balls, cell, nx, ny: rows.length, open: rows.join("") };
   }
   m.launches = { fields: ["launch_frame", "end_frame", "src", "attributed", "target", "launch_x_cm", "launch_y_cm", "land_x_cm", "land_y_cm", "conf"], rows };
   // counted fuel, ball by ball, from the running shares: [frame, slot or null]

@@ -113,6 +113,33 @@ def _camera(result: dict) -> dict | None:
             "view": [round(v) for v in view], "frame": list(cam.size)}
 
 
+def robot_heights(result: dict) -> dict:
+    """How high (m) each robot stands, {"frc868": 0.5}: the top edge of its boxes in the wide shot, over a point a quarter
+    of a metre behind its middle. Within 2 cm on average and 5 cm for one robot on simulated matches, whose heights are
+    known: enough to tell a robot that fits under the TRENCH from a tall one, no more."""
+    if result.get("year") != 2026 or (found := wide_camera(result)) is None:
+        return {}
+    cam, (x, y, w, _), _ = found
+    k = cam.size[0] / ((result.get("calibration") or {}).get("frame_size") or cam.size)[0]
+    out, z = {}, np.linspace(0, 1.6, 161)
+    for slot, team in (result.get("identity") or {}).items():
+        rows = [r for r in (result.get("raw_tracks") or {}).get(slot, []) if len(r) > 4 and r[3] and r[4]]
+        tops = []
+        for r in rows[:: max(1, len(rows) // 150)]:
+            x0, y0, x1, y1 = (v * k for v in r[4])
+            if y0 < y + 4 or x0 < x + 4 or x1 > x + w - 4:
+                continue  # cut off by the picture's edge
+            foot = cam.floor([((x0 + x1) / 2, y1)])[0]
+            away = foot - cam.centre[:2]
+            # the box's foot is the near bumper's: the robot's middle is half a robot further on
+            back = foot + (0.42 + 0.25) * away / np.hypot(*away)
+            if np.isfinite(back).all():
+                tops.append(float(np.interp(-y0, -cam.project(np.c_[np.repeat([back], len(z), 0), z])[:, 1], z)))
+        if len(tops) >= 30:
+            out[f"frc{team}"] = round(float(np.median(tops)), 2)
+    return out
+
+
 def replay_extras(result: dict) -> dict:
     out: dict = {}
     if camera := _camera(result):
@@ -122,6 +149,10 @@ def replay_extras(result: dict) -> dict:
         out["red_on_right"] = side
     if faced := _headings(result):
         out["headings"] = faced
+    if tall := robot_heights(result):
+        out["heights"] = tall
+    if fuel := result.get("floor_fuel"):
+        out["fuel"] = fuel
     if result.get("own_clip"):
         out["own_clip"] = True
     return out

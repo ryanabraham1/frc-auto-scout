@@ -51,7 +51,7 @@ WPILib blue frame (x from the blue wall, y from blue's right). A slot is `R1`-`R
 | `ticks` | `[[t, seconds shown], ...]`: every tick of the broadcast's match clock. Its clock runs up to two seconds uneven against the video, so the viewer takes the clock, the period and the shift from these. Empty when not read: they are then worked out from `clock` |
 | `camera` | the event's solved wide camera (below), or null: the "Broadcast" view is then a made-up one |
 | `headings` | `{hz, robots: {slot: {k0, deg, sure}}}`, only when measured. Entry i is at `(k0 + i) / hz` s. `deg`: 0 along +x, 90 along +y, null where not measured. `sure`, a letter each: `f` angle and front, `a` the angle, the front is a guess, `u` a guess, `-` none |
-| `robots` | `[{slot, team, alliance, sure, numbers, endgame?, seen, low?}]`. `sure`: the identity's confidence is 0.8 or more. `numbers`: `[[label, value], ...]` for the robot's card. `seen`: share of the match a camera saw it. `low`: it drove under a TRENCH |
+| `robots` | `[{slot, team, alliance, sure, numbers, endgame?, seen, tall?}]`. `sure`: the identity's confidence is 0.8 or more. `numbers`: `[[label, value], ...]` for the robot's card. `seen`: share of the match a camera saw it. `tall`: the video measured it well above the TRENCH arms and it never drove under one; nearly every robot is not |
 | `paths` | `{hz, robots: {slot: {seen, est}}}`, both `[[first sample, [x, y, x, y, ...]], ...]`. `seen`: a camera saw it. `est`: a link of up to 8 s between two sightings (`paths.py`) |
 
 2026 only:
@@ -61,6 +61,7 @@ WPILib blue frame (x from the blue wall, y from blue's right). A slot is `R1`-`R
 | `auto_winner` | `red`, `blue` or null: decides which HUB is active in which shift |
 | `launches` | `[[t, who, "h" or "p", how many, x, y], ...]`: seen on the video, at the HUB or a pass. `who`: a slot, `HP_red`, `HP_blue` |
 | `counted` | `[[t, alliance, slot or null, how many], ...]`: the official count as shared out between robots |
+| `fuel` | only when the wide shot was read for it: `{hz, balls, open}`. `balls`: one list a ball, `[look, x cm, y cm, look, x, y, ...]`, look 0 at AUTO's start, `hz` a second; it lies or rolls between two entries. `open`: `{cell, nx, rows}`, a grid from the field's corner, `1` where the camera sees the carpet (`vision/floor_fuel.py`) |
 
 2025 only:
 
@@ -111,8 +112,10 @@ The replay's own "About this view" panel says the same in fewer words.
 - **Inferred.** Headings that were not measured: along the way a robot drives, or toward what it scores on. Which 2026 shots
   missed. 2025 landing times without a sighting (dashed label). A coral whose branch is not known is
   counted and labelled "branch ?", not placed.
-- **Simulated.** All 2026 fuel except launch times and counts: 504 pieces rolling, being picked up and
-  flying to fit the launches and counts, always 504 in all.
+- **2026 fuel on the carpet.** With `fuel`: where the wide camera saw each ball, five times a second. A ball
+  that vanishes beside a robot went into it. Out of the camera's sight, and in results without `fuel`, it is simulated.
+- **Simulated.** Fuel in the air (to fit the launches and counts), in the HUBS and robots, and the rest above. With no
+  `fuel` there are always 504 pieces; with it they are not matched up between what is seen and what is not.
 - **Drawn only.** The robots themselves (below), elevators rising before a score, pieces flying from a
   robot to where they were credited, the people.
 - **Not shown.** 2025 pieces on the carpet, algae still on the REEF, what a robot carries, climbs.
