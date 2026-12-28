@@ -648,6 +648,8 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
         "red": m.red, "blue": m.blue, "red_score": m.red_score, "blue_score": m.blue_score,
         "video": m.videos[0] if m.videos else Path(video_path).stem,
         "video_source": m.video_source,
+        # A clip of the stream was analyzed although TBA has a video: the clock is the clip's, not that video's.
+        **({"own_clip": True} if m.videos and not Path(video_path).name.startswith(m.videos[0].split("?")[0]) else {}),
         "video_offset": round(clock.start_vt, 2), "clock": clock.to_dict(),
         "timeline": tl.to_dict(), "identity": {k: v for k, v in ctx.identity.items()},
         "identity_conf": ctx.identity_conf, "identity_notes": solved.notes[-30:],

@@ -5,6 +5,7 @@ import json
 import csv
 import io
 import math
+import mimetypes
 import re
 import subprocess
 import sys
@@ -14,6 +15,7 @@ import cv2
 import yaml
 from fastapi import BackgroundTasks, FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.staticfiles import StaticFiles
 
 from .. import config, db, games
 from ..aggregate import team_table
@@ -21,6 +23,8 @@ from ..field import Calibration, FieldModel
 
 app = FastAPI(title="FRC Auto-Scout")
 STATIC = Path(__file__).parent / "static"
+mimetypes.add_type("text/javascript", ".js")  # Windows can have it down as text/plain, which browsers refuse for modules
+app.mount("/replay3d", StaticFiles(directory=STATIC / "replay3d"), name="replay3d")
 JOBS: dict[str, subprocess.Popen] = {}
 
 
@@ -97,6 +101,17 @@ def _annotated_video(match_key: str):
         if p.exists():
             return kind, p
     return None, None
+
+
+@app.get("/api/match/{match_key}/replay")
+def match_replay(match_key: str):
+    """What the 3D replay is made from: the same `match` the scouting app is sent (docs/REPLAY_FORMAT.md)."""
+    from ..integration import export_result
+
+    r = db.load_result(con(), match_key)
+    if r is None:
+        raise HTTPException(404, "not processed")
+    return export_result(r)["match"]
 
 
 @app.get("/api/match/{match_key}/robots")
