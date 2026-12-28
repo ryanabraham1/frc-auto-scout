@@ -264,6 +264,20 @@ class StaticSuppressor:
         return [d for d in dets if self.counts.get(self._key(d), 0) < lim]
 
 
+def in_full_batches(size: int, fn, images: list) -> list:
+    """`fn(images)`, a short batch filled up with copies of its last picture: a model gives very slightly
+    different numbers at another batch size, and its recorded launch sequence only fits one."""
+    n = len(images)
+    return fn(images + images[-1:] * (size - n))[:n] if n else []
+
+
+def find_many(detector, images: list, conf: float) -> list[list[Det]]:
+    """Any detector on several pictures: together where it can, else one after another."""
+    if isinstance(detector, (RobotDetector, MultiScaleDetector)):
+        return detector(images, conf=conf)
+    return [detector(image, conf=conf) for image in images]
+
+
 class PersonVeto:
     """Drop 'robots' that are people (referees, field staff, people at the rail).
 
@@ -280,9 +294,12 @@ class PersonVeto:
         self.device = config.device()
 
     def people(self, image: np.ndarray) -> list[Det]:
-        r = self.replay.predict(self.model, [image], conf=self.conf, classes=[0], imgsz=self.imgsz, verbose=False,
-                                device=self.device, **precision_args(self.device == "cuda"))[0]
-        return [Det(*b, 0.0, "") for b in r.boxes.xyxy.tolist()]
+        return self.people_many([image])[0]
+
+    def people_many(self, images: list[np.ndarray]) -> list[list[Det]]:
+        found = self.replay.predict(self.model, images, conf=self.conf, classes=[0], imgsz=self.imgsz, verbose=False,
+                                    device=self.device, **precision_args(self.device == "cuda"))
+        return [[Det(*b, 0.0, "") for b in r.boxes.xyxy.tolist()] for r in found]
 
     def __call__(self, image: np.ndarray, dets: list[Det]) -> list[Det]:
         if not dets:

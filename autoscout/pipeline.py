@@ -32,7 +32,7 @@ from .vision.tracker import FAINT_CONF, WEAK_CONF, RobotTracker, saved_read_span
 from .vision.element_changes import HZ as HZ_ELEMENTS, ElementWatcher, element_region
 from .vision.launches import LaunchExtractor, StreamingExtractor
 from .vision.trajectories import Launch, LaunchDetector, ParallelSteps
-from .workers import InOrder
+from .workers import InBatches, InOrder
 
 RESULTS_DIR = config.DATA_DIR / "results"
 AUX_CONF = 0.15  # robot detection threshold in close-up views
@@ -183,45 +183,63 @@ def _event_matches(tba: TBA, m: MatchInfo) -> list[MatchInfo]:
 
 
 
+BATCH = max(1, int(os.environ.get("AUTOSCOUT_BATCH", 8)))  # frames a GPU model looks at together
+
+
 class _FrameLine:
     """The threads a tracked frame passes through (see the frame loop in _process).
 
-    The wide detector, the people detector and the close-up cameras each look at a frame on a thread of
-    their own; `tracked` then gives the frame to the tracker, one frame at a time in frame order; bumper
-    reads follow on `reads`. `pieces` works out the airborne pieces of every frame. Each step holds back
-    the ones before it once a few frames wait, so memory stays at a handful of frames.
+    The wide detector, the people detector and the close-up cameras each look at frames on a thread of
+    their own, `BATCH` frames at a time; `tracked` then gives each frame to the tracker, one at a time in
+    frame order; bumper reads follow on `reads`. `pieces` works out the airborne pieces of every frame.
+    Each step holds back the ones before it once a few batches wait, so memory stays at a few dozen frames.
 
-    The models share one GPU and gain little from running side by side (measured: under a tenth). What
-    the line buys is that decoding, the airborne pieces and the tracker no longer wait for the models,
-    nor the models for them."""
+    The models share one GPU and gain little from running side by side (measured: under a tenth), but a lot
+    from looking at eight frames at once (23.5 to 13.9 ms a frame for the wide shot on an RTX 3060, the same
+    robots found). Batches are always the same frames, so two runs of a match agree."""
 
-    def __init__(self, own_closeups: bool, ahead: int = 6):
-        self.wide = InOrder("wide-detector", ahead)
-        self.people = InOrder("people-detector", ahead)
+    def __init__(self, det, veto, look, own_closeups: bool, batch: int = 1):
+        from .vision.detect import find_many, in_full_batches
+
         # a close-up detector that could not be copied shares the wide shot's model, and so its thread
-        self.closeups = InOrder("closeup-detector", ahead) if own_closeups else self.wide
-        self.tracked = InOrder("tracker", ahead)
-        self.reads = InOrder("bumper-reader", 4 * ahead)
+        shared = look is not None and not own_closeups
+
+        def wide(items):
+            found = in_full_batches(batch, lambda views: find_many(det, views, FAINT_CONF), [view for view, _ in items])
+            return list(zip(found, look([seen for _, seen in items]))) if shared else [(f, None) for f in found]
+
+        self.wide = InBatches("wide-detector", wide, batch)
+        self.people = InBatches("people-detector", lambda views: in_full_batches(batch, veto.people_many, views), batch)
+        self.closeups = InBatches("closeup-detector", look, batch) if look is not None and own_closeups else None
+        # more room than a batch: a frame here waits for its batch, and a batch fills from the frames after it
+        self.tracked = InOrder("tracker", 3 * batch + 3)
+        self.reads = InOrder("bumper-reader", 24)
         self.launches = InOrder("launch-linker", 512)  # a frame's few blobs each: cheap to let wait
         self.pieces = ThreadPoolExecutor(max(2, min(6, (os.cpu_count() or 4) // 3)), thread_name_prefix="pieces")
 
-    def robot_frame(self, t, frame, aux_frame, view, cal_now, det, veto, look, wide_boxes, track) -> None:
-        from .vision.tracker import FAINT_CONF
-
-        found = self.wide(det, view, conf=FAINT_CONF)
-        # people are looked for only where the detector found something to veto, as one frame at a time does
-        people = self.people(lambda: veto.people(view) if found.result() else [])
-        looked = self.closeups(look, frame, aux_frame, t) if look is not None else None
+    def robot_frame(self, t, frame, aux_frame, view, cal_now, wide_boxes, track) -> None:
+        found = self.wide((view, (frame, aux_frame, t)))
+        people = self.people(view)
+        looked = self.closeups((frame, aux_frame, t)) if self.closeups is not None else None
 
         def job():
-            af, seen = looked.result() if looked is not None else (aux_frame, None)
-            track(t, frame, af, wide_boxes(frame, found.result(), people.result()), seen, cal_now)
+            dets, seen_here = found.result()
+            af, seen = (looked.result() if looked is not None else seen_here) or (aux_frame, None)
+            track(t, frame, af, wide_boxes(frame, dets, people.result()), seen, cal_now)
 
         self.tracked(job)
 
+    def flush(self) -> None:
+        """No more frames are coming: look at the ones still waiting for a full batch."""
+        for step in (self.wide, self.people, self.closeups):
+            if step is not None:
+                step.flush()
+
     def close(self) -> None:
+        # the models first: closing them releases a tracker job that waits for a batch that will never fill
         for step in (self.wide, self.people, self.closeups, self.tracked, self.reads, self.launches):
-            step.close()
+            if step is not None:
+                step.close()
         self.pieces.shutdown(wait=True, cancel_futures=True)
 
 
@@ -365,14 +383,15 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     del samples  # whole frames, 6 MB each: not needed again
     # the panels are looked at while the wide shot is: with their own copy of the model, in their own thread
     own_closeups = closeups is not None and closeups.own_detector()
+    batch = 1 if opts.debug_video else BATCH if gpu else 1
     early_passes = m.year == 2025 and config.device() == "cuda" and not opts.debug_video
     if early_passes and mid is not None and os.getenv("AUTOSCOUT_CUDA_REPLAY", "1") == "1":
         sample = mid[y: y + h, x: x + w]
         if isinstance(det, RobotDetector) and det.device == "cuda":
-            det(sample, conf=FAINT_CONF)
-            det.replay.prepare(det.model, sample)
-        veto.people(sample)
-        veto.replay.prepare(veto.model, sample)
+            det([sample] * batch, conf=FAINT_CONF)
+            det.replay.prepare(det.model, [sample] * batch)
+        veto.people_many([sample] * batch)
+        veto.replay.prepare(veto.model, [sample] * batch)
         auxiliary = _aux_detector() if robot_views else None
         if isinstance(auxiliary, RobotDetector):
             left, top, width, height = next(iter(robot_views.values()))
@@ -415,10 +434,11 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
                 d.alliance, _ = alliance_from_pixels(frame, d)
         return dets
 
-    def look(frame, aux_frame, t):
-        """(the close-up panels put where the event's layout has them, what the close-up cameras saw)."""
-        af = normalize_aux(frame) if aux_frame is None else aux_frame
-        return af, closeups.detect(af, t)
+    def look(items):
+        """For each (frame, its close-up panels if already put in place, t): (the panels put where the event's
+        layout has them, what the close-up cameras saw)."""
+        panels = [normalize_aux(frame) if aux_frame is None else aux_frame for frame, aux_frame, _ in items]
+        return list(zip(panels, closeups.detect_many([(af, t) for af, (_, _, t) in zip(panels, items)])))
 
     def track(t, frame, aux_frame, dets, seen, cal_now):
         """One tracked frame. Called in frame order: the tracker and the suppressors count frames."""
@@ -434,7 +454,7 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     # gets a thread and a frame moves down the line: the same work on the same frames in the same order,
     # without every frame waiting for all of it. The debug video draws the tracker's state on each frame
     # as it is decoded, so it keeps to one frame at a time.
-    line = None if opts.debug_video else _FrameLine(own_closeups)
+    line = None if opts.debug_video else _FrameLine(det, veto, look if closeups is not None else None, own_closeups, batch)
     if line is not None:
         cleanup.callback(line.close)  # its threads end with the match, however the match ends
         tracker.reads_later = line.reads
@@ -481,12 +501,11 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
                 if line is None:
                     seen = None
                     if closeups is not None:
-                        aux_frame, seen = look(frame, aux_frame, t)
+                        aux_frame, seen = look([(frame, aux_frame, t)])[0]
                     found = det(view, conf=FAINT_CONF)
                     track(t, frame, aux_frame, wide_boxes(frame, found, veto.people(view) if found else []), seen, cal_now)
                 else:
-                    line.robot_frame(t, frame, aux_frame, view, cal_now, det, veto, look if closeups is not None else None,
-                                     wide_boxes, track)
+                    line.robot_frame(t, frame, aux_frame, view, cal_now, wide_boxes, track)
             if writer is not None:
                 vis = view.copy()
                 for tid, al, b in tracker.live_boxes(t):
@@ -502,6 +521,7 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
                 cv2.putText(vis, f"{ph} {rem:5.1f}", (10, 30), 0, 1.0, (255, 255, 255), 2)
                 writer.write(vis)
     if line is not None:
+        line.flush()
         for st in steps.values():
             st.finish()
         line.tracked.wait()  # every frame is in the tracker; bumper reads may still be running

@@ -26,7 +26,7 @@ class DetectorReplay:
             self.graph = None
         return model.predict(images, **options)
 
-    def prepare(self, model, image):
+    def prepare(self, model, images):
         """Only capture in the serial setup phase, before other threads start using CUDA."""
         import torch
 
@@ -38,7 +38,7 @@ class DetectorReplay:
                 or predictor.args.visualize or not hasattr(predictor, "_lock")):
             return
         with predictor._lock, torch.inference_mode():
-            self._capture(predictor, predictor.preprocess([image]))
+            self._capture(predictor, predictor.preprocess(images if isinstance(images, list) else [images]))
 
     def _capture(self, predictor, inputs):
         import torch

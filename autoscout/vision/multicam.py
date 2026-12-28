@@ -386,18 +386,24 @@ class Closeups:
     def detect(self, frame: np.ndarray, t: float = 0.0) -> tuple:
         """Find the robots in each panel of `frame`. Returns what was seen, for `sightings`: the caller
         that looks at the next frame before the tracker has used this one passes it back in."""
-        self.dets = {}
-        live = []
-        for v in self.views:
-            v.at(t)
-            if v.cam is not None:
-                live.append(v)
-        panes = []
-        for v in live:
-            x, y, w, h = v.rect
-            panes.append(np.ascontiguousarray(frame[y: y + h, x: x + w]))
-        found = detect_panes(self.detector, panes, self.sizes) if live else []
-        for v, pane, dets in zip(live, panes, found):
+        return self.detect_many([(frame, t)])[0]
+
+    def detect_many(self, frames: list) -> list[tuple]:
+        """`detect` for several (frame, t) in time order, the panels of all of them looked at together."""
+        panes, live, aimed = [], [], []
+        for k, (frame, t) in enumerate(frames):
+            for v in self.views:
+                v.at(t)
+            # the cameras as they were aimed for this frame (`at` re-aims them for the next)
+            aimed.append([replace(v) for v in self.views])
+            for v in aimed[-1]:
+                if v.cam is not None:
+                    x, y, w, h = v.rect
+                    panes.append(np.ascontiguousarray(frame[y: y + h, x: x + w]))
+                    live.append((k, v))
+        found = detect_panes(self.detector, panes, self.sizes) if panes else []
+        seen = [{} for _ in frames]
+        for (k, v), pane, dets in zip(live, panes, found):
             ghosts = v.ghosts if v.ghosts is not None else self.own_ghosts.get(v.name) or ()
             keep = []
             for d in dets:
@@ -408,10 +414,11 @@ class Closeups:
                     continue
                 d.x0 += v.rect[0]; d.x1 += v.rect[0]; d.y0 += v.rect[1]; d.y1 += v.rect[1]
                 keep.append(d)
-            self.dets[v.name] = self.static[v.name](keep)
-        # the cameras as they were aimed for this frame (`at` re-aims them for the next)
-        self.seen = ([replace(v) for v in self.views], self.dets)
-        return self.seen
+            seen[k][v.name] = self.static[v.name](keep)
+        out = list(zip(aimed, seen))
+        if out:
+            self.seen, self.dets = out[-1], out[-1][1]
+        return out
 
     def sightings(self, wide: list[Det], wide_xy, seen: tuple | None = None) -> list[Det]:
         """`seen`: what `detect` returned for the frame (default: the last frame looked at)."""

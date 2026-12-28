@@ -57,3 +57,65 @@ class InOrder:
         """Stop without running what has not started (after an error, or when all is done)."""
         self.pool.shutdown(wait=True, cancel_futures=True)
         self.jobs.clear()
+
+
+class InBatches:
+    """Runs `fn(items) -> results` on `size` items at a time, in the order given, on a thread of its own.
+
+    A model looks at eight pictures at once in far less time than at eight one after another. Batches are
+    always filled in order (never "whatever is waiting"), so a run groups the same frames the same way
+    every time and gives the same numbers. Each item gets its own future. `flush` runs what is left over:
+    a caller that waits for an item of an unfilled batch without it waits for ever."""
+
+    def __init__(self, name: str, fn, size: int = 8):
+        self.fn, self.size = fn, max(1, size)
+        self.pool = ThreadPoolExecutor(1, thread_name_prefix=name)
+        self.room = threading.BoundedSemaphore(2)  # batches handed over and not finished
+        self.items: list = []
+        self.open: set[Future] = set()
+        self.lock = threading.Lock()
+
+    def __call__(self, item) -> Future:
+        f = Future()
+        with self.lock:
+            self.open.add(f)
+        self.items.append((item, f))
+        if len(self.items) == self.size:
+            self.flush()
+        return f
+
+    def flush(self) -> None:
+        if not self.items:
+            return
+        batch, self.items = self.items, []
+        self.room.acquire()
+        try:
+            self.pool.submit(self._run, batch)
+        except BaseException:
+            self.room.release()
+            raise
+
+    def _run(self, batch) -> None:
+        try:
+            results = list(self.fn([item for item, _ in batch]))
+            if len(results) != len(batch):
+                raise RuntimeError(f"{len(results)} results for a batch of {len(batch)}")
+            for (_, f), r in zip(batch, results):
+                f.set_result(r)
+        except BaseException as e:  # raised again wherever an item's result is asked for
+            for _, f in batch:
+                if not f.done():
+                    f.set_exception(e)
+        finally:
+            with self.lock:
+                self.open.difference_update(f for _, f in batch)
+            self.room.release()
+
+    def close(self) -> None:
+        """Stop without running what has not started; whoever waits for one of those is told so."""
+        self.items = []
+        self.pool.shutdown(wait=True, cancel_futures=True)
+        with self.lock:
+            left, self.open = self.open, set()
+        for f in left:
+            f.cancel()
