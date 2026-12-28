@@ -26,6 +26,7 @@ import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 from .detect import Det
+from .multicam import LOOKS_WIDE
 from . import ridge
 
 MAX_SPEED = 5.5  # m/s, generous upper bound for FRC robots
@@ -45,6 +46,7 @@ class Slot:
 
 
 READ_EVERY = 0.5  # s between bumper reads (and appearance crops) of one tracklet
+CUT_EDGE = 3  # px: a box this near the wide shot's side edge is a robot partly out of the picture
 READ_SURE = 1.0  # summed bumper read that makes a tracklet surely its team (one clear read)
 APP_SIZE = 96  # px, appearance crop size
 APP_MARGIN = 0.05  # similarity margin over the next team that counts as a confident match
@@ -131,6 +133,21 @@ def foot_depth(event_key: str | None) -> float:
     from .. import config
     p = config.EVENTS_DIR / f"{event_key}_foot.json"
     return float(json.loads(p.read_text())["foot_depth"]) if p.exists() else 0.0
+
+
+def whole_feet(boxes, cal) -> list[tuple[float, float]]:
+    """The floor pixel under each wide-shot box (x0, y0, x1, y1): the middle of its bottom edge. A robot half
+    out of the picture shows only its inner part, whose middle is not the robot's: such a box is taken to go on
+    past the picture's edge until it is as wide as a robot looks there."""
+    feet = [((b[0] + b[2]) / 2, b[3]) for b in boxes]
+    x0, x1 = cal.view[0] + CUT_EDGE, cal.view[0] + cal.view[2] - CUT_EDGE
+    cut = [i for i, b in enumerate(boxes) if (b[0] <= x0) != (b[2] >= x1)]
+    if cut:
+        for i, scale in zip(cut, cal.px_per_meter_at([feet[i] for i in cut])):
+            b, wide = boxes[i], LOOKS_WIDE * float(scale)
+            if np.isfinite(wide) and b[2] - b[0] < wide:
+                feet[i] = (b[2] - wide / 2 if b[0] <= x0 else b[0] + wide / 2, b[3])
+    return feet
 
 
 def deepen(points, cam, depth: float) -> np.ndarray:
@@ -354,7 +371,7 @@ class RobotTracker:
 
         self.times.append(t)
         faint = drop_part_boxes(list(faint))
-        for d, p in zip(faint, self.cal.to_field([d.foot for d in faint]) if faint else ()):
+        for d, p in zip(faint, self.cal.to_field(whole_feet([(d.x0, d.y0, d.x1, d.y1) for d in faint], self.cal)) if faint else ()):
             if self.fm.in_field(p, getattr(self.fm, "robot_margin", 0.6)) and not self.fm.inside_solid(p) \
                     and not self._is_solid_skirt(d) and not self._on_element(d) and self._robot_sized(d):
                 if self._foot_depth():
@@ -362,7 +379,7 @@ class RobotTracker:
                 self.spare.append((t, float(p[0]), float(p[1]), (round(d.x0, 1), round(d.y0, 1), round(d.x1, 1), round(d.y1, 1)),
                                    d.alliance or None, None, round(float(d.conf), 3)))
         dets = drop_part_boxes(dets)
-        foot = self.cal.to_field([d.foot for d in dets]) if dets else np.zeros((0, 2))
+        foot = self.cal.to_field(whole_feet([(d.x0, d.y0, d.x1, d.y1) for d in dets], self.cal)) if dets else np.zeros((0, 2))
         keep = [i for i in range(len(dets)) if self.fm.in_field(foot[i], getattr(self.fm, "robot_margin", 0.6))
                 and not self.fm.inside_solid(foot[i]) and not self._is_solid_skirt(dets[i]) and not self._on_element(dets[i])
                 and self._robot_sized(dets[i])

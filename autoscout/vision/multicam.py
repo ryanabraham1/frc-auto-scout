@@ -28,6 +28,12 @@ MAX_RANGE = 10.0  # m: past this a box bottom says too little about distance
 MIN_BOX_W = 28  # px: smaller boxes in a close-up are robots at the far end (the wide shot's business)
 EDGE = 4  # px: a box touching the bottom of the picture hides where the robot stands
 COVER_EDGE = 12  # px: and one ending this near a graphic over the picture
+# A robot whose bumpers are out of the picture or behind a graphic is placed by how wide it looks: this wide on
+# average (m, bumper to bumper, turned any way). On 164 such boxes of robots marked by hand (2026cur, 2026hop) the
+# mean of that distance and the box bottom's, which is never too near, is 0.44 m off in the middle case and
+# within 1 m 83 times in 100; the box bottom alone 0.67 m and 68.
+LOOKS_WIDE = 1.15
+HIDDEN_FOOT_SLACK = 1.5  # m added to such a sighting's range: it is trusted like one from farther off
 CONF = 0.15  # weakest close-up box worth passing on (the tracker only lets it extend a tracked robot)
 # The detector learned robots as the wide shot shows them, 60-100 px across. A robot near a close-up
 # camera is 200-400 px across and goes unseen at the panel's own size; shrunk to a third it is found.
@@ -61,11 +67,15 @@ class View:
                 self.cam, self.ghosts = cam, ghosts
 
     def robot(self, d: Det, wide_centre=None):
-        """(field xy, range m) of a robot from its box (full-frame px), or None when the box doesn't
-        show where it stands."""
+        """(field xy, range m) of a robot from its box (full-frame px): by the box's bottom, or by how wide it is
+        when the robot's feet are hidden. None when the box doesn't show where it stands."""
         x, y, w, h = self.rect
-        if self.cam is None or d.w < MIN_BOX_W or d.y1 >= y + h - EDGE or self._foot_covered(d):
+        if self.cam is None or d.w < MIN_BOX_W:
             return None
+        if d.y1 >= y + h - EDGE or self._foot_covered(d):
+            if d.x0 <= x + EDGE or d.x1 >= x + w - EDGE:
+                return None  # cut off at the side too: its width says nothing
+            return by_width(self.cam, d, wide_centre, MAX_RANGE)
         return near_edge(self.cam, d.foot, wide_centre, MAX_RANGE)
 
     def _foot_covered(self, d: Det) -> bool:
@@ -87,11 +97,33 @@ def near_edge(cam: camera3d.Camera, foot, wide_centre=None, max_range: float = M
     rng = float(np.linalg.norm(a - c))
     if rng > max_range or rng < 0.3:
         return None
-    mid = a + ROBOT_HALF * (a - c) / rng
+    return _wide_edge(a + ROBOT_HALF * (a - c) / rng, wide_centre), rng
+
+
+def by_width(cam: camera3d.Camera, d: Det, wide_centre=None, max_range: float = MAX_RANGE):
+    """`near_edge` for a robot whose box does not reach down to its feet, from how wide it looks."""
+    row = (d.y0 + d.y1) / 2
+    left, mid, right = (v[:2] / max(np.hypot(*v[:2]), 1e-9) for v in cam.rays([(d.x0, row), (d.foot[0], row), (d.x1, row)])[1])
+    angle = float(np.arccos(np.clip(left @ right, -1, 1)))
+    if angle < 1e-3:
+        return None
+    c = cam.centre[:2]
+    away = LOOKS_WIDE / (2 * np.tan(angle / 2))
+    low = cam.floor([d.foot])[0]
+    if np.all(np.isfinite(low)):  # the robot goes on below its box, so it is no farther than the box's bottom says
+        far = float(np.hypot(*(low - c))) + ROBOT_HALF
+        away = min((away + far) / 2, far)
+    if away > max_range:
+        return None
+    return _wide_edge(c + away * mid, wide_centre), away + HIDDEN_FOOT_SLACK
+
+
+def _wide_edge(mid, wide_centre):
+    """A robot's middle -> the edge of it the wide camera sees, which is where that camera's boxes put it."""
     if wide_centre is not None:  # the edge the wide camera sees
         u = mid - np.asarray(wide_centre[:2], float)
         mid = mid - ROBOT_HALF * u / max(np.linalg.norm(u), 1e-6)
-    return mid, rng
+    return mid
 
 
 REAIM_RMS = 2.5  # px: a re-aimed camera that misses its tags by more than this is not that camera any more

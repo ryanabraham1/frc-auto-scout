@@ -55,8 +55,35 @@ def test_position_follows_the_wide_shots_convention():
 def test_boxes_that_do_not_show_where_the_robot_stands_are_skipped():
     cut = _box(CORNER, (2.2, 7.2))
     cut.y1 = RECT[1] + RECT[3] - 1  # runs off the bottom of the picture
+    cut.x1 = RECT[0] + RECT[2] - 1  # and off its side: neither its feet nor its width show
     assert CORNER.robot(cut) is None
     assert CORNER.robot(_box(CORNER, (15.5, 1.0))) is None  # the far end: too small and too far to place
+
+
+def test_a_robot_whose_bumpers_are_hidden_is_placed_by_its_width():
+    mid = np.array([5.0, 5.0])
+    whole = _box(CORNER, mid, width=mc.LOOKS_WIDE, height=0.6)
+    top = whole.y1 - 0.35 * whole.h  # the graphic hides its bumpers, and the box ends at the graphic
+    behind = mc.replace(CORNER, covers=((RECT[0], int(top), RECT[2], 400),))
+    seen = Det(whole.x0, whole.y0, whole.x1, top - 2, 0.8, "blue")
+    by_foot = np.linalg.norm(CORNER.robot(seen)[0] - mid)  # as if the graphic were its feet: too far away
+    p, rng = behind.robot(seen)
+    assert np.linalg.norm(p - mid) < 0.7 * by_foot
+    assert rng > CORNER.robot(whole)[1] + 1  # and it is trusted less
+    lower = mc.replace(CORNER, covers=((RECT[0], int(top) + 30, RECT[2], 400),))
+    assert np.allclose(lower.robot(seen)[0], CORNER.robot(seen)[0])  # a box that ends well above the graphic shows its own bottom
+
+
+def test_a_robot_half_out_of_the_picture_is_placed_as_a_whole_one():
+    from autoscout.vision.tracker import whole_feet
+
+    cal = Calibration.load("2026cur")
+    x, y, w, h = cal.view
+    wide = mc.LOOKS_WIDE * cal.px_per_meter((x + w - 20, 500))
+    whole = (x + w - 60, 400, x + w - 60 + wide, 500)
+    cut = (*whole[:2], x + w, 500)
+    assert whole_feet([cut], cal)[0][0] == pytest.approx((whole[0] + whole[2]) / 2, abs=0.05 * wide)
+    assert whole_feet([(300, 400, 360, 500)], cal) == [(330.0, 500)]
 
 
 def test_a_robot_both_cameras_see_is_the_wide_shots():

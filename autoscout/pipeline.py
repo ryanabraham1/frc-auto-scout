@@ -29,7 +29,7 @@ from .paths import POST_S, PRE_S
 from .vision import headings, ridge
 from .vision.fused_reads import add_fused_reads
 from .vision.bumper_ocr import reader
-from .vision.tracker import FAINT_CONF, WEAK_CONF, RobotTracker, saved_read_spans
+from .vision.tracker import FAINT_CONF, WEAK_CONF, RobotTracker, saved_read_spans, whole_feet
 from .vision.element_changes import HZ as HZ_ELEMENTS, ElementWatcher, element_region
 from .vision.launches import LaunchExtractor, StreamingExtractor
 from .vision.trajectories import Launch, LaunchDetector, ParallelSteps
@@ -970,8 +970,7 @@ def remap_tracks(tracks: dict, cal: Calibration) -> dict:
         obs = [i for i, r in enumerate(tr) if r[3] and r[4] is not None]
         new = {}
         if obs:
-            feet = [((tr[i][4][0] + tr[i][4][2]) / 2, tr[i][4][3]) for i in obs]
-            for i, p in zip(obs, cal.to_field(feet)):
+            for i, p in zip(obs, cal.to_field(whole_feet([tr[i][4] for i in obs], cal))):
                 new[i] = (float(p[0]), float(p[1]))
         first = obs[0] if obs else None
         for i, r in enumerate(tr):
