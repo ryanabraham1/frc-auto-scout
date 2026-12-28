@@ -30,6 +30,11 @@ def test_camera_side_comes_from_the_calibrated_field_points():
     assert replay_extras({**RESULT, "calibration": {"points": points}})["red_on_right"] is False
 
 
+def test_a_clip_of_the_stream_is_not_passed_off_as_tbas_video():
+    assert "own_clip" not in replay_extras(RESULT)
+    assert replay_extras({**RESULT, "own_clip": True})["own_clip"] is True
+
+
 def test_nothing_is_said_about_what_a_result_does_not_have():
     assert replay_extras({}) == {}
     assert "replay" not in export_result({"match_key": "2025test_qm1"})["match"]

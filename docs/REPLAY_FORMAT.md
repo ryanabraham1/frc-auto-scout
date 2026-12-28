@@ -44,7 +44,7 @@ WPILib blue frame (x from the blue wall, y from blue's right). A slot is `R1`-`R
 | `v`, `game` | `1`; `2025` or `2026` |
 | `match_key`, `event_key`, `label` | |
 | `clock` | `{auto_s, teleop_s, end_s}`: AUTO ends, TELEOP starts, the match ends |
-| `video` | `{id, start_s}`: the match video, and where in it AUTO starts |
+| `video` | `{id, start_s}`: the match video, and where in it AUTO starts. `id` is null when a clip of the stream was analyzed instead of TBA's video: `start_s` is then a time in that clip |
 | `red_on_right` | the broadcast camera has red on its right; null when not known (blue left is assumed) |
 | `field` | `[length, width]` in meters |
 | `final`, `score` | `{red, blue}`; `[[t, red, blue], ...]` at each change, as the broadcast showed it |

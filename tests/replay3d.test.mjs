@@ -36,6 +36,11 @@ test("a robot is seen, estimated or not known, and a gap is never filled", () =>
   assert.equal(m.tracks.R2, undefined);                    // no path: no track
 });
 
+test("the clock belongs to a video only when that video was analyzed", () => {
+  assert.deepEqual(toReplay(match(2026, [])).video, { id: "abc", start_s: 10 });
+  assert.deepEqual(toReplay(match(2026, [], { replay: { own_clip: true } })).video, { id: null, start_s: 10 });
+});
+
 test("a name the software was unsure of is marked", () => {
   const R = toReplay(match(2026, []));
   assert.deepEqual(R.robots.map((r) => r.sure), [true, false, true, true, true, true]);

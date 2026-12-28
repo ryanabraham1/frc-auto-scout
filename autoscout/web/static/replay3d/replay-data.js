@@ -76,7 +76,7 @@ export function toReplay(match) {
   const out = {
     v: 1, game: year, match_key: match.match_key, event_key: match.event_key, label: match.label || match.match_key,
     clock: { auto_s: paths.auto_s, teleop_s: paths.teleop_s, end_s: end },
-    video: { id: match.video || null, start_s: r2(start) },
+    video: { id: (!extra.own_clip && match.video) || null, start_s: r2(start) },
     red_on_right: typeof extra.red_on_right === "boolean" ? extra.red_on_right : guessSide(events),
     final: { red: num(match.red_score), blue: num(match.blue_score) }, score: extra.score || [],
     field: paths.field, robots, paths: { hz: paths.hz, robots: P },

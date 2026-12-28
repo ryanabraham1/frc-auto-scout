@@ -1,9 +1,9 @@
 """What the 3D replay needs beyond the results and paths the export already carries.
 
-The replay (web/static/replay3d) draws a match from the export envelope alone. Two things it wants are
-in a saved result but were never exported: the score as the broadcast showed it, moment by moment, and
-which way round the camera sees the field. Both are optional: the replay does without for results
-exported before this existed. docs/REPLAY_FORMAT.md describes the whole format.
+The replay (web/static/replay3d) draws a match from the export envelope alone. Three things it wants are
+in a saved result but were never exported: the score as the broadcast showed it, moment by moment, which
+way round the camera sees the field, and whether the clock is that of our own clip of the stream instead
+of TBA's video. All are optional: the replay does without for results exported before this existed. docs/REPLAY_FORMAT.md describes the whole format.
 """
 from __future__ import annotations
 
@@ -45,4 +45,6 @@ def replay_extras(result: dict) -> dict:
         out["score"] = steps
     if (side := _red_on_right(result)) is not None:
         out["red_on_right"] = side
+    if result.get("own_clip"):
+        out["own_clip"] = True
     return out

@@ -7,6 +7,7 @@ reads, its options and what is measured or simulated: `docs/REPLAY_FORMAT.md` in
 | File | |
 |---|---|
 | `viewer.js` | the API: `toReplay`, `mountReplay`, `followVideo`, `videoControls` |
+| `viewer.d.ts` | its types, for an app in TypeScript |
 | `replay-data.js` | result to Replay JSON to the engine's match |
 | `replay.js`, `replay-css.js`, `controls.js` | the view: scene, cameras, scoreboard, robot card, controls |
 | `sim.js`, `physics.js`, `sim-worker.js` | poses, headings and the 2026 fuel simulation |
