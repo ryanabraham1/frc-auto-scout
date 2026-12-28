@@ -238,14 +238,18 @@ class LaunchExtractor:
         self.min_dur = None  # s a flight must span (None: 4 frame intervals, at least 0.08 s)
         self.split = True  # cut a track that fails the physics check at its worst kink (a mislink)
         self.max_gap = 0.15  # elapsed seconds, including frames with no blobs at all
+        self._ppm: dict = {}  # (x, y) -> ppm, filled for all the tracks' first points at once
+        self._fits: dict = {}  # fit_flight of the tracks met so far: the same one is tested at several steps
 
     # ---- geometry helpers ---------------------------------------------------------------
     def ppm(self, x, y):
         """Pixels per meter near a (full-frame) image point; ~60 if uncalibrated."""
         if self.cal is None:
             return 60.0
-        y = min(y, self.view[1] + self.view[3] - 5)
-        return max(self.cal.px_per_meter((x, y)), 8.0)
+        got = self._ppm.get((x, y))
+        if got is None:
+            got = self._ppm[(x, y)] = max(self.cal.px_per_meter((x, min(y, self.view[1] + self.view[3] - 5))), 8.0)
+        return got
 
     def ppm_at(self, xs, ys) -> np.ndarray:
         """ppm of many image points at once."""
@@ -317,6 +321,14 @@ class LaunchExtractor:
         return np.median(flow[near, 2]), np.median(flow[near, 3])
 
     # ---- 2. physics ---------------------------------------------------------------------------
+    def fit(self, P: np.ndarray):
+        """fit_flight(P), worked out once per track."""
+        key = P.tobytes()
+        got = self._fits.get(key)
+        if got is None:
+            got = self._fits[key] = fit_flight(P)
+        return got
+
     def ballistic(self, P: np.ndarray, strict: bool = False):
         """Return fit info if the track is a plausible free flight, else None. `strict`: only clear
         gravity counts (for pieces cut out of a longer track, which have less to vouch for them)."""
@@ -324,7 +336,7 @@ class LaunchExtractor:
             return None
         x0, y0 = P[0, 1] + self.view[0], P[0, 2] + self.view[1]
         ppm = self.ppm(x0, y0)
-        cx, cy, rms = fit_flight(P)
+        cx, cy, rms = self.fit(P)
         path = float(np.sum(np.hypot(np.diff(P[:, 1]), np.diff(P[:, 2]))))
         if rms > max(3.5, 0.05 * ppm + 0.01 * path):
             return None  # jittery / mis-linked / bouncing in a pile
@@ -336,10 +348,9 @@ class LaunchExtractor:
         rises = P[0, 2] - P[:, 2].min()
         # gravity: clear downward curvature, or a rising segment too fast to be on the floor
         g_like = ay > 1.5 * ppm
-        floor_speed = self._floor_speed(P)
         if strict and ay < 4.0 * ppm:  # ~0.4 g: a real free fall curves at ~9.8 px-per-metre per s^2
             return None
-        if not (g_like or floor_speed > 9.0 or (rises > 0.5 * ppm and dur < 0.4 and cy[1] < -2.5 * ppm)):
+        if not (g_like or (rises > 0.5 * ppm and dur < 0.4 and cy[1] < -2.5 * ppm) or self._floor_speed(P) > 9.0):
             return None
         if ay < -1.0 * ppm:
             return None  # accelerating upward: not a free flight
@@ -377,21 +388,26 @@ class LaunchExtractor:
         """flights: [(P, fit)] sorted by start. Merge B into A when B continues A's parabola."""
         flights = sorted(flights, key=lambda f: f[0][0, 0])
         out = []
+        ends = []  # of each of `out`: (first time, last time, points, x fit, y fit) as plain numbers, quick to compare
+        made = {}  # which of them went into a goal, for the few that get that far
+
+        def summary(P, fit):
+            return float(P[0, 0]), float(P[-1, 0]), len(P), fit[0].tolist(), fit[1].tolist()
+
         for P, fit in flights:
             best = None
             best_cost = float("inf")
+            t0, x0, y0 = P[0, :3].tolist()
             for k in range(len(out) - 1, max(-1, len(out) - 40), -1):
-                A, (cx, cy, _) = out[k]
-                gap = P[0, 0] - A[-1, 0]
+                first, last, points, ax, ay = ends[k]
+                gap = t0 - last
                 if gap <= 0 or gap > 1.5:
                     continue
-                if self.targets and self.made_into(A, (cx, cy, 0)):
-                    continue  # a ball that already entered a goal cannot be the next shot
-                t = P[0, 0] - A[0, 0]
-                px, py = np.polyval(cx, t), np.polyval(cy, t)
+                t = t0 - first
+                px, py = (ax[0] * t + ax[1]) * t + ax[2], (ay[0] * t + ay[1]) * t + ay[2]
                 tol = 12 + 25 * gap
-                span = max(A[-1, 0] - A[0, 0], 1 / 60)
-                short_fit = len(A) < 6 and span < .15
+                span = max(last - first, 1 / 60)
+                short_fit = points < 6 and span < .15
                 if short_fit:
                     if gap > .4:
                         continue
@@ -399,9 +415,17 @@ class LaunchExtractor:
                     # Propagate that uncertainty, then let the joint observations
                     # on both sides of the occlusion validate the proposed flight.
                     tol += min(50.0, 2 * (gap / span) ** 2)
-                distance = np.hypot(px - P[0, 1], py - P[0, 2])
+                if abs(px - x0) >= tol or abs(py - y0) >= tol:
+                    continue
+                distance = np.hypot(px - x0, py - y0)
                 if distance >= tol:
                     continue
+                A, (cx, cy, _) = out[k]
+                if self.targets:
+                    if k not in made:
+                        made[k] = self.made_into(A, (cx, cy, 0))
+                    if made[k]:
+                        continue  # a ball that already entered a goal cannot be the next shot
                 # Position alone merges successive shots in a volley. Require both
                 # fragments to agree on velocity and on one joint ballistic fit.
                 bx, by, _ = fit
@@ -418,9 +442,11 @@ class LaunchExtractor:
                     best, best_cost = (k, Q, joint), distance
             if best is not None:
                 k, Q, joint = best
-                out[k] = (Q, joint)
+                out[k], ends[k] = (Q, joint), summary(Q, joint)
+                made.pop(k, None)
             else:
                 out.append((P, fit))
+                ends.append(summary(P, fit))
         return out
 
     # ---- 4. bounces -------------------------------------------------------------------------------
@@ -494,9 +520,13 @@ class LaunchExtractor:
         """Launches from linked tracks (steps 2-6)."""
         # Occlusion can leave both halves shorter than the flight minimum. Join
         # their measured fragments before rejecting them for being too short.
-        fragments = [(tr.arr(), fit_flight(tr.arr())) for tr in tracks if len(tr.pts) >= 3]
+        self._ppm, self._fits = {}, {}
+        fragments = [(P, self.fit(P)) for tr in tracks if len(tr.pts) >= 3 for P in (tr.arr(),)]
         short = [tr for tr in tracks if len(tr.pts) < 3]
         tracks = [_Trk(P.tolist()) for P, _ in self.rejoin(fragments)] + short
+        if tracks and self.cal is not None:
+            first = np.array([tr.pts[0][1:3] for tr in tracks], float) + [self.view[0], self.view[1]]
+            self._ppm.update(zip(map(tuple, first.tolist()), self.ppm_at(first[:, 0], first[:, 1]).tolist()))
         flights, ends = [], []
         rej = {"short": 0, "not_ballistic": 0, "bounce": 0, "origin": 0}
         for tr in tracks:
