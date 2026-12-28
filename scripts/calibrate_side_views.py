@@ -68,11 +68,18 @@ def solve_pose(obs, centre, div, size, year, scale):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("match")
+    ap.add_argument("--video", help="the match's video, when it has not been processed yet")
     ap.add_argument("--draw")
     ap.add_argument("--write", action="store_true")
     a = ap.parse_args()
-    res, frames = match_frames(a.match, 24)
-    event, year = res["event_key"], res["year"]
+    event = a.match.split("_")[0]
+    year = int(event[:4])
+    if a.video:
+        from calibrate_wide_lines import frames_of
+
+        frames = frames_of(a.video, 24)
+    else:
+        frames = match_frames(a.match, 24)[1]
     cal, fm, div = Calibration.load(event), FieldModel.load(year), division_bend()
     h, w = frames[0].shape[:2]
     s = w / 1920

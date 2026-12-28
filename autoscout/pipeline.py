@@ -298,7 +298,7 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     weave = {"wide": (int(y), int(y + h)), **{n: (int(r[1]), int(r[1] + r[3])) for n, r in (_scaled_views(base_cal, video) or {}).items()}}
     combs = interlace.find(video, weave, 0.15 * video.duration, 0.85 * video.duration)
     if interlace.rows_of(video.path):
-        log(f"interlaced picture, undone in every frame: {combs}")
+        log(f"interlaced picture, undone where robots are read: {combs}")
     finish_stage("video_and_calibration")
     # ---- overlay: score timeline + match clock ----------------------------------------
     layout = None
@@ -476,8 +476,11 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     cut = False
     n_frames = n_cut = 0
     finish_stage("model_and_tracking_setup")
-    with video.prefetched_frames(t0, t1, step=launch_step) as frames:
-        for i, (t, frame) in enumerate(frames):
+    robots_at = lambda k: k % robot_every < launch_step  # noqa: E731  frame numbers since t0
+    # Robots and their numbers are read from the unwoven picture. FUEL is followed from frame to frame in the
+    # picture as it is: a few unwoven frames among the others would look like movement.
+    with video.prefetched_frames(t0, t1, step=launch_step, clean=robots_at) as frames:
+        for i, (t, raw, frame) in enumerate(frames):
             n_frames += 1
             prog.update("frames", (t - t0) / max(t1 - t0, 1), f"tracking robots and game pieces ({t - t0:.0f}/{t1 - t0:.0f} s of match)")
             if i % max(1, int(round(0.5 * fps / launch_step))) == 0:
@@ -498,10 +501,10 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
                 aux_frame = normalize_aux(frame)
                 watcher.step(t, aux_frame)
             view = frame[y: y + h, x: x + w]
-            lv = frame[lview[1]: lview[1] + lview[3], lview[0]: lview[0] + lview[2]]
+            lv = raw[lview[1]: lview[1] + lview[3], lview[0]: lview[0] + lview[2]]
             for name, L in launchers.items():
                 (L if line is None else steps[name]).step(t, lv)
-            if (i * launch_step) % robot_every < launch_step:
+            if robots_at(i * launch_step):
                 for finder in finders.values():
                     finder.step(t, frame)
                 if line is None:

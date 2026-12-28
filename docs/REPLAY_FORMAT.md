@@ -49,7 +49,7 @@ WPILib blue frame (x from the blue wall, y from blue's right). A slot is `R1`-`R
 | `field` | `[length, width]` in meters |
 | `final`, `score` | `{red, blue}`; `[[t, red, blue], ...]` at each change, as the broadcast showed it |
 | `robots` | `[{slot, team, alliance, sure, numbers, endgame?, seen, low?}]`. `sure`: the identity's confidence is 0.8 or more. `numbers`: `[[label, value], ...]` for the robot's card. `seen`: share of the match a camera saw it. `low`: it drove under a TRENCH |
-| `paths` | `{hz, robots: {slot: {seen, est}}}`, both `[[first sample, [x, y, x, y, ...]], ...]`. `seen`: a camera saw it. `est`: a short straight link between two sightings (`paths.py`) |
+| `paths` | `{hz, robots: {slot: {seen, est}}}`, both `[[first sample, [x, y, x, y, ...]], ...]`. `seen`: a camera saw it. `est`: a link of up to 8 s between two sightings (`paths.py`) |
 
 2026 only:
 

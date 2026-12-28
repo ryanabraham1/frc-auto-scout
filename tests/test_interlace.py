@@ -54,3 +54,18 @@ def test_find_and_undo(clip):
         assert np.array_equal(f, v.frame_at(k / v.fps))  # the same frame however it is asked for
     assert len(list(v.iter_frames())) == 30  # first and last frame too
     assert [round(t * v.fps) for t, _ in v.iter_at([0, 0.5, 29 / 30])] == [0, 15, 29]
+
+
+@pytest.mark.parametrize("step, every", [(1, 6), (2, 6), (5, 10), (3, 3)])
+def test_only_the_frames_robots_are_read_from_are_unwoven(clip, step, every):
+    p, is_woven = clip
+    v = Video(p)
+    raw = dict(enumerate(f for _, f in v.iter_frames()))
+    interlace.find(v, {"wide": (0, H)}, 0.1, 0.8)
+    clean = lambda k: k % every < step  # noqa: E731
+    with v.prefetched_frames(0.1, 0.9, step, clean) as frames:
+        got = [(round(t * v.fps), a, b) for t, a, b in frames]
+    assert [k for k, _, _ in got] == list(range(3, 28, step))
+    for k, a, b in got:
+        assert np.array_equal(a, raw[k])
+        assert np.array_equal(b, v.frame_at(k / v.fps) if clean(k - 3) else raw[k])

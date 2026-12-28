@@ -224,6 +224,36 @@ class Video:
         if i >= first and wanted(i) and (last is None or i <= last):
             yield i, interlace.undo(near.get(i - 1, near[i]), near[i], near[i], rows)
 
+    def _both(self, first: int, wanted, clean) -> Iterator[tuple[int, np.ndarray, np.ndarray]]:
+        """(index, frame, the same frame unwoven where `clean`(index) asks for it), read one frame ahead."""
+        rows = interlace.rows_of(self.path)
+        if not rows:
+            yield from ((i, f, f) for i, f in self._read(first, wanted, None))
+            return
+        def out(held, after):
+            i, before, frame = held
+            return i, frame, interlace.undo(before, frame, after, rows) if clean(i) else frame
+
+        last, held = (-2, None), None  # the frame read before; the wanted one that waits for the frame after it
+        for idx, frame in self._read(max(0, first - 1), lambda i: wanted(i) or any(wanted(j) and clean(j) for j in (i - 1, i + 1)), None):
+            if held is not None:
+                yield out(held, frame if idx == held[0] + 1 else held[2])
+            held = (idx, last[1] if last[0] == idx - 1 else frame, frame) if wanted(idx) else None
+            last = idx, frame
+        if held is not None:
+            yield out(held, held[2])
+
+    def iter_both(self, t0: float, t1: float, step: int, clean) -> Iterator[tuple[float, np.ndarray, np.ndarray]]:
+        """iter_frames, with each frame both as the file has it and unwoven (interlace.py). Unweaving costs more than
+        decoding, so it is done only for the frames `clean` picks, by their number since t0; the others come twice as
+        they are. The same picture twice for a video that is not woven."""
+        t1 = min(t1, self.duration)
+        first = int(round(t0 * self.fps))
+        for idx, frame, fixed in self._both(first, lambda i: i >= first and (i - first) % step == 0, lambda i: clean(i - first)):
+            if idx / self.fps > t1:
+                break
+            yield idx / self.fps, frame, fixed
+
     def _sequence(self, first: int, wanted, last: int | None) -> Iterator[tuple[int, np.ndarray]]:
         """(index, frame) of the wanted frames from `first` to `last`."""
         rows = interlace.rows_of(self.path)
@@ -280,14 +310,15 @@ class Video:
                 yield t, frame
 
     @contextmanager
-    def prefetched_frames(self, t0: float = 0.0, t1: float | None = None, step: int = 1):
+    def prefetched_frames(self, t0: float = 0.0, t1: float | None = None, step: int = 1, clean=None):
         """Decode one frame ahead while the caller processes the current frame.
 
         Uses the same sequential decoder, pixels, timestamps and sampling as iter_frames.
         The context joins the decoder on errors or early exit, before the capture can be reused.
         Only one worker touches the capture; callers must not seek it inside this context.
+        With `clean`, what iter_both yields instead.
         """
-        source = self.iter_frames(t0, t1, step)
+        source = self.iter_frames(t0, t1, step) if clean is None else self.iter_both(t0, self.duration if t1 is None else t1, step, clean)
         try:
             with ThreadPoolExecutor(max_workers=1, thread_name_prefix="video-decode") as pool:
                 pending = pool.submit(next, source, None)

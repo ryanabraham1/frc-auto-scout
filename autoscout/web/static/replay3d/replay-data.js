@@ -6,7 +6,7 @@
 //   toMatch(replay)   the Replay JSON -> what the engine (sim.js, replay.js) works on: positions and score per video
 //                     frame at FPS frames a second, frame 0 being PRE_S before AUTO starts
 //
-// Honest by construction: a robot's position is "seen" (a camera saw it), "estimated" (one of paths.py's short links
+// Honest by construction: a robot's position is "seen" (a camera saw it), "estimated" (one of paths.py's links
 // between two sightings) or not known at all, and the three never mix. Nothing is filled in here.
 export const FPS = 30, PRE_S = 2, POST_S = 4;
 export const SLOTS = ["R1", "R2", "R3", "B1", "B2", "B3"];
