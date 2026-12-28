@@ -534,7 +534,11 @@ class Rebuilt2026(GamePlugin):
             for k in np.flatnonzero(known):
                 zone, away = place[i[k]]
                 if zone != "off":
-                    out[k].append((slot, x0[k], y0[k], x1[k], y1[k], rows.ppm[i[k]], zone == "own", home[k], away))
+                    # a seen box goes on as the plain numbers it is: the FUEL is held in float32, and numpy compares
+                    # that with a plain number in float32 but with its own float64 in float64, which moves a ball
+                    # right on a box's edge to the other side
+                    box = rows.track[i[k]][4] if rows.seen[i[k]] else (x0[k], y0[k], x1[k], y1[k])
+                    out[k].append((slot, *box, float(rows.ppm[i[k]]), zone == "own", float(home[k]), away))
         return out
 
     @staticmethod
