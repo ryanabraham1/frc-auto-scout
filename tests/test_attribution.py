@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from autoscout import games
-from autoscout.field import FieldModel
+from autoscout.field import Calibration, FieldModel
 from autoscout.games.base import GamePlugin, MatchContext
 from autoscout.games.rebuilt2026 import Rebuilt2026
 from autoscout.train.pseudo_label import _T, robot_tracks
@@ -361,3 +361,34 @@ def test_a_ball_seen_below_a_robots_bumpers_did_not_leave_it():
     box = (536, 413, 604, 482)
     assert GamePlugin._release_distance(box, (570, 400)) < 1
     assert GamePlugin._release_distance(box, (500, 530)) == 9.0
+
+
+def test_boxes_worked_out_together_match_one_at_a_time():
+    """trace_distances looks boxes up for a whole flight at once: the same boxes and distances as robot_box and
+    _release_distance give one by one, for seen rows, short and long dropouts, and times off the track's ends."""
+    plugin = games.get(2026)
+    cal = Calibration.load("2026cur")
+    rng = np.random.default_rng(1)
+    track, t, xy = [], 10.0, np.array([5.0, 3.0])
+    for k in range(300):
+        t += float(rng.choice([0.1, 0.1, 0.1, 0.7, 2.6], p=[.5, .2, .2, .08, .02]))
+        xy = np.clip(xy + rng.normal(0, .15, 2), 1, 7)
+        fx, fy = cal.to_image([xy])[0]
+        seen = rng.random() < .5
+        track.append((t, *map(float, xy), seen, (fx - 40, fy - 60, fx + 40, fy) if seen and rng.random() < .9 else None))
+    ctx = MatchContext(match=None, field=plugin.field, cal=cal, clock=None, timeline=None, tracks={"red0": track},
+                       identity={}, identity_conf={}, launches={})
+    T = np.r_[rng.uniform(8, t + 3, 400), [r[0] for r in track[:50]]]
+    known, *box, penalty = ctx.rows("red0").boxes_at(T)
+    spots = rng.uniform(0, 1900, (len(T), 2))
+    far = plugin._release_distances(*box, *spots.T)
+    for k, at in enumerate(T):
+        one = plugin.robot_box(ctx, "red0", at)
+        assert (one is not None) == known[k]
+        if one is not None:
+            assert tuple(one[0]) == tuple(b[k] for b in box)
+            assert plugin._release_distance(one[0], spots[k]) == far[k]
+            assert plugin._box_penalty(ctx, "red0", at, one[1]) == penalty[k]
+        r = ctx.robot_at("red0", at)
+        if r is not None:
+            assert float(ctx.rows("red0").ppm[ctx.rows("red0").nearest(np.array([at]))[0]]) == cal.px_per_meter_x(r[:2])

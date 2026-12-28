@@ -123,11 +123,14 @@ class Calibration:
 
     def _lens_only(self):
         """The lens as a camera at the origin, looking along z."""
-        from .vision.camera3d import Camera
+        if getattr(self, "_lens_of", None) is not self.lens:  # asked for with every point placed: made once per lens
+            from .vision.camera3d import Camera
 
-        f, cx, cy, k1, *rest = self.lens
-        return Camera(f, cx, cy, k1, np.zeros(3), np.zeros(3), self.frame_size,
-                      aspect=rest[0] if rest else 1.0, fish=tuple(rest[1:]))
+            f, cx, cy, k1, *rest = self.lens
+            self._lens_cam = Camera(f, cx, cy, k1, np.zeros(3), np.zeros(3), self.frame_size,
+                                    aspect=rest[0] if rest else 1.0, fish=tuple(rest[1:]))
+            self._lens_of = self.lens
+        return self._lens_cam
 
     def _straight(self, px: np.ndarray) -> np.ndarray:
         """Pixels as a lens that does not bend would have shown them."""
