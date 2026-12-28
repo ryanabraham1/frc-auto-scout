@@ -46,6 +46,8 @@ class Slot:
 
 
 READ_EVERY = 0.5  # s between bumper reads (and appearance crops) of one tracklet
+COLOUR_RUN = 8  # boxes: a tracklet whose bumpers show the other colour for this long is on another robot
+COLOUR_PURE = 0.6  # each side's lead of its own colour over the other: 0.6 = four boxes in five
 CUT_EDGE = 3  # px: a box this near the wide shot's side edge is a robot partly out of the picture
 READ_SURE = 1.0  # summed bumper read that makes a tracklet surely its team (one clear read)
 APP_SIZE = 96  # px, appearance crop size
@@ -133,6 +135,23 @@ def foot_depth(event_key: str | None) -> float:
     from .. import config
     p = config.EVENTS_DIR / f"{event_key}_foot.json"
     return float(json.loads(p.read_text())["foot_depth"]) if p.exists() else 0.0
+
+
+def colour_change(colours: list) -> int | None:
+    """Where in a tracklet's boxes ("red", "blue" or None each) the bumpers change colour for good: the first box
+    of the other colour, or None. Single boxes are often misread, two robots in one box more so, so both sides
+    must be long and nearly all of one colour."""
+    c = np.array([1 if a == "red" else -1 if a == "blue" else 0 for a in colours])
+    if min((c > 0).sum(), (c < 0).sum()) < COLOUR_RUN:
+        return None
+    before = np.r_[0, np.cumsum(c)]
+    change = np.abs(2 * before - before[-1])  # |colour before - colour after| for a cut in front of each box
+    k = int(change.argmax())
+    sides = (c[:k], c[k:])
+    if all((n := np.abs(x).sum()) >= COLOUR_RUN and abs(x.sum()) >= COLOUR_PURE * n for x in sides) \
+            and np.sign(sides[0].sum()) != np.sign(sides[1].sum()):
+        return k
+    return None
 
 
 def whole_feet(boxes, cal) -> list[tuple[float, float]]:
@@ -1039,28 +1058,45 @@ class RobotTracker:
             if cut is None or not (tr.t0 < cut < tr.t1):
                 out.append(tr)
                 continue
-            nt = Tracklet(self._next)
-            self._next += 1
-            nt.obs = [o for o in tr.obs if o[0] >= cut]
-            tr.obs = [o for o in tr.obs if o[0] < cut]
-            if not tr.obs or not nt.obs:
-                tr.obs = sorted(tr.obs + nt.obs)
-                out.append(tr)
-                continue
-            log = tr.read_log
-            nt.crops = [row for row in tr.crops if row[0] >= cut]
-            tr.crops = [row for row in tr.crops if row[0] < cut]
-            tr.read_log = [r for r in log if r[0] < cut]
-            nt.read_log = [r for r in log if r[0] >= cut]
-            for x in (tr, nt):
-                x.reads = {}
-                for _t, team, v in x.read_log:
-                    x.reads[team] = x.reads.get(team, 0.0) + v
-                x.emb = None  # the appearance was a mix of two robots
+            todo += [tr, self._split(tr, cut)]
             n += 1
-            todo += [tr, nt]
         self.done, self.active = out, []
         self.stats["read_splits"] = n
+        self.split_colours()
+
+    def split_colours(self) -> None:
+        """Cut tracklets whose bumpers change colour for good: a robot does not, so the tracklet went on with
+        another one. Two robots that touch often share one box for a moment, and the tracklet of the one can
+        come out of it on the other, too fast for a bumper read to show it."""
+        n = 0
+        out, todo = [], list(self.done + self.active)
+        while todo:
+            tr = todo.pop()
+            cut = colour_change([o[4] for o in tr.obs])
+            if cut is None:
+                out.append(tr)
+                continue
+            todo += [tr, self._split(tr, 0.5 * (tr.obs[cut - 1][0] + tr.obs[cut][0]))]
+            n += 1
+        self.done, self.active = out, []
+        self.stats["colour_splits"] = n
+
+    def _split(self, tr: Tracklet, cut: float) -> Tracklet:
+        """Take what follows time `cut` off a tracklet, as a tracklet of its own."""
+        nt = Tracklet(self._next)
+        self._next += 1
+        nt.obs = [o for o in tr.obs if o[0] >= cut]
+        tr.obs = [o for o in tr.obs if o[0] < cut]
+        log, tr.read_log = tr.read_log, [r for r in tr.read_log if r[0] < cut]
+        nt.read_log = [r for r in log if r[0] >= cut]
+        nt.crops = [row for row in tr.crops if row[0] >= cut]
+        tr.crops = [row for row in tr.crops if row[0] < cut]
+        for x in (tr, nt):
+            x.reads = {}
+            for _t, team, v in x.read_log:
+                x.reads[team] = x.reads.get(team, 0.0) + v
+            x.emb = None  # the appearance was a mix of two robots
+        return nt
 
     @staticmethod
     def _cut_time(ta: float, a: int, tb: float, b: int, others: list, min_read: float) -> float:

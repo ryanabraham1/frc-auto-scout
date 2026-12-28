@@ -361,3 +361,20 @@ def test_a_ball_seen_below_a_robots_bumpers_did_not_leave_it():
     box = (536, 413, 604, 482)
     assert GamePlugin._release_distance(box, (570, 400)) < 1
     assert GamePlugin._release_distance(box, (500, 530)) == 9.0
+
+
+def test_a_tracklet_that_goes_on_with_a_robot_of_the_other_colour_is_split():
+    from autoscout.vision.tracker import RobotTracker, Tracklet, colour_change
+
+    assert colour_change(["blue"] * 30 + ["red", None, "blue"] + ["red"] * 12) == 33
+    assert colour_change(["blue"] * 30 + ["red"] * 5) is None  # a few misread boxes
+    assert colour_change(["blue"] * 20 + ["red"] * 10 + ["blue"] * 20) is None  # one robot, misread in the middle
+    assert colour_change(["blue", "red"] * 30) is None
+    tracker = RobotTracker(None, None, {"red": [1, 2, 3], "blue": [4, 5, 6]})
+    tr = Tracklet(0, obs=[(i / 10, 0.1 * i, 2.0, (0, 0, 9, 9), "blue" if i < 40 else "red", None) for i in range(60)])
+    tr.read_log = [(1.0, 5, 2.0), (5.0, 2, 0.5)]
+    tracker.done, tracker._next = [tr], 1
+    tracker.split_conflicts()
+    parts = sorted(tracker.done, key=lambda x: x.t0)
+    assert [len(x.obs) for x in parts] == [40, 20]
+    assert [x.reads for x in parts] == [{5: 2.0}, {2: 0.5}] and tracker.stats["colour_splits"] == 1
