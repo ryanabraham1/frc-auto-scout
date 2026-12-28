@@ -5,10 +5,11 @@ fills the time a robot was hidden with a guess, which attribution needs but a pa
 fact, so those rows are left out and the gaps stay visible.
 
 A robot lost for a moment and found again a couple of metres on did drive between the two places.
-Gaps of up to LINK_GAP_S get a "link": a straight line between the two sightings, kept apart from the
-runs so it can be drawn as an estimate. So do gaps of up to STILL_GAP_S across which it did not move. It is kept short on purpose: a link is a guess, and a robot
-in plain view should be tracked, not guessed (the tracker's `recover` is what finds it). "seen"
-counts runs only; "covered" counts runs and links.
+Gaps of up to LINK_GAP_S get a "link", kept apart from the runs so it can be drawn as an estimate: a curve that
+leaves the one sighting the way the robot was driving and arrives at the other the way it drove on. A robot
+behind a HUB or a referee for a few seconds is most often where that curve puts it: on 2026cur_qm8, marked by
+hand, filling gaps up to 8 s instead of 2 s put 3.0% more of the marks on the right robot within a metre and
+0.1% more on a wrong one. A link stays a guess. "seen" counts runs only; "covered" counts runs and links.
 
 Path times are seconds since AUTO started, positions are field centimeters (x = 0 at the BLUE wall).
 """
@@ -31,9 +32,10 @@ OUTSIDE_M = 0.8  # a position further than this outside the field is a bad one
 SMOOTH_S = 0.2
 FINE = 4  # the joined-up sightings are sampled this many times per path sample before smoothing
 OWN_HALF_S = 1.0  # robots start on their own half and can't have left it this soon
-LINK_GAP_S = 2.0  # a gap this short between two runs is linked: the robot drove from one to the other
+LINK_GAP_S = 8.0  # a gap this short between two runs is linked: the robot drove from one to the other
 LINK_SPEED = 4.5  # m/s a robot keeps up across a gap; faster and the two runs are not one drive
-STILL_GAP_S, STILL_M = 5.0, 0.6  # found again this near where it was last seen, this much later: it stood there, hidden
+CARRY_S = 1.0  # a robot out of sight keeps its way for about this long; what it does after that is not known
+WAY_S = 0.4  # its speed at the edge of a gap is taken over this long
 SURE_S = 3.0  # a stretch this long with the robot's number read on it is that robot, even where its neighbours cannot reach it
 CENTRE_M = 0.35  # a robot is placed where its box meets the floor, its near bumper: its middle is this much further on
 
@@ -148,29 +150,37 @@ def _resample(run: np.ndarray, fm: FieldModel) -> list | None:
     # the line is smoothed after. (Averaging the sightings themselves turns each gap into a step: the
     # samples before its middle sit at one end and those after at the other.)
     fine = np.arange(k0 * FINE, k1 * FINE + 1) / (HZ * FINE)
-    w = np.exp(-0.5 * ((ts[:, None] - fine[None, :]) / SMOOTH_S) ** 2)
+    # Each sample is a straight line fitted to the moments around it, read off at the sample: a plain average
+    # would hold back the first and last ones of a moving robot, which have moments on one side only.
+    off = fine[None, :] - ts[:, None]
+    w = np.exp(-0.5 * (off / SMOOTH_S) ** 2)
     w /= w.sum(1, keepdims=True)
+    mean = (w * off).sum(1, keepdims=True)
+    spread = (w * (off - mean) ** 2).sum(1, keepdims=True)
+    w = w * (1 - mean * (off - mean) / np.maximum(spread, 1e-9))
     out = np.empty((len(ts), 2))
     for c, limit in ((0, fm.length), (1, fm.width)):
         out[:, c] = np.clip(w @ np.interp(fine, run[:, 0], run[:, c + 1]), 0, limit)
     return [k0, [int(v) for v in np.rint(out * 100).ravel()]]
 
 
-def _links(runs: list) -> list:
-    """Straight lines across the short gaps between consecutive runs, in the runs' own form (the samples
-    strictly inside each gap). A longer gap is linked too when the robot is found again where it was last
-    seen: it did not drive off and back, it stood behind something (the scoring table, a referee)."""
+def _links(runs: list, size=(float("inf"), float("inf"))) -> list:
+    """Curves across the gaps between consecutive runs, in the runs' own form (the samples strictly inside each
+    gap), inside a field of `size` metres. A gap the robot could not have driven across gets none."""
     out = []
     for (ka, a), (kb, b) in zip(runs, runs[1:]):
-        end = ka + len(a) // 2 - 1  # last sample of the earlier run
-        n = kb - end - 1
-        p, q = np.array(a[-2:], float), np.array(b[:2], float)
-        gap, dist = (kb - end) / HZ, np.hypot(*(q - p)) / 100
-        drove = gap <= LINK_GAP_S and dist <= LINK_SPEED * gap + JITTER_M
-        if n < 1 or not (drove or (gap <= STILL_GAP_S and dist <= STILL_M)):
+        A, B = np.array(a, float).reshape(-1, 2), np.array(b, float).reshape(-1, 2)
+        end = ka + len(A) - 1  # last sample of the earlier run
+        n, gap = kb - end - 1, (kb - end) / HZ
+        p, q = A[-1], B[0]
+        if n < 1 or gap > LINK_GAP_S or np.hypot(*(q - p)) / 100 > LINK_SPEED * gap + JITTER_M:
             continue
-        steps = np.arange(1, n + 1)[:, None] / (n + 1)
-        out.append([end + 1, [int(v) for v in np.rint(p + steps * (q - p)).ravel()]])
+        k = round(WAY_S * HZ)
+        ways = [(X[-1] - X[0]) / max(len(X) - 1, 1) * HZ for X in (A[-k - 1:], B[:k + 1])]
+        va, vb = (v * min(1.0, LINK_SPEED * 100 / max(np.hypot(*v), 1e-9)) * min(gap, CARRY_S) for v in ways)
+        s = np.arange(1, n + 1)[:, None] / (n + 1)
+        xy = (2 * s**3 - 3 * s**2 + 1) * p + (s**3 - 2 * s**2 + s) * va + (3 * s**2 - 2 * s**3) * q + (s**3 - s**2) * vb
+        out.append([end + 1, [int(v) for v in np.rint(np.clip(xy, 0, np.array(size) * 100)).ravel()]])
     return out
 
 
@@ -216,7 +226,7 @@ def match_paths(result: dict) -> dict | None:
     for (team, alliance), seen in obs.items():
         runs = [s for r in _runs(sorted(seen), read.get((team, alliance))) if (s := _resample(r, fm))]
         if runs:
-            links = _links(runs)
+            links = _links(runs, (fm.length, fm.width))
             robots[f"frc{team}"] = {"alliance": alliance, "seen": _seen(runs, 0, end),
                                     "seen_auto": _seen(runs, 0, clock["auto_len"]), "runs": runs,
                                     "covered": _seen(runs + links, 0, end), "links": links}

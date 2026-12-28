@@ -4,13 +4,13 @@ view: [0, 130, 1920, 570]
 frame_size: [1920, 1080]
 points:
   # floor landmarks seen through the 3D camera (scripts/floor_from_cam3d.py)
-  corner_blue_yW: [359.0, 368.1]
-  corner_red_yW: [1642.3, 369.0]
-  center_line_yW: [1003.9, 341.9]
-  blue_start_line_yW: [637.9, 349.6]
-  red_start_line_yW: [1372.2, 348.1]
-  blue_hub_center: [562.1, 467.2]
-  red_hub_center: [1436.7, 467.3]
+  corner_blue_yW: [359.2, 372.9]
+  corner_red_yW: [1659.7, 372.9]
+  center_line_yW: [1005.5, 338.0]
+  blue_start_line_yW: [637.0, 350.1]
+  red_start_line_yW: [1375.6, 350.3]
+  blue_hub_center: [560.8, 469.4]
+  red_hub_center: [1438.0, 470.5]
 reference: configs/events/2026hop_ref.jpg
 overlay:
   timer: [888, 68, 143, 55]

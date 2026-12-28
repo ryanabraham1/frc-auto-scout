@@ -78,7 +78,7 @@ class FieldModel:
 LENS_K1 = 0.1  # a lens bent less than this is treated as straight (its floor map is within centimetres)
 
 
-def _event_lens(event_key: str, frame_size) -> tuple[float, float, float, float] | None:
+def _event_lens(event_key: str, frame_size) -> tuple | None:
     """The lens of the event's 3D wide camera at this frame size, when it bends lines enough to matter."""
     try:
         from .vision import camera3d
@@ -86,9 +86,11 @@ def _event_lens(event_key: str, frame_size) -> tuple[float, float, float, float]
         cam = camera3d.load_event_camera(event_key)
     except Exception:  # no camera file, or one that cannot be read: a plain floor map
         return None
-    if cam is None or abs(cam.k1) < LENS_K1:
+    if cam is None or (abs(cam.k1) < LENS_K1 and not cam.fish):
         return None
     sx, sy = frame_size[0] / cam.size[0], frame_size[1] / cam.size[1]
+    if cam.fish:
+        return (cam.f * sx, cam.cx * sx, cam.cy * sy, 0.0, cam.aspect * sy / sx, *cam.fish)
     return (cam.f * sx, cam.cx * sx, cam.cy * sy, cam.k1)
 
 
@@ -110,7 +112,8 @@ class Calibration:
     # (f, cx, cy, k1) of a wide-angle lens, in frame_size pixels. A floor map is a straight-line map, and
     # such a lens bends lines: pixels are straightened first, so the map still holds across the field.
     # Left out, it is taken from the event's 3D camera when that camera's lens bends enough to matter.
-    lens: tuple[float, float, float, float] | None = None
+    # A lens measured on many points carries more: (f, cx, cy, 0, aspect, and camera3d.Camera's three `fish` numbers).
+    lens: tuple | None = None
 
     def __post_init__(self):
         if self.lens is None:
@@ -118,25 +121,26 @@ class Calibration:
         if self.H is None and len(self.points) >= 4:
             self.fit()
 
+    def _lens_only(self):
+        """The lens as a camera at the origin, looking along z."""
+        from .vision.camera3d import Camera
+
+        f, cx, cy, k1, *rest = self.lens
+        return Camera(f, cx, cy, k1, np.zeros(3), np.zeros(3), self.frame_size,
+                      aspect=rest[0] if rest else 1.0, fish=tuple(rest[1:]))
+
     def _straight(self, px: np.ndarray) -> np.ndarray:
         """Pixels as a lens that does not bend would have shown them."""
         if self.lens is None:
             return px
-        f, cx, cy, k1 = self.lens
-        from .vision.camera3d import Camera
-
-        lens = Camera(f, cx, cy, k1, np.zeros(3), np.zeros(3), self.frame_size)
-        return (lens.straight(px) * f + (cx, cy)).reshape(px.shape)
+        return (self._lens_only().straight(px) * self.lens[0] + self.lens[1:3]).reshape(px.shape)
 
     def _bent(self, px: np.ndarray) -> np.ndarray:
         """The other way: where this lens shows a straightened pixel."""
         if self.lens is None:
             return px
-        f, cx, cy, k1 = self.lens
-        K = np.array([[f, 0, cx], [0, f, cy], [0, 0, 1.0]])
-        n = np.c_[(px.reshape(-1, 2) - (cx, cy)) / f, np.ones(px.size // 2)]
-        out, _ = cv2.projectPoints(n.reshape(-1, 1, 3), np.zeros(3), np.zeros(3), K, np.array([k1, 0, 0, 0, 0.0]))
-        return out.reshape(px.shape)
+        n = np.c_[(px.reshape(-1, 2) - self.lens[1:3]) / self.lens[0], np.ones(px.size // 2)]
+        return self._lens_only().project(n).reshape(px.shape)
 
     def fit(self, fm: FieldModel | None = None) -> float:
         fm = fm or FieldModel.load(self.year)
@@ -167,7 +171,8 @@ class Calibration:
             view=(int(v[0] * sx), int(v[1] * sy), int(v[2] * sx), int(v[3] * sy)),
             points={k: (p[0] * sx, p[1] * sy) for k, p in self.points.items()},
             frame_size=frame_size, reference=self.reference, overlay=None,
-            lens=None if self.lens is None else (self.lens[0] * sx, self.lens[1] * sx, self.lens[2] * sy, self.lens[3]),
+            lens=None if self.lens is None else (self.lens[0] * sx, self.lens[1] * sx, self.lens[2] * sy, self.lens[3],
+                                                *(self.lens[4] * sy / sx if i == 4 else v for i, v in enumerate(self.lens[4:], 4))),
         )
 
     def to_field(self, pts) -> np.ndarray:

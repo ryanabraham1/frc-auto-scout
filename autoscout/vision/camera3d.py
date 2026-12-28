@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 
 import numpy as np
@@ -67,10 +67,33 @@ class Camera:
     # `reach` px from the middle the picture folds over, and pixels there have no answer. `div` (the division
     # model: straight = bent / (1 + div * bent^2), in focal lengths) never does. When set, k1 is not used.
     div: float = 0.0
+    # Or a wide lens measured on many points: `fish` (OpenCV's fisheye polynomial, bent angle = a (1 + k1 a^2 +
+    # k2 a^4 + ...) for a ray at angle a to the axis) and `aspect`, how much taller than wide its pixels show
+    # things (a broadcast squeezes a camera's picture into its panel). When set, k1 and div are not used.
+    fish: tuple = ()
+    aspect: float = 1.0
+
+    def like(self, f: float | None = None, rvec=None, tvec=None, **kw) -> "Camera":
+        """This camera's lens, zoomed to `f` and standing and pointing elsewhere."""
+        return replace(self, f=self.f if f is None else f, rvec=self.rvec if rvec is None else rvec,
+                       tvec=self.tvec if tvec is None else tvec, **kw)
+
+    def _fish_top(self) -> tuple[float, float]:
+        """(the angle up to which the fisheye bend keeps growing, the bent angle there)."""
+        a = np.linspace(0, 1.5, 1501)
+        bent = self._fish_bend(a)
+        down = np.flatnonzero(np.diff(bent) <= 0)
+        i = int(down[0]) if len(down) else len(a) - 1
+        return float(a[i]), float(bent[i])
+
+    def _fish_bend(self, a):
+        return a * (1 + sum(k * a ** (2 * i) for i, k in enumerate(self.fish, start=1)))
 
     @property
     def reach(self) -> float:
         """How far from the lens's middle (px) this lens model holds; inf when it holds everywhere."""
+        if self.fish:
+            return self.f * self._fish_top()[1]
         if self.div:
             return self.f / np.sqrt(-self.div) if self.div < 0 else np.inf
         return self.f * 2 / 3 * np.sqrt(-1 / (3 * self.k1)) if self.k1 < 0 else np.inf
@@ -83,7 +106,17 @@ class Camera:
     def straight(self, px) -> np.ndarray:
         """Pixels -> where a lens that does not bend shows them, in focal lengths from the middle. Past
         `reach` the direction stops at the last one the model has."""
-        d = (np.asarray(px, np.float64).reshape(-1, 2) - (self.cx, self.cy)) / self.f
+        d = (np.asarray(px, np.float64).reshape(-1, 2) - (self.cx, self.cy)) / (self.f, self.f * self.aspect)
+        if self.fish:
+            top, last = self._fish_top()
+            r = np.linalg.norm(d, axis=1, keepdims=True)
+            want = np.minimum(r, last)
+            grid = np.linspace(0, top, 400)
+            a = np.interp(want, self._fish_bend(grid), grid)
+            for _ in range(6):  # Newton from a table look-up
+                slope = 1 + sum((2 * i + 1) * k * a ** (2 * i) for i, k in enumerate(self.fish, start=1))
+                a = np.clip(a - (self._fish_bend(a) - want) / np.maximum(slope, 1e-6), 0.0, top)
+            return d * (np.tan(a) / np.maximum(r, 1e-12))
         if self.div:
             r2 = np.minimum((d ** 2).sum(1, keepdims=True), (0.999 * self.reach / self.f) ** 2)
             return d / (1 + self.div * r2)
@@ -103,7 +136,7 @@ class Camera:
 
     @property
     def K(self) -> np.ndarray:
-        return np.array([[self.f, 0, self.cx], [0, self.f, self.cy], [0, 0, 1.0]])
+        return np.array([[self.f, 0, self.cx], [0, self.f * self.aspect, self.cy], [0, 0, 1.0]])
 
     @property
     def dist(self) -> np.ndarray:
@@ -125,9 +158,13 @@ class Camera:
         p = np.asarray(pts, np.float64).reshape(-1, 1, 3)
         if not len(p):
             return np.zeros((0, 2))
-        if self.div:
+        if self.div or self.fish:
             q = p.reshape(-1, 3) @ self.R.T + np.asarray(self.tvec, float).reshape(3)
             u = q[:, :2] / np.where(np.abs(q[:, 2:]) < 1e-9, 1e-9, q[:, 2:])
+            if self.fish:
+                r = np.linalg.norm(u, axis=1, keepdims=True)
+                a = np.minimum(np.arctan(r), self._fish_top()[0])  # past the lens's edge: at its edge
+                return u * (self._fish_bend(a) / np.maximum(r, 1e-12)) * (self.f, self.f * self.aspect) + (self.cx, self.cy)
             bend = 2 / (1 + np.sqrt(np.maximum(1 - 4 * self.div * (u ** 2).sum(1, keepdims=True), 0.0)))
             return self.f * bend * u + (self.cx, self.cy)
         out, _ = cv2.projectPoints(p, np.asarray(self.rvec, float), np.asarray(self.tvec, float), self.K, self.dist)
@@ -151,13 +188,14 @@ class Camera:
         with np.errstate(divide="ignore", invalid="ignore"):
             lam = (z - c[2]) / d[:, 2]
         out = c[:2] + lam[:, None] * d[:, :2]
-        far = np.hypot(*(np.asarray(px, np.float64).reshape(-1, 2) - (self.cx, self.cy)).T) >= self.reach
+        far = np.hypot(*((np.asarray(px, np.float64).reshape(-1, 2) - (self.cx, self.cy)) / (1, self.aspect)).T) >= self.reach
         out[~(lam > 0) | far] = np.nan
         return out
 
     def to_dict(self) -> dict:
         return {"f": round(float(self.f), 3), "cx": round(float(self.cx), 2), "cy": round(float(self.cy), 2),
                 "k1": round(float(self.k1), 5), **({"div": round(float(self.div), 5)} if self.div else {}),
+                **({"fish": [round(float(k), 6) for k in self.fish], "aspect": round(float(self.aspect), 6)} if self.fish else {}),
                 "rvec": [round(float(v), 6) for v in np.ravel(self.rvec)],
                 "tvec": [round(float(v), 5) for v in np.ravel(self.tvec)], "size": list(self.size),
                 "rms": round(float(self.rms), 3), "n_points": int(self.n_points), "tags": list(self.tags)}
@@ -166,12 +204,12 @@ class Camera:
     def from_dict(cls, d: dict) -> "Camera":
         return cls(f=d["f"], cx=d["cx"], cy=d["cy"], k1=d.get("k1", 0.0), rvec=np.array(d["rvec"], float),
                    tvec=np.array(d["tvec"], float), size=tuple(d["size"]), rms=d.get("rms", 0.0),
-                   n_points=d.get("n_points", 0), tags=d.get("tags", []), div=d.get("div", 0.0))
+                   n_points=d.get("n_points", 0), tags=d.get("tags", []), div=d.get("div", 0.0),
+                   fish=tuple(d.get("fish", ())), aspect=d.get("aspect", 1.0))
 
     def shifted(self, dx: float, dy: float) -> "Camera":
         """The same camera for a picture moved (dx, dy) px inside the frame (a re-laid-out broadcast)."""
-        return Camera(self.f, self.cx + dx, self.cy + dy, self.k1, self.rvec, self.tvec, self.size, self.rms,
-                      self.n_points, self.tags, self.div)
+        return replace(self, cx=self.cx + dx, cy=self.cy + dy)
 
 
 def detect_tags(frame, region=None, scales=(1, 2, 3, 4)) -> dict[int, np.ndarray]:
@@ -351,7 +389,7 @@ def reaim(cam: Camera, obs: dict[int, np.ndarray], year: int, zoom: float = ZOOM
 
         def res(p):
             R = cv2.Rodrigues(p[:3])[0]
-            aimed = Camera(p[3], cam.cx, cam.cy, cam.k1, p[:3], -R @ centre, cam.size, div=cam.div)
+            aimed = cam.like(p[3], p[:3], -R @ centre)
             return (aimed.project(obj) - img).ravel()
 
         sol = min((least_squares(res, np.r_[rv, cam.f], bounds=(np.r_[[-np.inf] * 3, cam.f - span], np.r_[[np.inf] * 3, cam.f + span]),
@@ -359,8 +397,8 @@ def reaim(cam: Camera, obs: dict[int, np.ndarray], year: int, zoom: float = ZOOM
                   key=lambda r: r.cost)
         err = np.sqrt((res(sol.x).reshape(-1, 4, 2) ** 2).sum(2).mean(1))  # per tag
         R = cv2.Rodrigues(sol.x[:3])[0]
-        out = Camera(float(sol.x[3]), cam.cx, cam.cy, cam.k1, sol.x[:3].copy(), -R @ centre, cam.size,
-                     float(np.sqrt((err ** 2).mean())), len(obj), list(ids), cam.div)
+        out = cam.like(float(sol.x[3]), sol.x[:3].copy(), -R @ centre, rms=float(np.sqrt((err ** 2).mean())),
+                       n_points=len(obj), tags=list(ids))
         return out, err
 
     out, err = fit(ids)

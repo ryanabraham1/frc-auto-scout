@@ -4,13 +4,13 @@ view: [0, 130, 1920, 570]
 frame_size: [1920, 1080]
 points:
   # floor landmarks seen through the 3D camera (scripts/floor_from_cam3d.py)
-  corner_blue_yW: [271.3, 339.6]
-  corner_red_yW: [1681.0, 336.9]
-  center_line_yW: [972.2, 337.0]
-  blue_start_line_yW: [586.3, 338.1]
-  red_start_line_yW: [1361.3, 336.6]
-  blue_hub_center: [510.1, 466.8]
-  red_hub_center: [1428.8, 466.6]
+  corner_blue_yW: [275.6, 354.4]
+  corner_red_yW: [1667.1, 352.5]
+  center_line_yW: [967.0, 337.0]
+  blue_start_line_yW: [574.7, 343.0]
+  red_start_line_yW: [1362.7, 341.7]
+  blue_hub_center: [501.1, 474.2]
+  red_hub_center: [1430.7, 473.3]
 reference: configs/events/2026cur_ref.jpg
 overlay:
   timer: [888, 68, 143, 55]

@@ -57,11 +57,11 @@ def test_a_long_unreachable_stretch_is_kept_only_where_the_bumper_was_read():
     # shorter stretch is another robot's box and is left out
     rows = drive(0, 10, speed=0) + drive(10.1, 16, x0=12.0, speed=0)
     assert all(x < 200 for _, xy in robot(rows)["runs"] for x in xy[::2])
-    # with this robot's number read on it, it is the robot: kept from when it could have got there, not linked
+    # with this robot's number read on it, it is the robot: kept from when it could have got there
     r = robot(rows, read_spans={"blue0": [[10 + 14.0, 10 + 15.0]]})
     far = [(k0, xy) for k0, xy in r["runs"] if xy[0] > 1000]
     assert len(r["runs"]) == 2 and len(far) == 1 and far[0][0] / paths.HZ >= 10 + (11 - paths.JITTER_M) / paths.LINK_SPEED
-    assert r["links"] == [] and r["seen"] > robot(rows)["seen"]
+    assert len(r["links"]) == 1 and r["seen"] > robot(rows)["seen"]  # and it drove there in between
 
 
 def test_bad_positions_off_the_field_are_dropped():
@@ -107,26 +107,33 @@ def test_a_short_gap_between_two_runs_gets_an_estimated_link():
     assert len(r["runs"]) == 2 and len(r["links"]) == 1
     k0, xy = r["links"][0]
     assert k0 == 16 and len(xy) == 2 * 9  # the samples strictly between 3 s and 5 s
-    assert xy[0] == pytest.approx(720, abs=10) and xy[-2] == pytest.approx(1080, abs=10) and set(xy[1::2]) == {400}
+    assert xy[0] == pytest.approx(735, abs=15) and xy[-2] == pytest.approx(1065, abs=15) and set(xy[1::2]) == {400}
     assert r["covered"] > r["seen"] and r["covered"] - r["seen"] == pytest.approx(9 / (160 * 5), abs=0.002)
 
 
 def test_a_long_gap_or_an_impossible_one_is_not_linked():
-    assert robot(drive(0, 3) + drive(8, 11, x0=3.0))["links"] == []  # 5 s unseen
+    assert robot(drive(0, 3) + drive(12, 15, x0=3.0))["links"] == []  # 9 s unseen
     # 13 m in 1.2 s: one of the two is not this robot. The longer stretch is the path, and nothing links them.
     r = robot(drive(0, 3, speed=0) + drive(4.2, 8, x0=14.0, speed=0))
     assert len(r["runs"]) == 1 and set(r["runs"][0][1][::2]) == {1400} and r["links"] == [] and r["covered"] == r["seen"]
 
 
 def test_a_robot_found_again_where_it_was_last_seen_stood_there():
-    # parked, hidden for 4 s (longer than a drive is guessed across), seen again on the same spot
+    # parked, hidden for 4 s, seen again on the same spot
     r = robot(drive(0, 3, speed=0) + drive(7, 10, speed=0))
     assert len(r["runs"]) == 2 and len(r["links"]) == 1 and r["covered"] > r["seen"]
     assert set(r["links"][0][1][::2]) == {100}
-    # 2 m from where it was: it drove somewhere unseen, and where is not known
-    assert robot(drive(0, 3, speed=0) + drive(7, 10, x0=3.0, speed=0))["links"] == []
-    # hidden too long to say
-    assert robot(drive(0, 3, speed=0) + drive(9, 12, speed=0))["links"] == []
+
+
+def test_a_hidden_robot_carries_on_the_way_it_was_driving():
+    # drives along x at 2 m/s, out of sight for 5 s, back at the same x and driving the other way: it went on and turned
+    r = robot(drive(0, 3) + drive(8, 11, x0=7.0, speed=-2.0))
+    xs = r["links"][0][1][::2]
+    assert len(r["links"]) == 1 and max(xs) > 740 and max(xs) < 900
+    assert max(abs(b - a) for a, b in zip(xs, xs[1:])) <= 100 * paths.LINK_SPEED / paths.HZ
+    # against the wall the curve stays on the field
+    wall = robot(drive(0, 3, x0=10.4) + drive(8, 11, x0=16.4, speed=-2.0))
+    assert len(wall["links"]) == 1 and max(wall["links"][0][1][::2]) <= 1655
 
 
 def test_two_boxes_named_one_robot_at_once_do_not_make_a_zigzag():
