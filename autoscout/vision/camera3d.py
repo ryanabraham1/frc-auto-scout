@@ -95,7 +95,10 @@ class Camera:
         top = np.sqrt(-1 / (3 * self.k1)) if self.k1 < 0 else np.inf
         u = np.minimum(r, top * 0.999)
         for _ in range(30):
+            last = u
             u = np.clip(u - (u * (1 + self.k1 * u * u) - r) / np.maximum(1 + 3 * self.k1 * u * u, 1e-6), 0.0, top)
+            if not len(u) or np.abs(u - last).max() < 1e-14:  # settled, mostly after four or five rounds
+                break
         return d * (u / np.maximum(r, 1e-12))
 
     @property

@@ -180,9 +180,13 @@ class Calibration:
 
     def px_per_meter(self, img_pt) -> float:
         """Approximate image scale (pixels per meter) around an image point."""
-        f = self.to_field([img_pt])[0]
-        a = self.to_image([f, f + [0.5, 0], f + [0, 0.5]])
-        return float((np.linalg.norm(a[1] - a[0]) + np.linalg.norm(a[2] - a[0])))
+        return float(self.px_per_meter_at([img_pt])[0])
+
+    def px_per_meter_at(self, img_pts) -> np.ndarray:
+        """px_per_meter of many image points at once."""
+        f = self.to_field(img_pts)
+        a = self.to_image(np.concatenate([f, f + [0.5, 0], f + [0, 0.5]])).reshape(3, -1, 2)
+        return np.linalg.norm(a[1] - a[0], axis=1) + np.linalg.norm(a[2] - a[0], axis=1)
 
     def px_per_meter_x(self, field_pt) -> float:
         """Image pixels per meter along the field's length axis at a field point."""

@@ -14,6 +14,8 @@ pixels, as collected by LaunchDetector.step. Working offline on the whole match 
 """
 from __future__ import annotations
 
+import math
+
 from dataclasses import dataclass
 
 import numpy as np
@@ -64,6 +66,46 @@ def fit_flight(P: np.ndarray):
     return cx, cy, float(np.sqrt(np.mean(res ** 2)))
 
 
+def _fit_at(T: np.ndarray, V: np.ndarray, on: np.ndarray, h: np.ndarray, degree: int) -> np.ndarray:
+    """Least-squares polynomials through the points `on` of each row (times T, values V), read at h."""
+    scale = np.maximum(np.where(on, T, 0).max(1, keepdims=True), 1e-9)
+    A = np.stack([(T / scale) ** k * on for k in range(degree + 1)], 2)
+    c = np.linalg.solve(A.transpose(0, 2, 1) @ A, A.transpose(0, 2, 1) @ (V * on)[..., None])[..., 0]
+    return (c * (h[:, None] / scale) ** np.arange(degree + 1)).sum(1)
+
+
+def predict_all(live: list, t: float) -> np.ndarray:
+    """(n, 2) where each track should be at time t: _Trk.predict of all of them at once. A volley keeps
+    dozens of tracks alive, and one numpy fit after another was most of the time spent on a 2026 match."""
+    out = np.empty((len(live), 2))
+    long = []
+    for i, tr in enumerate(live):
+        if len(tr.pts) >= 5:
+            long.append(i)
+        else:
+            out[i] = tr.predict(t)
+    if not long:
+        return out
+    Q = np.zeros((len(long), 9, 3))
+    on = np.zeros((len(long), 9), bool)
+    for k, i in enumerate(long):
+        P = live[i].pts[-9:]
+        Q[k, :len(P)] = [p[:3] for p in P]
+        on[k, :len(P)] = True
+    T = (Q[..., 0] - Q[:, :1, 0]) * on
+    h = t - Q[:, 0, 0]
+    mid = (Q * on[..., None]).sum(1) / on.sum(1)[:, None]  # about their mean: pixels in the hundreds
+    x, y = Q[..., 1] - mid[:, 1:2], Q[..., 2] - mid[:, 2:3]
+    six = on.sum(1) >= 6  # as fit_flight: x bends once there are six points
+    at = np.empty((len(long), 2))
+    for sel, degree in ((six, 2), (~six, 1)):
+        if sel.any():
+            at[sel, 0] = _fit_at(T[sel], x[sel], on[sel], h[sel], degree)
+    at[:, 1] = _fit_at(T, y, on, h, 2)
+    out[long] = at + mid[:, 1:]
+    return out
+
+
 class _Linker:
     """Step 1, one frame at a time: `feed` the kept blobs of each frame in time order, then `tracks`.
     Linking a frame needs only the frames before it, so it can also run while a match is still being
@@ -86,9 +128,11 @@ class _Linker:
         if live and len(D):
             cost = np.full((len(live), len(D)), 1e9)
             flow = ex._flow(live) if ex.flow else None
+            at = predict_all(live, t)
+            scale = ex.ppm_at(at[:, 0] + vx0, at[:, 1] + vy0)
+            size = np.log(np.maximum(D[:, 3], 1))
             for i, tr in enumerate(live):
-                px, py = tr.predict(t)
-                ppm = ex.ppm(px + vx0, py + vy0)
+                (px, py), ppm = at[i], scale[i]
                 gate_m = ex.gate_est if len(tr.pts) >= 3 else ex.gate_new
                 if flow is not None and len(tr.pts) == 1:
                     v = ex._flow_at(flow, tr.pts[-1][1], tr.pts[-1][2], 1.5 * ppm)
@@ -100,8 +144,8 @@ class _Linker:
                 d = np.hypot(D[:, 1] - px, D[:, 2] - py)
                 ok = d < gate
                 # Similar-sized crossing balls should keep their own trajectories.
-                ratio = np.maximum(D[:, 3], 1) / max(tr.pts[-1][3], 1)
-                cost[i, ok] = d[ok] + 3.0 * np.abs(np.log(ratio[ok]))
+                if ok.any():
+                    cost[i, ok] = d[ok] + 3.0 * np.abs(size[ok] - math.log(max(tr.pts[-1][3], 1)))
             ri, ci = linear_sum_assignment(cost)
             used_t, used_d = set(), set()
             for i, j in zip(ri, ci):
@@ -202,6 +246,13 @@ class LaunchExtractor:
             return 60.0
         y = min(y, self.view[1] + self.view[3] - 5)
         return max(self.cal.px_per_meter((x, y)), 8.0)
+
+    def ppm_at(self, xs, ys) -> np.ndarray:
+        """ppm of many image points at once."""
+        if self.cal is None:
+            return np.full(len(xs), 60.0)
+        ys = np.minimum(ys, self.view[1] + self.view[3] - 5)
+        return np.maximum(self.cal.px_per_meter_at(np.stack([xs, ys], 1)), 8.0)
 
     def ball_diam_px(self, xs, ys, diameter_m: float = 0.15) -> np.ndarray:
         """Expected on-screen diameter of a piece at image points (full-frame), using the floor
