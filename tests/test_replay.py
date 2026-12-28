@@ -1,8 +1,10 @@
 """What the 3D replay is given: the export's extras, the dashboard's routes, and (with Node) the module itself."""
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
@@ -21,7 +23,36 @@ RESULT = {
 
 def test_score_is_kept_as_changes_within_the_match_without_one_off_misreads():
     # 5 s and 600 s are not this match, 80 is a digit misread for one reading, None is no reading at all
-    assert replay_extras(RESULT)["score"] == [[0.0, 0, 0], [1.0, 0, 3]]
+    assert replay_extras(RESULT)["score"] == [[0.0, 0, 0], [0.5, 0, 3]]  # it changed between two readings
+
+
+def test_the_scoreboards_own_changes_are_used_when_they_were_kept():
+    steps = {"clock": [[9.1, 14], [10.12, 13]], "score": [[11.217, 0, 3], [500.0, 9, 9]]}
+    extras = replay_extras({**RESULT, "scoreboard_steps": steps})
+    assert extras["score"] == [[1.22, 0, 3]] and extras["clock"] == [[-0.9, 14], [0.12, 13]]
+
+
+def test_the_wide_camera_is_given_as_the_view_the_broadcast_shows():
+    cam = replay_extras({"event_key": "2026cmptx"})["camera"]
+    axes = np.array([cam["right"], cam["down"], cam["forward"]])
+    assert np.allclose(axes @ axes.T, np.eye(3), atol=1e-3) and np.isclose(np.linalg.det(axes), 1, atol=1e-3)
+    left, up, right, down = cam["tan"]
+    assert cam["at"][1] < 0 and left < 0 < right and up < 0 < down  # beside the field, looking down on it
+    shifted = replay_extras({"event_key": "2026cmptx", "cam3d_shift": [30, 0, 5]})["camera"]  # this match's picture sat to the right
+    assert shifted["lens"]["cx"] == cam["lens"]["cx"] + 30 and shifted["tan"][0] < left
+    assert replay_extras({"event_key": "2026cmptx", "cam3d_shift": [30, 0, 0]})["camera"] == cam  # no tag seen: not known
+    assert "camera" not in replay_extras({"event_key": "2026none"})
+
+
+def test_the_straightened_broadcast_puts_a_tag_where_the_replay_draws_it():
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from replay_video import Straight
+
+    straight = Straight({"event_key": "2026cmptx"}, (1920, 1080))
+    for point in ((8.27, 4.03, 0), (4.0, 1.0, 1.2), (13.0, 6.5, 0.5)):
+        u, v = straight.place(point)
+        seen = straight.cam.project(np.array([point], float))[0]
+        assert np.hypot(straight.maps[0][v, u] - seen[0], straight.maps[1][v, u] - seen[1]) < 1.5
 
 
 def test_camera_side_comes_from_the_calibrated_field_points():

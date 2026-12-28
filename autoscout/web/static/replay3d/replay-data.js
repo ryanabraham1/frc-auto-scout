@@ -71,6 +71,12 @@ export function toReplay(match) {
     }
     robots.push(robot);
   });
+  // measured headings (degrees, 0 along +x, 90 along +y): entry i is sample k0 + i, `hz` a second from AUTO's start
+  const H = extra.headings, headings = { hz: (H && num(H.hz)) || 5, robots: {} };
+  for (const [key, h] of Object.entries((H && H.robots) || {})) {
+    const slot = slotOf[key.replace(/^frc/, "")];
+    if (slot && h && Array.isArray(h.deg) && typeof h.sure === "string") headings.robots[slot] = { k0: h.k0 || 0, deg: h.deg, sure: h.sure };
+  }
   const who = (e) => (e.team === null || e.team === undefined ? null : slotOf[String(e.team).replace(/^frc/, "")] || null);
   const events = (match.events || []).filter((e) => e && num(e.t) !== null);
   const out = {
@@ -79,8 +85,10 @@ export function toReplay(match) {
     video: { id: (!extra.own_clip && match.video) || null, start_s: r2(start) },
     red_on_right: typeof extra.red_on_right === "boolean" ? extra.red_on_right : guessSide(events),
     final: { red: num(match.red_score), blue: num(match.blue_score) }, score: extra.score || [],
+    ticks: extra.clock || [], camera: extra.camera || null,
     field: paths.field, robots, paths: { hz: paths.hz, robots: P },
   };
+  if (Object.keys(headings.robots).length) out.headings = headings;
   if (year === 2026) {
     const KIND = { shot: "h", shot_inactive: "h", feed_flight: "p", human_player: "h" };
     out.auto_winner = match.auto_winner || null;
@@ -153,6 +161,50 @@ function track({ seen, est: links }, hz, N) {
   return { n: N, x, y, est, ns, sp, from };
 }
 
+// The board's clock: { ticks: [[t, seconds shown], ...], auto, autoOver, teleop, over: when each period starts on it }. It
+// counts up to the full second (1 is its last second), and puts TELEOP's time up as soon as AUTO is over. Without the
+// ticks read from the video they are worked out from the match clock, which is off by up to a second or so
+function boardClock(read, auto_s, teleop_s, end_s, tele) {
+  const ticks = (read || []).filter(([t]) => t > -PRE_S && t < end_s + POST_S);
+  if (ticks.length < 0.8 * (auto_s + tele)) {
+    const down = (from, n) => Array.from({ length: n }, (_, s) => [from + s, n - s - 1]);
+    return { ticks: [...down(0, auto_s), [auto_s, tele], ...down(end_s - tele, tele)], auto: 0, autoOver: auto_s, teleop: teleop_s, over: end_s };
+  }
+  const up = ticks.findIndex(([, v]) => v > auto_s), auto = ticks.slice(0, up), rest = ticks.slice(up), when = (v, list) => (list.find((q) => q[1] === v) || [])[0];
+  // a period starts one second before its first tick
+  return { ticks, auto: auto[0][0] - 1, autoOver: when(0, auto) ?? rest[0][0], teleop: (when(tele - 1, rest) ?? teleop_s + 1) - 1, over: when(0, rest) ?? end_s };
+}
+
+// Headings as sim.js reads them: one row for all robots, entry i at frame f0 + i * step
+function headingsOf({ hz, robots }) {
+  const step = FPS / hz, k0 = Math.min(...Object.values(robots).map((h) => h.k0)), out = { f0: PRE_S * FPS + k0 * step, step, robots: {} };
+  for (const [s, h] of Object.entries(robots)) {
+    const pad = h.k0 - k0;
+    out.robots[s] = { deg: [...Array(pad).fill(null), ...h.deg], sure: "-".repeat(pad) + h.sure };
+  }
+  return out;
+}
+
+/**
+ * The broadcast's wide camera as a view for the orbit camera (controls.js), for a box `asp` times as wide as it is
+ * high: { target, radius, az, pol, roll, fov, shift }. Same place, same line of sight, and all of the wide shot in
+ * the box. Its lens is not centred on the picture, so the picture is `shift` (parts of the box's width and height, down
+ * and right) off the line of sight. free: the part of the box's height left between the bars, lift: how far up (parts
+ * of the height) the middle of that part is.
+ */
+export function broadcastView(cam, asp, field = [16.54, 8.07], { free = 1, lift = 0 } = {}) {
+  const [x, y, z] = cam.at, f = cam.forward, [l, t, r, b] = cam.tan;
+  // it turns round the point on its line of sight that is nearest the middle of the field, or where that meets the floor
+  const near = (field[0] / 2 - x) * f[0] + (field[1] / 2 - y) * f[1] - z * f[2], floor = f[2] < -0.02 ? -z / f[2] : Infinity;
+  const radius = Math.min(40, Math.max(3, Math.min(near, floor)));
+  const n = Math.hypot(f[0], f[1]), r0 = [f[1] / n, -f[0] / n, 0], u0 = [r0[1] * f[2], -r0[0] * f[2], r0[0] * f[1] - r0[1] * f[0]];
+  const dot = (p, q) => p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+  const tv = Math.max((b - t) / 2 / free, (r - l) / 2 / asp);        // half the box's height, as a tangent
+  return { target: [x + f[0] * radius, y + f[1] * radius, z + f[2] * radius], radius, az: Math.atan2(-f[1], -f[0]), pol: Math.acos(-f[2]),
+    roll: Math.atan2(dot(cam.right, u0), dot(cam.right, r0)), fov: (2 * Math.atan(tv) * 180) / Math.PI,
+    shift: [(l + r) / 2 / (2 * tv * asp), (t + b) / 2 / (2 * tv) + lift] };
+}
+
 // The 2026 shifts by seconds left in TELEOP [manual 6.4]: [until, number]; 1 transition, 2-5 the shifts, 6 end game
 const SHIFTS = [[130, 1], [105, 2], [80, 3], [55, 4], [30, 5], [0, 6]];
 
@@ -168,11 +220,13 @@ export function toMatch(R) {
     const t = R.paths.robots[r.slot] && track(R.paths.robots[r.slot], R.paths.hz, N);
     if (t) m.tracks[r.slot] = { ...t, ids: r.sure === false ? [["P", N]] : null };
   }
-  // the clock, second by second, and the score as the broadcast showed it
-  const ov = m.overlay = { phase: [[0, "pre"], [F(0), "auto"], [F(auto_s), "transition"], [F(teleop_s), "teleop"], [F(end_s) + 1, "post"]], timer_s: [[0, auto_s]] };
-  for (let s = 0; s <= auto_s; s++) ov.timer_s.push([F(s), Math.max(0, Math.round(auto_s - s) - 1)]);   // whole seconds left, as the broadcast counts
-  const tele = Math.round(end_s - teleop_s);
-  for (let s = 0; s <= tele; s++) ov.timer_s.push([F(end_s - tele + s), Math.max(0, tele - s - 1)]);
+  if (R.headings) m.headings = headingsOf(R.headings);
+  if (R.camera) m.camera = R.camera;
+  // the clock as the broadcast's board showed it, tick by tick. Its clock runs a little uneven against the video, so the
+  // period and the shift come from the seconds it shows, as they do on the board
+  const tele = Math.round(end_s - teleop_s), B = boardClock(R.ticks, auto_s, teleop_s, end_s, tele);
+  const ov = m.overlay = { phase: [[0, "pre"], [F(B.auto), "auto"], [F(B.autoOver), "transition"], [F(B.teleop), "teleop"], [F(B.over), "post"]], timer_s: [[0, auto_s]] };
+  for (const [t, v] of B.ticks) ov.timer_s.push([F(t), v]);
   ov.red_score = [[0, 0]]; ov.blue_score = [[0, 0]];
   for (const [t, r, b] of R.score) { ov.red_score.push([F(t), r]); ov.blue_score.push([F(t), b]); }
   if (!R.score.length) ov.red_score = ov.blue_score = [[0, null]];
@@ -180,9 +234,9 @@ export function toMatch(R) {
 
   const first = R.auto_winner, other = first === "red" ? "blue" : "red";      // whose HUB rests in shifts 1 and 3, 2 and 4
   ov.shift_num = []; ov.shift_timer_s = []; ov.red_arrow = [[0, 1]]; ov.blue_arrow = [[0, 1]];
-  for (let s = 0; s <= tele; s++) {
-    const left = tele - s, [until, n] = SHIFTS.find(([u]) => left > u) || SHIFTS[5], f = F(end_s - left), off = !first || n === 1 || n === 6 ? null : n % 2 ? other : first;
-    ov.shift_num.push([f, n]); ov.shift_timer_s.push([f, Math.max(0, left - until - 1)]);
+  for (const [t, left] of [[B.teleop, tele], ...B.ticks.filter(([t]) => t > B.teleop)]) {
+    const [until, n] = SHIFTS.find(([u]) => left > u) || SHIFTS[5], f = F(t), off = !first || n === 1 || n === 6 ? null : n % 2 ? other : first;
+    ov.shift_num.push([f, n]); ov.shift_timer_s.push([f, left - until]);
     for (const al of ["red", "blue"]) ov[`${al}_arrow`].push([f, off === al ? 0 : 1]);
   }
   // launches; several at once leave a few frames apart. A burst: launches of one robot under a second apart

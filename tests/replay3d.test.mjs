@@ -2,7 +2,7 @@
 // (test_replay.py). No browser and no three.js.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { toReplay, toMatch, FPS, PRE_S } from "../autoscout/web/static/replay3d/replay-data.js";
+import { toReplay, toMatch, broadcastView, FPS, PRE_S } from "../autoscout/web/static/replay3d/replay-data.js";
 import { LOOKS_2025, LOOKS_2026, LOOK_2025 } from "../autoscout/web/static/replay3d/ourlooks.js";
 import { makeGeo, decode, simulate, lookRow, modelOf, shooterOf } from "../autoscout/web/static/replay3d/sim.js";
 import { FIELD_2026 } from "../autoscout/web/static/replay3d/field2026-data.js";
@@ -81,5 +81,63 @@ test("every described team can be drawn", () => {
     assert.ok(["elev", "arm", "tower", "tray", "ramp"].includes(o.k || LOOK_2025.k)); assert.ok((o.h || 1) <= 1.07, "within the 42 in starting height");
     assert.ok(["tube", "claw", "arm"].includes(o.head || "tube")); colours(o, ["c", "t", "hc", "wc", "side", "nc", "led", "low", "deck", "post"]);
     for (const list of [o.gi || [], (o.fun || []).slice(1)]) for (const c of list) assert.match(c, hex);
+  }
+});
+
+// the value of a [[frame, value], ...] list at t seconds
+const shown = (list, t) => { let v = null; for (const [f, w] of list) if (f <= at(t)) v = w; return v; };
+// a board whose clock starts early and runs unevenly, as on 2026cmptx_f1m3
+const ticks = [...Array.from({ length: 20 }, (_, i) => [-0.13 + i * 1.015, 19 - i]), [19.25, 140], ...Array.from({ length: 140 }, (_, i) => [24.2 + i * 1.0147, 139 - i])];
+
+test("the clock, the period and the shift change when the board's did", () => {
+  const score = [[1.6, 1, 0], [11.97, 77, 60]], ov = toMatch(toReplay(match(2026, [], { auto_winner: "red", replay: { clock: ticks, score } }))).overlay;
+  assert.equal(toMatch(toReplay(match(2026, [], { replay: { clock: ticks } }))).events.match_start, at(0), "time 0 stays that of the paths");
+  for (const [t, v] of ticks) { assert.equal(shown(ov.timer_s, t + 0.02), v); assert.notEqual(shown(ov.timer_s, t - 0.04), v); }
+  assert.deepEqual([-1.5, -1, 10, 19.2, 22, 23.3, 165.3].map((t) => shown(ov.phase, t)), ["pre", "auto", "auto", "transition", "transition", "teleop", "post"]);
+  const t130 = ticks.find((q) => q[1] === 130 && q[0] > 24)[0];                       // 2:10 is the first second of shift 1, "2/6 :25"
+  assert.deepEqual([shown(ov.shift_num, t130 - 0.05), shown(ov.shift_num, t130 + 0.02), shown(ov.shift_timer_s, t130 + 0.02)], [1, 2, 25]);
+  assert.deepEqual([shown(ov.red_arrow, t130 - 0.05), shown(ov.red_arrow, t130 + 0.02), shown(ov.blue_arrow, t130 + 0.02)], [1, 0, 1]);
+  assert.deepEqual([shown(ov.red_score, 11.9), shown(ov.red_score, 12)], [1, 77]);
+});
+
+test("a result without the board's ticks still has a whole clock", () => {
+  const ov = toMatch(toReplay(match(2025, []))).overlay;
+  assert.deepEqual([0.5, 19.5, 21, 24.5, 162.5].map((t) => shown(ov.timer_s, t)), [19, 0, 140, 138, 0]);
+});
+
+test("measured headings are drawn, and a gap in them does not turn the robot round", () => {
+  const n = 60, deg = Array.from({ length: n }, (_, i) => (i > 20 && i < 40 ? null : 180)), sure = deg.map((d) => (d === null ? "-" : "f")).join("");
+  const p = { hz: 5, field: [16.54, 8.07], auto_s: 20, teleop_s: 23, end_s: 163, robots: { frc254: { seen: 1, runs: [[5, line(300, 300, 60, 10)]], links: [] }, frc1678: { seen: 1, runs: [[5, line(300, 500, 60, 10)]], links: [] } } };
+  const R = toReplay(match(2026, [], { paths: p, replay: { headings: { hz: 5, robots: { frc254: { k0: 5, deg, sure }, frc1678: { k0: 8, deg: [90, 92, 94], sure: "fff" }, frc9999: { k0: 0, deg: [1], sure: "f" } } } } }));
+  assert.deepEqual(Object.keys(R.headings.robots), ["R1", "R2"]);
+  const D = decode(toMatch(R), makeGeo(FIELD_2026)); simulate(D);
+  const T = D.tracks, off = (a, b) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
+  for (let f = at(1); f <= at(12.8); f++) assert.ok(off(T.R1.head[f], Math.PI) < 0.02, `backing up at ${f / FPS - PRE_S}`);
+  assert.ok(off(T.R2.head[at(1.8)], (92 * Math.PI) / 180) < 0.02);                    // its first sample is 8, 1.6 s in
+  assert.deepEqual([T.R1.hm[at(3)], T.R1.hm[at(7)]], [1, 0]);
+});
+
+test("what no camera sees is a ghost, except for a blink", () => {
+  const seen = [[0, line(300, 300, 10)], [12, line(540, 300, 10)], [30, line(900, 300, 30)]], est = [[9, line(480, 300, 4)], [21, line(720, 300, 10)]];
+  const p = { ...match(2026, []).paths, robots: { frc254: { seen: 1, runs: seen, links: est } } };
+  const T = decode(toMatch(toReplay(match(2026, [], { paths: p }))), makeGeo(FIELD_2026)).tracks.R1;
+  const max = (a, b) => Math.max(...T.gho.slice(at(a), at(b)));
+  assert.ok(max(1, 3.5) > 0.9, "a 0.6 s estimate shows");
+  assert.equal(T.gho[at(5)], 1); assert.ok(T.sol[at(5)] < 0.6); assert.ok(T.x[at(5.4)] > T.x[at(4.6)] + 0.5, "it moves on");
+  assert.equal(T.gho[at(7)], 0); assert.equal(T.sol[at(7)], 1);
+  for (let f = at(3.5); f < at(7); f++) assert.ok(Math.abs(T.gho[f + 1] - T.gho[f]) < 0.2, "eased");
+});
+
+test("the broadcast view shows what the wide shot shows", () => {
+  const cam = { at: [8.236, -4.881, 3.129], right: [0.99922, 0.03731, -0.013], down: [0.00374, -0.41694, -0.90893], forward: [-0.03933, 0.90817, -0.41676], tan: [-0.777, -0.327, 0.852, 0.104] };
+  const [l, t, r, b] = cam.tan;
+  for (const asp of [(r - l) / (b - t), 16 / 9]) {
+    const v = broadcastView(cam, asp), tv = Math.tan((v.fov * Math.PI) / 360), sp = Math.sin(v.pol);
+    const eye = v.target.map((q, i) => q + v.radius * [Math.cos(v.az) * sp, Math.sin(v.az) * sp, Math.cos(v.pol)][i]);
+    eye.forEach((q, i) => assert.ok(Math.abs(q - cam.at[i]) < 1e-3));
+    const edge = [v.shift[0] * 2 * tv * asp - tv * asp, v.shift[0] * 2 * tv * asp + tv * asp];
+    assert.ok(Math.abs(edge[0] - l) < 1e-6 && Math.abs(edge[1] - r) < 1e-6);            // as wide as the wide shot
+    assert.ok(Math.abs(v.shift[1] * 2 * tv - (t + b) / 2) < 1e-9);
+    assert.ok(Math.abs(v.roll) < 0.05 && v.radius > 5);
   }
 });

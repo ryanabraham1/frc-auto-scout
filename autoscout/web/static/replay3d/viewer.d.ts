@@ -10,6 +10,10 @@ export interface Replay {
   clock: { auto_s: number; teleop_s: number; end_s: number };
   /** Where AUTO starts in the video with this id; null when it was not a TBA video. */
   video: { id: string | null; start_s: number };
+  /** The broadcast clock's ticks: [match seconds, seconds shown]. */
+  ticks?: [number, number][];
+  /** The event's real wide camera, for the "broadcast" view. */
+  camera?: { at: number[]; right: number[]; down: number[]; forward: number[]; tan: number[] } | null;
   robots: { slot: Slot; team: string; alliance: "red" | "blue"; sure: boolean }[];
 }
 

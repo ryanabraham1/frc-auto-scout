@@ -18,6 +18,8 @@ export function mountFlat(rootEl, opts) {
   let t = +opts.time || 0, playing = false, rate = 1, last = performance.now(), dead = false, raf = 0, key = "";
   const right = m.red_right ? 1 : -1;                       // as the camera sees it: blue on the left when red is on the right
   const goals = R.game === 2025 ? { red: [13.059, 4.026], blue: [4.489, 4.026] } : { red: [11.915, 4.0345], blue: [4.626, 4.0345] };
+  // no camera sees it: not known where, or an estimate too long to be a blink
+  const unseen = (T, f) => { if (T.ns[f]) return true; let a = f, b = f; while (T.est[a - 1]) a--; while (T.est[b + 1]) b++; return !!T.est[f] && b - a >= FPS / 2; };
   function draw() {
     const w = c.clientWidth, h = c.clientHeight, dpr = devicePixelRatio || 1;
     const k = `${t.toFixed(3)}|${w}|${h}|${playing}`;
@@ -38,9 +40,10 @@ export function mountFlat(rootEl, opts) {
       const T = m.tracks[slot], r = m.robots[slot];
       if (!T || f < T.from) continue;
       const x = X(T.x[f]), y = Y(T.y[f]), q = Math.max(9, 0.43 * s);
-      g.globalAlpha = T.ns[f] ? 0.45 : T.est[f] ? 0.6 : 1;
-      g.fillStyle = g.strokeStyle = COL[r.alliance]; g.lineWidth = 2; g.setLineDash(T.ns[f] ? [4, 3] : []);
-      g.beginPath(); g.arc(x, y, q, 0, 7); T.ns[f] ? g.stroke() : g.fill(); g.setLineDash([]);
+      const lost = unseen(T, f);
+      g.globalAlpha = lost ? 0.55 : 1;
+      g.fillStyle = lost ? "#8a8f98" : COL[r.alliance]; g.strokeStyle = COL[r.alliance]; g.lineWidth = 2; g.setLineDash([4, 3]);
+      g.beginPath(); g.arc(x, y, q, 0, 7); g.fill(); if (lost) g.stroke(); g.setLineDash([]);
       g.fillStyle = "#fff"; g.font = `700 ${Math.max(9, q * 0.72)}px system-ui,sans-serif`; g.fillText(r.team, x, y);
       g.globalAlpha = 1;
     }

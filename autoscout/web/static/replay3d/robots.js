@@ -186,7 +186,9 @@ function solidMaterial(rig) {
       }`)
       .replace("#include <beginnormal_vertex>", "#include <beginnormal_vertex>\n  objectNormal = turn(objectNormal, 0.0);")
       .replace("#include <begin_vertex>", "#include <begin_vertex>\n  transformed = turn(transformed, 1.0); vSurf = surf; vWheel = part > 3.5 ? 1.0 : 0.0;");
-    s.fragmentShader = s.fragmentShader.replace("#include <common>", "#include <common>\nvarying float vSurf; varying float vWheel; uniform float uGlow;")
+    s.fragmentShader = s.fragmentShader.replace("#include <common>", "#include <common>\nvarying float vSurf; varying float vWheel; uniform float uGlow, uGrey;")
+      .replace("#include <opaque_fragment>", `#include <opaque_fragment>
+  gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(0.16 + 0.75 * dot(gl_FragColor.rgb, vec3(0.3, 0.59, 0.11))), uGrey);`)
       .replace("#include <roughnessmap_fragment>", "float roughnessFactor = mix(0.94, 0.30, vSurf);")
       .replace("#include <metalnessmap_fragment>", "float metalnessFactor = 0.65 * smoothstep(0.5, 1.0, vSurf);")
       .replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\n  totalEmissiveRadiance += vWheel * uGlow * vec3(1.0, 0.64, 0.011);");
@@ -510,7 +512,7 @@ export function buildRobot(slot, team, alliance, type = "tall", { shadows = true
   const body = new THREE.Group();     // tilt on bumps
   root.add(body);
   // materials: one set per robot (each robot fades on its own)
-  const rig = { uTur: { value: new THREE.Vector2() }, uSpin: { value: 0 }, uRoll: { value: 0 }, uGlow: { value: 0 }, uPiv: { value: new THREE.Vector4() }, uAx: { value: new THREE.Vector3() } };
+  const rig = { uTur: { value: new THREE.Vector2() }, uSpin: { value: 0 }, uRoll: { value: 0 }, uGlow: { value: 0 }, uGrey: { value: 0 }, uPiv: { value: new THREE.Vector4() }, uAx: { value: new THREE.Vector3() } };
   const solid = solidMaterial(rig);
   const once = (make) => { let m = null; const f = (a) => m || (m = make(a)); f.peek = () => m; return f; };
   const mats = {
@@ -597,6 +599,7 @@ export function buildRobot(slot, team, alliance, type = "tall", { shadows = true
     setShown(sol, gho, vis) {
       const op = sol * vis, firm = Math.min(1, Math.max(0, (sol - 0.3) / 0.7)), shade = firm * vis;
       solid.opacity = op;
+      rig.uGrey.value = gho;                  // autoscout: grey while no camera sees it
       numMat.opacity = Math.min(1, sol * 1.5) * vis;
       const walls = (GHOST_WALLS + (1 - GHOST_WALLS) * firm) * vis;
       if (mats.text.peek()) mats.text.peek().opacity = op;

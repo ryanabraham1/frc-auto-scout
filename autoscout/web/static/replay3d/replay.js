@@ -31,7 +31,7 @@ import { buildField, COLORS } from "./field.js";
 import { HALL, makeEnvironment, contactMaterial, netTexture, fuelMaterial, pileShade, rng } from "./look.js";
 import { buildRobot, hopperSlots } from "./robots.js";
 import { OrbitCam } from "./controls.js";
-import { toMatch } from "./replay-data.js";
+import { toMatch, broadcastView } from "./replay-data.js";
 import { FIELD_2026 } from "./field2026-data.js";
 import { makeGeo2025, buildField2025 } from "./field2025.js";
 import { buildPieces } from "./pieces2025.js";
@@ -184,7 +184,7 @@ const TEMPLATE = `
     <p class="g25"><b>Measured:</b> where robots drive, what was scored, when and by whom. <b>Inferred:</b> which way they face. <b>Only drawn:</b> elevators going up and pieces flying from a robot to where they were scored.</p>
     <h3>Measured from the video</h3>
     <ul>
-      <li><b>Robots.</b> Solid: a camera saw it there. Faded: a short stretch between two sightings, joined by a straight line. Ghost in a dashed outline: not seen, waiting where it was last seen. Not drawn: not seen yet. Positions are good to about 0.3 m.</li>
+      <li><b>Robots.</b> In colour: a camera saw it there. Grey and see-through in a dashed outline: no camera sees it right now. If it was seen again within 8 seconds it moves along an estimated path, else it waits where it was last seen. Not drawn: not seen yet. Positions are good to about 0.3 m.</li>
       <li class="g26"><b>Shots and passes.</b> Who and when. The software does not see every one, and where a pass comes down is a guess.</li>
       <li class="g26"><b>Fuel counts.</b> The official count, shared out between the robots by the software.</li>
       <li class="g25"><b>Coral.</b> The branch is from the official field map. The moment is when a camera saw it land; with a dashed label, no camera did and it is worked out from when the score came up.</li>
@@ -193,8 +193,9 @@ const TEMPLATE = `
     </ul>
     <h3>Inferred</h3>
     <ul>
-      <li class="g26"><b>Facing.</b> Robots face the way they drive, or their target while shooting. Front and back may be mixed up.</li>
-      <li class="g25"><b>Facing.</b> Robots point along the way they drive, or at the place they score on. Front and back may be mixed up.</li>
+      <li class="aboutFacing" hidden><b>Facing.</b> Measured from the picture where a robot is seen well enough. Elsewhere it faces the way it drives or what it scores on, and front and back may be mixed up.</li>
+      <li class="g26 aboutFaced"><b>Facing.</b> Robots face the way they drive, or their target while shooting. Front and back may be mixed up.</li>
+      <li class="g25 aboutFaced"><b>Facing.</b> Robots point along the way they drive, or at the place they score on. Front and back may be mixed up.</li>
       <li class="g26"><b>Misses.</b> A shot the count does not account for comes off the rim.</li>
       <li class="g26"><b>Added fuel.</b> Fuel credited to a robot with no shot seen is drawn leaving that robot. Fuel credited to nobody only lights the hub.</li>
       <li><b>Robot models.</b> Put together from standard parts to look like pictures of each team's robot: its kind of mechanism, panels and colours. Not to scale, and details are made up. A plain robot means no picture was at hand.</li>
@@ -876,16 +877,18 @@ export async function mount(rootEl, opts = {}) {
     const tv0 = Math.tan(THREE.MathUtils.degToRad(fov / 2)), th = tv0 * asp, tv = tv0 * (useH / h);
     const portrait = asp < 0.9;
     const v = view0(name);
-    if (v) v.fov = fov;
+    if (v && !v.fov) v.fov = fov;
     return v;
     function view0(name) {
-    if (name === "broadcast") {   // from the side the video is filmed from
+    // autoscout: the event's real wide camera where it is known, else a made-up one on the side the video is filmed from
+    if (name === "broadcast" && m.camera) return broadcastView(m.camera, asp, [L, W], bare ? {} : { free: useH / h, lift: lift / h });
+    if (name === "broadcast" || name === "raised") {
       const r = Math.min(42, Math.max(9, ((L / 2 + 0.8) / th) * (asp > 1.9 ? 1.0 : 0.93)));
       return { target: [L / 2, W / 2 + (portrait ? 0 : 0.4 * side), 0], radius: r, az: side * Math.PI / 2, pol: portrait ? 0.72 : 0.98 };
     }
     if (name === "overview") {
-      // a raised 3D view that fills the view: along the field when portrait, else like the broadcast view
-      if (!portrait) return view0("broadcast");
+      // a raised 3D view that fills the view: along the field when portrait, else from the video's side
+      if (!portrait) return view0("raised");
       const pol = 0.62, r = Math.min(40, Math.max((W / 2 + 0.6) / th, ((L / 2) * Math.cos(pol) + 1.2) / tv));
       const d = (lift / h) * 2 * r * tv0;
       return { target: [L / 2 - 0.6 - d, W / 2, 0], radius: r, az: Math.PI, pol };
@@ -933,7 +936,9 @@ export async function mount(rootEl, opts = {}) {
     const cam = new THREE.PerspectiveCamera(v.fov, boxAsp(), 0.1, 200);
     const T = new THREE.Vector3(...v.target), sp = Math.sin(v.pol);
     cam.position.set(T.x + Math.cos(v.az) * sp * v.radius, T.y + Math.sin(v.az) * sp * v.radius, T.z + Math.cos(v.pol) * v.radius);
-    cam.up.set(0, 0, 1); cam.lookAt(T); cam.updateMatrixWorld(); cam.updateProjectionMatrix();
+    cam.up.set(0, 0, 1); cam.lookAt(T); cam.rotateZ(v.roll || 0); cam.updateMatrixWorld();
+    if (v.shift) cam.view = { enabled: true, fullWidth: 1, fullHeight: 1, offsetX: v.shift[0], offsetY: v.shift[1], width: 1, height: 1 };
+    cam.updateProjectionMatrix();
     let solid = null;
     if (rays) {
       solid = [];
@@ -973,7 +978,7 @@ export async function mount(rootEl, opts = {}) {
     redraw();
     camSel.value = name;
     $("cardFollow").hidden = name === "follow"; cardDirty = true;   // nothing to offer while it follows
-    lensWide = isDs(name); lensOwn = null;   // every preset sets the lens it needs: the station lens, or back to the usual one
+    lensWide = isDs(name); lensOwn = name === "broadcast" && m.camera ? view(name).fov : null;   // every preset sets the lens it needs: the station lens, or back to the usual one
     if (name === "follow") {
       if (!selected) select(present[0], "side");
       const s = selected;
@@ -1218,6 +1223,8 @@ export async function mount(rootEl, opts = {}) {
       : `${shown} shots and passes seen. ` + (st ? `${st.misses} drawn as misses, ${st.unseenFromRobot} added for credited fuel with no shot seen.` : status.balls === "failed" ? "" : "The fuel is still being simulated."));
   }
   aboutStats();
+  $("aboutFacing").hidden = !m.headings;
+  for (const e of app.querySelectorAll(".aboutFaced")) e.hidden = !!m.headings;
   $("aboutNames").hidden = !D.hasNames;   // what the label styles mean, only on a match with name states
   app.querySelector(".keyHelp").hidden = opts.keyboard === "none";
 
@@ -1622,7 +1629,7 @@ export async function mount(rootEl, opts = {}) {
     const badge = !shooting ? "" : p.ns ? "SENDING FUEL" : geo.inOwnZone(D.robots[selected].alliance, p.x) ? "SCORING" : "PASSING";
     if (selected) {
       const fu = is25 ? Object.values(pieces.tally(selected, tt)) : D.fuel[selected][fi];
-      cardKey = `${selected}|${(p.sp * FT).toFixed(1)}|${fu ? fu.join(",") : ""}|${p.est}|${p.ns ? nsText(p.nsS) : "-"}|${badge}|${nameAt(D, selected, p.i)}`;
+      cardKey = `${selected}|${(p.sp * FT).toFixed(1)}|${fu ? fu.join(",") : ""}|${p.est && p.gho > 0.5}|${p.ns ? nsText(p.nsS) : "-"}|${badge}|${nameAt(D, selected, p.i)}`;
     }
     const key = [phase, timer, stt, rs, bs, rf, bf, r5, b5, ra, ba, cardKey, Math.floor(tt / 3)].join("|");
     if (key === hudKey && !cardDirty) return;
@@ -1654,12 +1661,12 @@ export async function mount(rootEl, opts = {}) {
       E.cSpeed.textContent = !p.ns ? `${(p.sp * FT).toFixed(1)} ft/s` : speedNs ? "not seen" : "–";
       E.cFuelN.textContent = got ? `${got.coral} coral, ${got.algae} algae` : fu ? `${fu[0]} fuel` : "–";
       E.cFuelR.textContent = "";
-      E.cTrack.textContent = p.ns ? (p.nsS ? `not seen ${nsText(p.nsS)} s` : "not seen yet") : p.est ? "estimated" : "seen";
+      E.cTrack.textContent = p.ns ? (p.nsS ? `not seen ${nsText(p.nsS)} s` : "not seen yet") : p.est && p.gho > 0.5 ? "not seen (est.)" : "seen";
       const more = `Match: ${r.numbers.map(([k, v]) => `${k} ${v}`).join(" · ")}`;
       if (E.cMore.textContent !== more) E.cMore.textContent = more;
       E.cGen.hidden = true;
       E.cType.textContent = r.type === "low" ? "low (drives under trench)" : "tall";
-      E.cTrack.className = p.ns ? "cTrack ns" : p.est ? "cTrack est" : "cTrack";
+      E.cTrack.className = p.ns ? "cTrack ns" : p.est && p.gho > 0.5 ? "cTrack est" : "cTrack";
       E.cShoot.hidden = !shooting;
       E.cShoot.textContent = badge;
     } else if (cardDirty) layoutCard();
@@ -1691,10 +1698,10 @@ export async function mount(rootEl, opts = {}) {
     redraw();
   };
   // the last picture drawn: its time and camera; pictures: how many so far
-  const drawn = { t: NaN, pos: new THREE.Vector3(), quat: new THREE.Quaternion(), fov: 0 };
+  const drawn = { t: NaN, pos: new THREE.Vector3(), quat: new THREE.Quaternion(), fov: 0, shift: [0, 0] };
   let pictures = 0, pixelRatio = window.devicePixelRatio;
   // by more than a thousandth of a millimetre or a millionth of a radian: a glide that runs out ends where it should
-  const cameraMoved = () => camera.fov !== drawn.fov || camera.position.distanceToSquared(drawn.pos) > 1e-12 || 1 - Math.abs(camera.quaternion.dot(drawn.quat)) > 1e-13;
+  const cameraMoved = () => camera.fov !== drawn.fov || ctl.shift.some((q, i) => q !== drawn.shift[i]) || camera.position.distanceToSquared(drawn.pos) > 1e-12 || 1 - Math.abs(camera.quaternion.dot(drawn.quat)) > 1e-13;
   function loop(now) {
     if (dead) return;
     // never negative: the first animation frame can carry a time from before a long load
@@ -1717,7 +1724,7 @@ export async function mount(rootEl, opts = {}) {
     if (show && (stale || moved || cameraMoved())) {
       renderer.render(scene, camera);
       stale = false; pictures++;
-      drawn.t = t; drawn.pos.copy(camera.position); drawn.quat.copy(camera.quaternion); drawn.fov = camera.fov;
+      drawn.t = t; drawn.pos.copy(camera.position); drawn.quat.copy(camera.quaternion); drawn.fov = camera.fov; drawn.shift = [...ctl.shift];
       if (PERF) { const w = performance.now() - w0; pf.pics++; pf.work += w; pf.max = Math.max(pf.max, w); }
     }
     if (PERF && now - pf.t0 > 5000) {
@@ -1758,6 +1765,19 @@ export async function mount(rootEl, opts = {}) {
     setLabels: (on) => setLabelsOn(on, "host"),
     getLabels: () => labelsOn,
     debugSight,
+    // autoscout, for scripts/replay_video.py: a picture (data URL) of the "robots" or the "field" alone on a plain background
+    debugLayer: (layer, background) => {
+      updateScene(t); ctl.update(0);
+      const was = scene.children.map((o) => [o, o.visible]), back = scene.background, keep = layer === "field" ? [fieldRoot] : SLOTS.map((s) => robots[s].root);
+      for (const [o] of was) if (!o.isLight) o.visible = o.visible && keep.includes(o);
+      scene.background = new THREE.Color(background);
+      renderer.render(scene, camera);
+      const picture = canvas.toDataURL("image/png");
+      for (const [o, v] of was) o.visible = v;
+      scene.background = back;
+      redraw();
+      return picture;
+    },
     debugNames: () => Object.fromEntries(SLOTS.map((s) => [s, absent[s] ? { state: null, text: null, bumper: null } : robots[s].nameShown()])),
     debugSeen: () => Object.fromEntries(SLOTS.map((s) => {
       const p = poses[s];
