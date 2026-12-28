@@ -136,7 +136,10 @@ def solve_views(a, res, frames, cal, year) -> dict:
         x, y, pw, ph = int(r[0] * sx), int(r[1] * sy), int(r[2] * sx), int(r[3] * sy)
         region = (x, y, x + pw, y + ph)
         seen = [{i: c for i, c in c3.observe_tags(per[k], region, scales=(1, 2)).items() if i not in a.drop} for k in keys]
-        got = c3.solve_shared(seen, (pw, ph), year, centre=(x + pw / 2, y + ph / 2))
+        try:
+            got = c3.solve_shared(seen, (pw, ph), year, centre=(x + pw / 2, y + ph / 2))
+        except cv2.error:  # too few points spread too little: like too few tags
+            got = None
         ref = got[1][0] if got else None
         if ref is None or ref.rms > 3.0:
             print(f"{name}: not solved (tags in {a.match}: {sorted(seen[0])})")
