@@ -14,7 +14,7 @@ from typing import Iterator
 import cv2
 import numpy as np
 
-from . import config
+from . import config, interlace
 
 VIDEO_DIR = config.DATA_DIR / "videos"
 
@@ -202,12 +202,35 @@ class Video:
         self.duration = self.n_frames / self.fps if self.fps else 0.0
 
     def frame_at(self, t: float) -> np.ndarray | None:
+        rows = interlace.rows_of(self.path)
+        if rows:
+            idx = max(0, int(round(t * self.fps)))
+            return next((f for _, f in self._repaired(idx, idx.__eq__, idx, rows)), None)
         self.cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, t) * 1000.0)
         ok, frame = self.cap.read()
         return frame if ok else None
 
+    def _repaired(self, first: int, wanted, last: int | None, rows: tuple) -> Iterator[tuple[int, np.ndarray]]:
+        """The wanted frames of a video whose picture is woven from two instants, that undone (interlace.py)."""
+        near = {}
+        for idx, frame in self._read(max(0, first - 1), lambda i: wanted(i - 1) or wanted(i) or wanted(i + 1),
+                                     None if last is None else last + 1):
+            near = {k: f for k, f in near.items() if k >= idx - 2}
+            near[idx] = frame
+            i = idx - 1
+            if i >= first and i in near and wanted(i):
+                yield i, interlace.undo(near.get(i - 1, near[i]), near[i], frame, rows)
+        i = max(near, default=-1)  # the file's last frame has none after it
+        if i >= first and wanted(i) and (last is None or i <= last):
+            yield i, interlace.undo(near.get(i - 1, near[i]), near[i], near[i], rows)
+
     def _sequence(self, first: int, wanted, last: int | None) -> Iterator[tuple[int, np.ndarray]]:
-        """(index, frame) of the wanted frames from `first` to `last`. Read by _Sequence once it has shown
+        """(index, frame) of the wanted frames from `first` to `last`."""
+        rows = interlace.rows_of(self.path)
+        return self._repaired(first, wanted, last, rows) if rows else self._read(first, wanted, last)
+
+    def _read(self, first: int, wanted, last: int | None) -> Iterator[tuple[int, np.ndarray]]:
+        """(index, frame) of the wanted frames from `first` to `last`, as the file has them. Read by _Sequence once it has shown
         that it starts on the same frame as OpenCV, and by OpenCV from wherever that stops being possible."""
         done = first - 1
         if os.environ.get("AUTOSCOUT_VIDEO", "av") != "opencv" and wanted(first):

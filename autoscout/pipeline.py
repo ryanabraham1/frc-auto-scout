@@ -17,7 +17,7 @@ import cv2
 import numpy as np
 import yaml
 
-from . import config, games, ocr, overlay
+from . import config, games, interlace, ocr, overlay
 from .games.base import add_calibrated_closeup_evidence, add_closeup_evidence
 from .field import Calibration, MoveWatch, align_to_reference, view_similarity
 from .tba import TBA, MatchInfo
@@ -293,6 +293,12 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     if ref is not None and ref.shape[1] != video.width:
         ref = cv2.resize(ref, (video.width, video.height))
 
+    # a picture woven from two instants is taken apart in every frame read from here on (interlace.py)
+    x, y, w, h = cal.view
+    weave = {"wide": (int(y), int(y + h)), **{n: (int(r[1]), int(r[1] + r[3])) for n, r in (_scaled_views(base_cal, video) or {}).items()}}
+    combs = interlace.find(video, weave, 0.15 * video.duration, 0.85 * video.duration)
+    if interlace.rows_of(video.path):
+        log(f"interlaced picture, undone in every frame: {combs}")
     finish_stage("video_and_calibration")
     # ---- overlay: score timeline + match clock ----------------------------------------
     layout = None
