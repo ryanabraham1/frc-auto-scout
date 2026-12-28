@@ -18,6 +18,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -28,7 +29,9 @@ from urllib.parse import parse_qs, urlsplit
 import cv2
 import numpy as np
 
-from autoscout import boardsteps, config
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # this checkout's code, whichever is installed
+
+from autoscout import boardsteps, config  # noqa: E402
 from autoscout.integration import export_result
 from autoscout.replay import wide_camera
 from autoscout.video import Video
