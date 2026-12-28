@@ -1,0 +1,315 @@
+{
+ "note": "settled = intake side read on close pictures by Claude agents and tested blind on 14 fresh Ontario matches, 22 Dec 2026 (52 of 52 pictures, 26 robots, 22 teams); never confirmed by a person. At the eight Houston divisions any other team may be marked too: second blind test, 23 Dec 2026, 126 of 126 pictures, 91 of 91 teams",
+ "teams": {
+  "188": {
+   "turn": 0,
+   "settled": true
+  },
+  "604": {
+   "turn": 0,
+   "settled": true
+  },
+  "649": {
+   "turn": 0,
+   "settled": true
+  },
+  "668": {
+   "turn": 0,
+   "settled": true
+  },
+  "781": {
+   "turn": 0,
+   "settled": true
+  },
+  "865": {
+   "turn": 0,
+   "settled": true
+  },
+  "1241": {
+   "turn": 0,
+   "settled": true
+  },
+  "1305": {
+   "turn": 0,
+   "settled": true
+  },
+  "1360": {
+   "turn": 0,
+   "settled": true
+  },
+  "1868": {
+   "turn": 0,
+   "settled": true
+  },
+  "2013": {
+   "turn": 0,
+   "settled": true
+  },
+  "2056": {
+   "turn": 0,
+   "settled": true
+  },
+  "2200": {
+   "turn": 0,
+   "settled": true
+  },
+  "2609": {
+   "turn": 0,
+   "settled": true
+  },
+  "2640": {
+   "turn": 0,
+   "settled": true
+  },
+  "2643": {
+   "turn": 0,
+   "settled": true
+  },
+  "2702": {
+   "turn": 0,
+   "settled": true
+  },
+  "2706": {
+   "turn": 0,
+   "settled": true
+  },
+  "2813": {
+   "turn": 0,
+   "settled": true
+  },
+  "2852": {
+   "turn": 0,
+   "settled": true
+  },
+  "2854": {
+   "turn": 0,
+   "settled": true
+  },
+  "2935": {
+   "turn": 0,
+   "settled": true
+  },
+  "3045": {
+   "turn": 0,
+   "settled": true
+  },
+  "3161": {
+   "turn": 0,
+   "settled": true
+  },
+  "3196": {
+   "turn": 0,
+   "settled": true
+  },
+  "3506": {
+   "turn": 0,
+   "settled": true
+  },
+  "3683": {
+   "turn": 0,
+   "settled": true
+  },
+  "4039": {
+   "turn": 0,
+   "settled": true
+  },
+  "4069": {
+   "turn": 0,
+   "settled": true
+  },
+  "4135": {
+   "turn": 0,
+   "settled": true
+  },
+  "4255": {
+   "turn": 0,
+   "settled": true
+  },
+  "4476": {
+   "turn": 0,
+   "settled": true
+  },
+  "4534": {
+   "turn": 0,
+   "settled": true
+  },
+  "4940": {
+   "turn": 0,
+   "settled": true
+  },
+  "4946": {
+   "turn": 0,
+   "settled": true
+  },
+  "5024": {
+   "turn": 0,
+   "settled": true
+  },
+  "5104": {
+   "turn": 0,
+   "settled": true
+  },
+  "5406": {
+   "turn": 0,
+   "settled": true
+  },
+  "5596": {
+   "turn": 0,
+   "settled": true
+  },
+  "5689": {
+   "turn": 0,
+   "settled": true
+  },
+  "5719": {
+   "turn": 0,
+   "settled": true
+  },
+  "5885": {
+   "turn": 0,
+   "settled": true
+  },
+  "6110": {
+   "turn": 0,
+   "settled": true
+  },
+  "6238": {
+   "turn": 0,
+   "settled": true
+  },
+  "6500": {
+   "turn": 0,
+   "settled": true
+  },
+  "6875": {
+   "turn": 0,
+   "settled": true
+  },
+  "6884": {
+   "turn": 0,
+   "settled": true
+  },
+  "6978": {
+   "turn": 0,
+   "settled": true
+  },
+  "8727": {
+   "turn": 0,
+   "settled": true
+  },
+  "9098": {
+   "turn": 0,
+   "settled": true
+  },
+  "9562": {
+   "turn": 0,
+   "settled": true
+  },
+  "10015": {
+   "turn": 0,
+   "settled": true
+  },
+  "10514": {
+   "turn": 0,
+   "settled": true
+  },
+  "11270": {
+   "turn": 0,
+   "settled": true
+  },
+  "9785": {
+   "turn": 0,
+   "settled": false
+  },
+  "854": {
+   "turn": 0,
+   "settled": false
+  },
+  "8884": {
+   "turn": 0,
+   "settled": false
+  },
+  "4951": {
+   "turn": 0,
+   "settled": false
+  },
+  "4920": {
+   "turn": 0,
+   "settled": false
+  },
+  "6864": {
+   "turn": 0,
+   "settled": false
+  },
+  "5870": {
+   "turn": 0,
+   "settled": false
+  },
+  "6397": {
+   "turn": 0,
+   "settled": false
+  },
+  "6106": {
+   "turn": 0,
+   "settled": false
+  },
+  "11493": {
+   "turn": 0,
+   "settled": false
+  },
+  "11": {
+   "turn": 0,
+   "settled": false
+  },
+  "11178": {
+   "turn": 0,
+   "settled": false
+  },
+  "9782": {
+   "turn": 0,
+   "settled": false
+  },
+  "610": {
+   "turn": 0,
+   "settled": false
+  }
+ },
+ "events": {
+  "2026arc": {
+   "turn": 0,
+   "settled": true
+  },
+  "2026cur": {
+   "turn": 0,
+   "settled": true
+  },
+  "2026dal": {
+   "turn": 0,
+   "settled": true
+  },
+  "2026gal": {
+   "turn": 0,
+   "settled": true
+  },
+  "2026hop": {
+   "turn": 0,
+   "settled": true
+  },
+  "2026joh": {
+   "turn": 0,
+   "settled": true
+  },
+  "2026mil": {
+   "turn": 0,
+   "settled": true
+  },
+  "2026new": {
+   "turn": 0,
+   "settled": true
+  },
+  "2026cmptx": {
+   "turn": 0,
+   "settled": true
+  }
+ }
+}

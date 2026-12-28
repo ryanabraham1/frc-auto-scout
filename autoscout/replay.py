@@ -39,12 +39,35 @@ def _red_on_right(result: dict) -> bool | None:
     return None
 
 
+def _headings(result: dict) -> dict | None:
+    """Which way each robot faced (vision/headings.py), by robot: {"hz", "robots": {"frc4414": {"k0", "deg", "sure"}}},
+    sample i at (k0 + i) / hz s from AUTO start, the clock of the paths."""
+    saved, clock = result.get("headings") or {}, result.get("clock") or {}
+    if not saved.get("robots") or not {"auto_end_vt", "auto_len"} <= clock.keys():
+        return None
+    hz, t0 = saved["hz"], saved["t0"]
+    k0 = round((t0 - (clock["auto_end_vt"] - clock["auto_len"])) * hz)
+    timeline, robots = result.get("identity_timeline") or {}, {}
+    for slot, h in saved["robots"].items():
+        for i, (deg, sure) in enumerate(zip(h["deg"], h["sure"])):
+            if deg is None:
+                continue
+            vt = t0 + i / hz  # a slot can hold a different team for part of the match
+            team = next((m for a, b, m in timeline.get(slot, []) if a <= vt < b), result.get("identity", {}).get(slot))
+            if team is not None:
+                r = robots.setdefault(f"frc{team}", {"k0": k0, "deg": [None] * len(h["deg"]), "sure": ["-"] * len(h["deg"])})
+                r["deg"][i], r["sure"][i] = deg, sure
+    return {"hz": hz, "robots": {k: {**r, "sure": "".join(r["sure"])} for k, r in robots.items()}} if robots else None
+
+
 def replay_extras(result: dict) -> dict:
     out: dict = {}
     if steps := _score_steps(result):
         out["score"] = steps
     if (side := _red_on_right(result)) is not None:
         out["red_on_right"] = side
+    if faced := _headings(result):
+        out["headings"] = faced
     if result.get("own_clip"):
         out["own_clip"] = True
     return out

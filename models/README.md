@@ -32,3 +32,13 @@ shot and REEF close-up and estimates whether a branch holds a coral. It does not
 Fresh 2025 runs with coral observations use an installed event model first, then this checkpoint.
 For evaluation at Silicon Valley, use the fold-specific scans so the model has not trained on
 the evaluated match. Do not evaluate the all-match checkpoint as a held-out model at its source event.
+
+## `headings.pt` and `headings-fronts.json`
+
+Two networks of 545,512 weights that say which way a robot faces from one small picture of it (one for the
+wide shot, one for the side cameras), and which side of a team's robot is its front. Both are from FRC Vision
+Scout by Jonathan Norris (<https://github.com/jonathannorris/frc-vision-scout>, its `headings_r102.pt` and
+`team_fronts.json`, reduced to the fields we use, with 2026cmptx added to the events whose fronts are known:
+Einstein is played by robots of the eight divisions). MIT licensed, copyright (c) 2026 Jonathan Norris:
+`licenses/headings-MIT.txt`. Used by `autoscout/vision/headings.py`, for 2026 only: they were taught on that
+game's robots.

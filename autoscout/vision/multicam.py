@@ -27,6 +27,7 @@ ROBOT_HALF = 0.40  # m from the edge of a robot nearest a camera to its middle
 MAX_RANGE = 10.0  # m: past this a box bottom says too little about distance
 MIN_BOX_W = 28  # px: smaller boxes in a close-up are robots at the far end (the wide shot's business)
 EDGE = 4  # px: a box touching the bottom of the picture hides where the robot stands
+COVER_EDGE = 12  # px: and one ending this near a graphic over the picture
 CONF = 0.15  # weakest close-up box worth passing on (the tracker only lets it extend a tracked robot)
 # The detector learned robots as the wide shot shows them, 60-100 px across. A robot near a close-up
 # camera is 200-400 px across and goes unseen at the panel's own size; shrunk to a third it is found.
@@ -68,9 +69,11 @@ class View:
         return near_edge(self.cam, d.foot, wide_centre, MAX_RANGE)
 
     def _foot_covered(self, d: Det) -> bool:
-        """Does the box end where a broadcast graphic (`covers`) begins? Then its bottom is the graphic's
-        edge, not where the robot stands."""
-        return any(cx <= d.foot[0] < cx + cw and cy - EDGE <= d.y1 < cy + ch for cx, cy, cw, ch in self.covers)
+        """Does the box end where a broadcast graphic (`covers`) begins, or behind it? Then its bottom is the
+        graphic's edge, not where the robot stands. A quarter of its width behind the graphic is enough: the
+        detector ends such a box at the graphic too (at 2026cmptx that put a robot 1.3 m off)."""
+        return any(min(d.x1, cx + cw) - max(d.x0, cx) > 0.25 * d.w and cy - COVER_EDGE <= d.y1 < cy + ch
+                   for cx, cy, cw, ch in self.covers)
 
 
 def near_edge(cam: camera3d.Camera, foot, wide_centre=None, max_range: float = MAX_RANGE):

@@ -13,6 +13,7 @@ runs/
 !models/autoscout-robots.pt
 !models/reef-branches-2025.pt
 !models/bumper-reader.pt
+!models/headings.pt
 *.bundle
 demo/
 data_orig/

@@ -25,7 +25,8 @@ from .video import VIDEO_DIR, Video, download
 from .vision.detect import PersonVeto, RobotDetector, StaticSuppressor, alliance_from_pixels, default_detector
 from .vision.identity import IdentityEvidence, drivable_timeline, identity_timeline
 from .vision.appearance import add_to_bank, load_bank
-from .vision import ridge
+from .paths import POST_S, PRE_S
+from .vision import headings, ridge
 from .vision.fused_reads import add_fused_reads
 from .vision.bumper_ocr import reader
 from .vision.tracker import FAINT_CONF, WEAK_CONF, RobotTracker, saved_read_spans
@@ -427,7 +428,11 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
 
             masks_job = work.submit(prepare, Video(video_path), clock.to_dict(), cal.view, _scaled_views(base_cal, video))
     wide_watch = MoveWatch(cal, own_ref)
+    looks = heading_looks(m)
+    look_every = max(1, round(robot_hz / headings.HZ))
     faint_static = StaticSuppressor(frac=plugin.static_frac, expected_frames=static.expected_frames)  # faint furniture
+
+    n_tracked = 0
 
     def wide_boxes(frame, found, people):
         """The wide shot's robot boxes in frame pixels, from what the detector found in the view: people
@@ -448,7 +453,11 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
 
     def track(t, frame, aux_frame, dets, seen, cal_now):
         """One tracked frame. Called in frame order: the tracker and the suppressors count frames."""
+        nonlocal n_tracked
         tracker.cal = cal_now
+        if looks is not None and n_tracked % look_every == 0:
+            looks.add(t, frame, dets, cal_now.view, aux_frame, seen)
+        n_tracked += 1
         # weak ones only extend tracked robots; faint ones only join two sightings of one robot
         firm = [d for d in dets if d.alliance and d.conf >= WEAK_CONF]
         tracker.update(t, frame if aux_frame is None else aux_frame, static(firm),
@@ -631,6 +640,10 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
                                                        **_track_fields(tracks)}, cal.view, _scaled_views(base_cal, video),
             normalize_aux=True, prepared=masks_job.result() if masks_job else None)
     fused = fuse_closeups(ctx, m.event_key)
+    faced = None
+    if looks is not None and (seen_looks := looks.table()):
+        np.savez_compressed(RESULTS_DIR / f"{match_key}_looks.npz", **seen_looks)
+        faced = match_headings(match_key, m.event_key, ctx.tracks, ctx.identity, clock)
     ctx.event_matches = _event_matches(tba, m)
     _attach_3d(ctx, match_key, extra3d, video, camera_job)
     if (m.year == 2025 and getattr(ctx, "coral_obs", None)
@@ -678,6 +691,7 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
         "detector_settings": {"weights": str(det.weights), "imgsz": getattr(det, "imgsz", None),
                               "scales": list(getattr(det, "sizes", [])), "device": config.device(),
                               "weak_conf": WEAK_CONF, "robot_hz": robot_hz},
+        **({"headings": faced} if faced else {}),
         "processing_s": round(time.time() - t_start, 1),
         "processing_stages_s": stage_timings,
         **extra3d,
@@ -735,6 +749,27 @@ def _attach_3d(ctx, match_key: str, saved: dict, video=None, camera_job=None) ->
     spots = RESULTS_DIR / f"{match_key}_{SPOTS_NAME}.json"
     if spots.exists():
         ctx.spot_states = json.loads(spots.read_text())
+
+
+def heading_looks(m: MatchInfo) -> headings.Looks | None:
+    """What collects pictures of the robots to measure which way they face, for a game its network was taught on
+    at an event whose wide camera is solved."""
+    from .vision import camera3d
+
+    if m.year not in headings.YEARS or not headings.WEIGHTS.exists():
+        return None
+    cam = camera3d.load_event_camera(m.event_key)
+    return None if cam is None else headings.Looks(cam)
+
+
+def match_headings(match_key: str, event_key: str, tracks: dict, identity: dict, clock) -> dict | None:
+    """Which way each robot faced over the match, from the looks saved when its video was processed."""
+    path = RESULTS_DIR / f"{match_key}_looks.npz"
+    if not path.exists():
+        return None
+    with np.load(path) as z:
+        looks = {k: z[k] for k in z.files}
+    return headings.track(looks, tracks, identity, event_key, clock.start_vt - PRE_S, clock.teleop_end_vt + POST_S)
 
 
 def _json_default(o):
@@ -828,6 +863,8 @@ def reanalyze(match_key: str, tba: TBA | None = None, save: bool = True) -> dict
     solved = _solve_identity(ctx, evidence, m, clock, ov, read_spans)
     old["fused_sightings"] = fuse_closeups(ctx, m.event_key)
     old["fused_rows"] = getattr(ctx, "fused_rows", [])
+    if faced := match_headings(match_key, m.event_key, tracks, ctx.identity, clock):
+        old["headings"] = faced
     ctx.event_matches = _event_matches(tba, m)
     _attach_3d(ctx, match_key, old)
     res = plugin.analyze(ctx)

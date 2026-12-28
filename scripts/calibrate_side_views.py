@@ -24,6 +24,7 @@ from autoscout.field import Calibration, FieldModel  # noqa: E402
 from autoscout.vision import camera3d as c3  # noqa: E402
 
 FOCAL, K1, K2, ROW = 680.0, -0.364, 0.094, 1002.0  # px and rows of a 1920 x 1080 frame
+BANNER = [510, 982, 900, 76]  # the division's name plate over both views (x, y, w, h): it hides the feet of near robots
 CENTRES = {0: 480.0, 1: 1440.0}  # the lens's middle column, for the left and the right view
 
 
@@ -65,10 +66,49 @@ def solve_pose(obs, centre, div, size, year, scale):
     return best
 
 
+def still_of(frames, region, year):
+    """The view as it stood for most of the match, averaged: frames whose tags sit where they mostly do."""
+    seen = [c3.detect_tags(f, region, scales=(1, 2)) for f in frames]
+    ids = {}
+    for o in seen:
+        for i, c in o.items():
+            ids.setdefault(i, []).append(c.mean(0))
+    mid = {i: np.median(v, 0) for i, v in ids.items() if len(v) >= 3}
+    keep = [f for f, o in zip(frames, seen) if any(i in mid for i in o)
+            and all(np.linalg.norm(o[i].mean(0) - mid[i]) < 1.5 for i in o if i in mid)]
+    return (np.median(np.array(keep), 0).astype(np.uint8), keep) if len(keep) >= 5 else (None, [])
+
+
+def refine(cam, still, region, year, read, verbose=""):
+    """The near tags a view decodes say little about how far it tilts, and a camera 0.6 m up turns a tilt of half a
+    degree into a metre of floor. The field's far tags, too small to decode, are found by drawing them where the
+    camera shows them (calibrate_wide_lines.match_tags) and the camera is fitted to all of them."""
+    from calibrate_wide_lines import match_tags
+
+    for half in (30, 14, 6, 4):
+        tags = {**match_tags(still, cam, year, region, half), **read}
+        ids = sorted(tags)
+        obj = np.concatenate([c3.tag_corners(year, i) for i in ids])
+        img = np.concatenate([np.asarray(tags[i], float) for i in ids])
+        build = lambda p, base=cam: base.like(base.f * np.exp(p[6]), p[:3], p[3:6], cx=base.cx + p[7], cy=base.cy + p[8], div=base.div + p[9])  # noqa: E731
+        free = len(ids) >= 6  # few tags: only where it stands and points
+        tie = np.r_[1 / 0.03, 1 / 15.0, 1 / 25.0, 1 / 0.05] if free else np.full(4, 1e4)
+        sol = least_squares(lambda p: np.r_[(build(p).project(obj) - img).ravel(), tie * p[6:]], np.r_[np.ravel(cam.rvec), np.ravel(cam.tvec), np.zeros(4)],
+                            loss="soft_l1", f_scale=1.0, x_scale=np.r_[[0.05] * 3, [0.3] * 3, 0.02, 10, 10, 0.05])
+        cam = build(sol.x)
+        err = np.linalg.norm(cam.project(obj) - img, axis=1).reshape(-1, 4).mean(1)
+        cam.rms, cam.n_points, cam.tags = float(np.sqrt((err ** 2).mean())), len(obj), ids
+        if verbose:
+            print(f"  {verbose} +-{half} px: tags {dict(zip(ids, np.round(err, 1).tolist()))}, f {cam.f:.0f}, middle {cam.cx:.0f},{cam.cy:.0f}, "
+                  f"at {np.round(cam.centre, 2).tolist()}")
+    return cam, tags
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("match")
     ap.add_argument("--video", help="the match's video, when it has not been processed yet")
+    ap.add_argument("--no-banner", action="store_true", help="the broadcast puts no name plate over the views")
     ap.add_argument("--draw")
     ap.add_argument("--write", action="store_true")
     a = ap.parse_args()
@@ -77,9 +117,9 @@ if __name__ == "__main__":
     if a.video:
         from calibrate_wide_lines import frames_of
 
-        frames = frames_of(a.video, 24)
+        frames = frames_of(a.video, 90)
     else:
-        frames = match_frames(a.match, 24)[1]
+        frames = match_frames(a.match, 90)[1]
     cal, fm, div = Calibration.load(event), FieldModel.load(year), division_bend()
     h, w = frames[0].shape[:2]
     s = w / 1920
@@ -89,15 +129,21 @@ if __name__ == "__main__":
     for name, r in cal.aux_views.items():
         x, y, pw, ph = [int(v * w / cal.frame_size[0]) for v in r]
         region = (x, y, x + pw, y + ph)
-        obs = c3.observe_tags(frames, region, scales=(1, 2, 3))
+        still, same = still_of(frames, region, year)
+        if still is None:
+            print(f"{name}: no stretch where the camera stood still")
+            continue
+        obs = {i: c for i, c in c3.observe_tags(same[::3] + [still], region, scales=(1, 2, 3)).items() if i in c3.tag_layout(year)[0]}
         cam = solve_pose(obs, (CENTRES[int(x > w / 3)] * s, ROW * s), div, (int(960 * s), int(540 * s)), year, s)
         if cam is None:
             print(f"{name}: too few tags {sorted(obs)}")
             continue
+        cam, obs = refine(cam, still, region, year, obs, name)
         print(f"{name}: tags {cam.tags}, {cam.rms:.2f} px, f {cam.f:.0f}, camera at {np.round(cam.centre, 2).tolist()}, whole panel {cam.covers(region)}")
         out[name] = {"camera": cam.to_dict(), "from_match": a.match, "region": list(region),
-                     "ref_tags": {str(i): np.round(c, 2).tolist() for i, c in obs.items()}}
-        panel = draw(cam, img.copy(), fm, year, obs)
+                     "ref_tags": {str(i): np.round(c, 2).tolist() for i, c in obs.items()},
+                     "covers": [] if a.no_banner else [[int(v * s) for v in BANNER]]}
+        panel = draw(cam, still.copy(), fm, year, obs)
         img[y: y + ph, x: x + pw] = panel[y: y + ph, x: x + pw]
     if a.draw:
         cv2.imwrite(a.draw, img[int(740 * s):])
