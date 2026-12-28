@@ -5,14 +5,13 @@ from autoscout.vision.tracker import RobotTracker, Tracklet
 
 
 class FakeReader:
-    """Every window of a view scores the given teams' log-probabilities."""
+    """Every view scores the given teams' log-probabilities."""
 
     def __init__(self, per_view):
         self.per_view = per_view
 
-    def score(self, crops, candidates):
-        row = np.array([self.per_view[int(c)] for c in candidates], float)
-        return np.tile(row, (len(crops), 1)), np.zeros(len(crops))
+    def view_scores(self, items, teams):
+        return np.tile(np.array([self.per_view[t] for t in teams], float), (len(items), 1))
 
 
 def tracker_with(n=20, reads=None, colour="red", width=200):
@@ -36,10 +35,8 @@ def test_weak_frames_that_agree_add_up_to_a_read():
 
 def test_one_overwhelming_view_cannot_make_a_read_alone():
     class OneView:
-        def score(self, crops, candidates):
-            rows = np.full((len(crops), len(candidates)), -1.0)
-            rows[: len(crops) // 2] = [0.0, -40.0, -40.0]  # the first of two views
-            return rows, np.zeros(len(crops))
+        def view_scores(self, items, teams):
+            return np.array([[0.0, -40.0, -40.0], [-1.0, -1.0, -1.0]])
 
     frames = [(frame_at(0), (20, 20, 220, 160))] * 2
     scores = fused_reads.fused_scores(frames, [111, 222, 333], OneView())

@@ -1,8 +1,11 @@
 """Video download (yt-dlp) and frame access."""
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
+import threading
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
@@ -114,6 +117,76 @@ def ensure_decodable(path: Path) -> Path:
     return final
 
 
+CONVERTERS = 4  # threads that turn decoded pictures into BGR, for each sequential read
+
+
+class _Sequence:
+    """Frames of a file from index `first` on, decoded in order, the same pixels as cv2.VideoCapture's.
+
+    OpenCV decodes 1080p H.264 at about 1,600 frames a second on an i9 but hands out 225: it converts every
+    picture to BGR on the thread that asked for it. Here PyAV decodes, and the pictures somebody wants are
+    converted a few at a time on threads of their own, by the same FFmpeg routine with the same settings
+    (bicubic chroma, BT.601 whatever the file's tag says), so they come out bit for bit the same.
+    `iter` yields (index, frame) for the indices `wanted` says yes to."""
+
+    def __init__(self, path: str, first: int, fps: float):
+        import av
+
+        self.box = av.open(path)
+        self.stream = self.box.streams.video[0]
+        self.stream.thread_type = "AUTO"
+        self.first, self.fps = first, fps
+        self.start = float((self.stream.start_time or 0) * self.stream.time_base)
+        self.local = threading.local()
+        if first:
+            # the key frame at or before the frame before `first`: seeking lands on key frames only
+            t = max(0.0, (first - 1) / fps) + self.start
+            self.box.seek(int(t / self.stream.time_base), stream=self.stream, backward=True)
+
+    def _bgr(self, picture) -> np.ndarray:
+        from av.video.reformatter import Colorspace, Interpolation, VideoReformatter
+
+        if not hasattr(self.local, "convert"):
+            self.local.convert = VideoReformatter()
+        out = self.local.convert.reformat(picture, format="bgr24", interpolation=Interpolation.BICUBIC,
+                                          src_colorspace=Colorspace.ITU601)
+        plane = out.planes[0]
+        rows = np.frombuffer(plane, np.uint8).reshape(out.height, plane.line_size)
+        return rows[:, :out.width * 3].reshape(out.height, out.width, 3).copy()  # writable, and its own memory
+
+    def iter(self, wanted, last: int | None = None) -> Iterator[tuple[int, np.ndarray]]:
+        waiting: deque = deque()
+        expect = None
+        with ThreadPoolExecutor(CONVERTERS, thread_name_prefix="video-bgr") as pool:
+            try:
+                for picture in self.box.decode(self.stream):
+                    idx = int(round((float(picture.pts * self.stream.time_base) - self.start) * self.fps))
+                    if idx < self.first:
+                        continue
+                    if expect is not None and idx != expect:
+                        raise _Irregular(f"frame {idx} came where {expect} was due")
+                    expect = idx + 1
+                    if last is not None and idx > last:
+                        break
+                    if not wanted(idx):
+                        continue
+                    waiting.append((idx, pool.submit(self._bgr, picture)))
+                    if len(waiting) > 2 * CONVERTERS:
+                        i, job = waiting.popleft()
+                        yield i, job.result()
+                while waiting:
+                    i, job = waiting.popleft()
+                    yield i, job.result()
+            finally:
+                for _, job in waiting:
+                    job.cancel()
+                self.box.close()
+
+
+class _Irregular(RuntimeError):
+    """A file whose frames are not evenly timed: OpenCV counts them as they come, so it reads them."""
+
+
 class Video:
     """Random + sequential frame access with time in seconds."""
 
@@ -133,25 +206,43 @@ class Video:
         ok, frame = self.cap.read()
         return frame if ok else None
 
+    def _sequence(self, first: int, wanted, last: int | None) -> Iterator[tuple[int, np.ndarray]]:
+        """(index, frame) of the wanted frames from `first` to `last`. Read by _Sequence once it has shown
+        that it starts on the same frame as OpenCV, and by OpenCV from wherever that stops being possible."""
+        done = first - 1
+        if os.environ.get("AUTOSCOUT_VIDEO", "av") != "opencv" and wanted(first):
+            self.cap.set(cv2.CAP_PROP_POS_FRAMES, first)
+            ok, check = self.cap.read()
+            try:
+                for idx, frame in _Sequence(self.path, first, self.fps).iter(wanted, last) if ok else ():
+                    if check is not None and not (idx == first and np.array_equal(frame, check)):
+                        break
+                    check = None
+                    yield idx, frame
+                    done = idx
+                else:
+                    if ok and check is None:
+                        return
+            except (ImportError, _Irregular, ValueError, TypeError, OSError):
+                pass  # no PyAV, or a file it reads otherwise than OpenCV
+        idx = done + 1
+        self.cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
+        while (last is None or idx <= last) and self.cap.grab():
+            if wanted(idx):
+                ok, frame = self.cap.retrieve()
+                if not ok:
+                    break
+                yield idx, frame
+            idx += 1
+
     def iter_frames(self, t0: float = 0.0, t1: float | None = None, step: int = 1) -> Iterator[tuple[float, np.ndarray]]:
         """Yield (time_s, frame) for every `step`-th frame between t0 and t1 (decodes sequentially)."""
         t1 = self.duration if t1 is None else min(t1, self.duration)
-        idx0 = int(round(t0 * self.fps))
-        self.cap.set(cv2.CAP_PROP_POS_FRAMES, idx0)
-        idx = idx0
-        while True:
-            t = idx / self.fps
-            if t > t1:
+        first = int(round(t0 * self.fps))
+        for idx, frame in self._sequence(first, lambda i: (i - first) % step == 0, None):
+            if idx / self.fps > t1:
                 break
-            if (idx - idx0) % step == 0:
-                ok, frame = self.cap.read()
-                if not ok:
-                    break
-                yield t, frame
-            else:
-                if not self.cap.grab():
-                    break
-            idx += 1
+            yield idx / self.fps, frame
 
     def iter_at(self, times) -> Iterator[tuple[float, np.ndarray]]:
         """Yield (time, frame) for each of `times`, in order, decoding sequentially. Frames nobody asked
@@ -161,16 +252,9 @@ class Video:
             want.setdefault(max(0, int(round(t * self.fps))), []).append(t)
         if not want:
             return
-        idx, last = min(want), max(want)
-        self.cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
-        while idx <= last and self.cap.grab():
-            if idx in want:
-                ok, frame = self.cap.retrieve()
-                if not ok:
-                    break
-                for t in want[idx]:
-                    yield t, frame
-            idx += 1
+        for idx, frame in self._sequence(min(want), want.__contains__, max(want)):
+            for t in want[idx]:
+                yield t, frame
 
     @contextmanager
     def prefetched_frames(self, t0: float = 0.0, t1: float | None = None, step: int = 1):

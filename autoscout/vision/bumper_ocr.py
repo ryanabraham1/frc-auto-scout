@@ -320,6 +320,29 @@ class BumperReader:
         return out
 
 
+    def view_scores(self, items: list[tuple[np.ndarray, tuple]], teams: list[int]) -> np.ndarray:
+        """(n_items, n_teams): each team's log probability in its best window of each robot; NaN with no window."""
+        wins, owner = [], []
+        for k, (frame, box) in enumerate(items):
+            ws = bumper_windows(frame, box)
+            wins += ws
+            owner += [k] * len(ws)
+        out = np.full((len(items), len(teams)), np.nan)
+        if wins:
+            scores, _ = self.score(wins, [str(t) for t in teams])
+            owner = np.array(owner)
+            for k in set(owner.tolist()):
+                out[k] = scores[owner == k].max(0)
+        return out
+
+
 @functools.lru_cache(maxsize=1)
-def reader() -> BumperReader:
+def reader():
+    """The bumper reader in use: the small network (small_reader), which reads more bumpers in a fraction of the
+    time. AUTOSCOUT_BUMPER_READER=parseq, or missing weights, gives PARSeq."""
+    from . import small_reader
+
+    if os.environ.get("AUTOSCOUT_BUMPER_READER", "small") != "parseq" and small_reader.available():
+        small_reader.model()  # loaded here, once, before two threads ask for it
+        return small_reader.SmallReader()
     return BumperReader()

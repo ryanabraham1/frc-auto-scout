@@ -14,8 +14,6 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
-from .bumper_ocr import bumper_windows
-
 MIN_OBS = 15  # shorter tracklets have too few distinct views
 VIEWS = 10  # largest views scored per tracklet
 VIEW_GAP = 0.2  # s between views, so they are not near-copies of one frame
@@ -41,36 +39,30 @@ def best_views(tr, n: int = VIEWS) -> list:
     return out
 
 
-def _windows(frame: np.ndarray, box) -> list[np.ndarray]:
-    """The live reader's windows, cut from an enlarged crop around the box."""
+def _enlarged(frame: np.ndarray, box):
+    """(picture, box): the box's surroundings enlarged before the reader cuts its strip or windows from them."""
     x0, y0, x1, y1 = [int(v) for v in box]
     pad = 12
     ya, xa = max(y0 - pad, 0), max(x0 - pad, 0)
     crop = frame[ya:y1 + pad + 8, xa:x1 + pad]
     if not crop.size:
-        return []
+        return None
     big = cv2.resize(crop, None, fx=SCALE, fy=SCALE, interpolation=cv2.INTER_LANCZOS4)
-    return bumper_windows(big, ((x0 - xa) * SCALE, (y0 - ya) * SCALE, (x1 - xa) * SCALE, (y1 - ya) * SCALE))
+    return big, ((x0 - xa) * SCALE, (y0 - ya) * SCALE, (x1 - xa) * SCALE, (y1 - ya) * SCALE)
 
 
 def fused_scores(frames: list, teams: list[int], reader, legible: dict | None = None) -> dict[int, float]:
     """{team: evidence} over [(frame, box)]: each frame adds each team's best window relative to the
     teams' mean, clipped. `legible` is filled with {team: views that show its number}."""
-    wins, owner = [], []
-    for k, (frame, box) in enumerate(frames):
-        ws = _windows(frame, box)
-        wins += ws
-        owner += [k] * len(ws)
+    items = [e for f, b in frames if (e := _enlarged(f, b)) is not None]
     total = np.zeros(len(teams))
-    if wins:
-        scores, _ = reader.score(wins, [str(t) for t in teams])
-        owner = np.array(owner)
-        for k in sorted(set(owner.tolist())):
-            best = scores[owner == k].max(0)
-            total += np.clip(best - best.mean(), -FRAME_CLIP, FRAME_CLIP)
-            if legible is not None:
-                for t, b in zip(teams, best):
-                    legible[t] = legible.get(t, 0) + int(np.exp(b / len(str(t))) >= LEGIBLE_P)
+    for best in reader.view_scores(items, teams) if items else ():
+        if np.isnan(best).any():
+            continue
+        total += np.clip(best - best.mean(), -FRAME_CLIP, FRAME_CLIP)
+        if legible is not None:
+            for t, b in zip(teams, best):
+                legible[t] = legible.get(t, 0) + int(np.exp(b / len(str(t))) >= LEGIBLE_P)
     return {t: float(v) for t, v in zip(teams, total)}
 
 
