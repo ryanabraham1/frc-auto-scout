@@ -552,9 +552,12 @@ def event_camera_path(event_key: str):
 
 
 @lru_cache(maxsize=None)
+def _read(path):
+    return json.loads(path.read_text()) if path.exists() else None
+
+
 def _event_file(event_key: str):
-    p = event_camera_path(event_key)
-    return json.loads(p.read_text()) if p.exists() else None
+    return _read(event_camera_path(event_key))  # by its path: the folder can be another one (tests)
 
 
 def load_event_camera(event_key: str, view: str = "wide") -> Camera | None:

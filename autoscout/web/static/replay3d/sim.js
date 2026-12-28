@@ -288,36 +288,36 @@ function markGaps(T, fps) {
 // HOW SOLID A ROBOT IS DRAWN (display only: the not-seen rule, the card's wording and the simulation do not use it).
 // Worked out once from the whole track, so a moment looks the same however the timeline gets there, and eased, so that
 // nothing pops. Three values per frame:
-//   sol   0..1, the model's opacity: 1 seen or estimated for up to SHOW_SHORT_S, SHOW_EST on a longer estimate, SHOW_NS
-//         not seen; averaged over about SHOW_EASE_S. Seen again for less than SHOW_BRIEF_S between two not-seen runs: it
-//         stays a ghost (at the seen positions)
-//   gho   0..1, how much it is a ghost (dashed outline, no carried balls), eased the same way
+//   sol   0..1, the model's opacity: 1 seen, or estimated for up to SHOW_SHORT_S (too short to show: it would flicker),
+//         SHOW_EST on a longer estimate, SHOW_NS not known; averaged over about SHOW_EASE_S
+//   gho   0..1, how much it is a ghost: grey, a dashed outline, no carried balls. autoscout: on a longer estimate too,
+//         as no camera sees it then either. Seen again for less than SHOW_BRIEF_S in between, it stays one
 //   vis   0..1, multiplies everything: down to 0 at the old spot and up from 0 at the new one where a robot that was not
 //         seen comes back more than SHOW_JUMP_M away
-export const SHOW_EASE_S = 0.3, SHOW_SHORT_S = 0.5, SHOW_BRIEF_S = 0.4, SHOW_JUMP_M = 0.12, SHOW_EST = 0.42, SHOW_NS = 0.3;
+export const SHOW_EASE_S = 0.3, SHOW_SHORT_S = 0.5, SHOW_BRIEF_S = 0.4, SHOW_JUMP_M = 0.12, SHOW_EST = 0.5, SHOW_NS = 0.36;
 export function markShown(T, fps) {
   const n = T.n, sol = new Float32Array(n).fill(1), gho = new Float32Array(n), vis = new Float32Array(n).fill(1);
   T.sol = sol; T.gho = gho; T.vis = vis;
   if (!T.ns) return T;
-  const kind = new Uint8Array(n);                                   // 0 solid, 1 estimated, 2 not seen
+  const kind = new Uint8Array(n), unseen = (i) => T.est[i] || T.ns[i];   // 0 solid, 1 estimated, 2 not known
   for (let i = 0; i < n;) {
     let j = i;
-    while (j < n && T.est[j] === T.est[i] && T.ns[j] === T.ns[i]) j++;
-    if (T.ns[i]) kind.fill(2, i, j); else if (T.est[i] && j - i > SHOW_SHORT_S * fps) kind.fill(1, i, j);
+    while (j < n && !!unseen(j) === !!unseen(i)) j++;
+    if (unseen(i) && (j - i > SHOW_SHORT_S * fps || T.ns[i] || T.ns[j - 1])) for (let k = i; k < j; k++) kind[k] = T.ns[k] ? 2 : 1;
     i = j;
   }
-  for (let i = 0; i < n;) {                                         // brief sightings between two not-seen runs
-    if (kind[i] === 2) { i++; continue; }
+  for (let i = 0; i < n;) {                                         // brief sightings between two unseen runs
+    if (kind[i]) { i++; continue; }
     let j = i;
-    while (j < n && kind[j] !== 2) j++;
-    if (i > 0 && j < n && j - i < SHOW_BRIEF_S * fps) kind.fill(2, i, j);
+    while (j < n && !kind[j]) j++;
+    if (i > 0 && j < n && j - i < SHOW_BRIEF_S * fps) kind.fill(Math.min(kind[i - 1], kind[j]), i, j);
     i = j;
   }
   const h = Math.max(1, Math.round((SHOW_EASE_S * fps) / 2)), lev = [1, SHOW_EST, SHOW_NS];
   let a = 0, g = 0, lo = 0, hi = -1;                                // a running mean over i - h .. i + h
   for (let i = 0; i < n; i++) {
-    while (hi < Math.min(n - 1, i + h)) { hi++; a += lev[kind[hi]]; g += kind[hi] === 2 ? 1 : 0; }
-    while (lo < i - h) { a -= lev[kind[lo]]; g -= kind[lo] === 2 ? 1 : 0; lo++; }
+    while (hi < Math.min(n - 1, i + h)) { hi++; a += lev[kind[hi]]; g += kind[hi] ? 1 : 0; }
+    while (lo < i - h) { a -= lev[kind[lo]]; g -= kind[lo] ? 1 : 0; lo++; }
     const m = hi - lo + 1;
     sol[i] = Math.min(1, a / m); gho[i] = Math.min(1, Math.max(0, g / m));
   }
@@ -588,7 +588,9 @@ function headingQuarters(E) {
 // Puts the measured headings into head (per frame, unwrapped, the guess): between two neighbouring entries the short way
 // round, lightly smoothed. Where nothing is measured the guess stays; it is only turned to meet the measured angle, over
 // HEAD_EASE_S at each edge. Returns per frame 1 angle and front measured, 2 the angle only, 0 guessed
-export const HEAD_EASE_S = 0.5;
+// autoscout: the way it was turned at one edge goes over into that at the other through a gap of up to HEAD_JOIN_S. Back to
+// the guess and out again would turn a robot that stands still, or backs up, right round and back
+export const HEAD_EASE_S = 0.5, HEAD_JOIN_S = 8;
 function measureHeading(T, head, f0, fps) {
   const E = T.he, n = T.n, off = E.f0 - f0, quarter = headingQuarters(E), hm = new Uint8Array(n), H = 3;
   const runs = [];                                                   // [first frame, last frame] of unbroken entries
@@ -617,7 +619,7 @@ function measureHeading(T, head, f0, fps) {
   }
   for (let r = 0; r <= runs.length; r++) {                           // the gaps: before the first run, between runs, after the last
     const p = r ? runs[r - 1][1] : -1, q = r < runs.length ? runs[r][0] : n;
-    const L = p >= 0 ? wrap(corr[p]) : 0, R = q < n ? wrap(corr[q]) : 0, both = p >= 0 && q < n && q - p <= 2 * F;
+    const L = p >= 0 ? wrap(corr[p]) : 0, R = q < n ? wrap(corr[q]) : 0, both = p >= 0 && q < n && q - p <= HEAD_JOIN_S * fps;
     for (let i = p + 1; i < q; i++) {
       corr[i] = both ? L + wrap(R - L) * smooth((i - p) / (q - p))
         : (p >= 0 && i - p < F ? L * smooth(1 - (i - p) / F) : 0) + (q < n && q - i < F ? R * smooth(1 - (q - i) / F) : 0);

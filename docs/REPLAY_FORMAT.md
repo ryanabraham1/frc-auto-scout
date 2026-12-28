@@ -47,7 +47,10 @@ WPILib blue frame (x from the blue wall, y from blue's right). A slot is `R1`-`R
 | `video` | `{id, start_s}`: the match video, and where in it AUTO starts. `id` is null when a clip of the stream was analyzed instead of TBA's video: `start_s` is then a time in that clip |
 | `red_on_right` | the broadcast camera has red on its right; null when not known (blue left is assumed) |
 | `field` | `[length, width]` in meters |
-| `final`, `score` | `{red, blue}`; `[[t, red, blue], ...]` at each change, as the broadcast showed it |
+| `final`, `score` | `{red, blue}`; `[[t, red, blue], ...]` at each change, on the video frame the broadcast showed it |
+| `ticks` | `[[t, seconds shown], ...]`: every tick of the broadcast's match clock. Its clock runs up to two seconds uneven against the video, so the viewer takes the clock, the period and the shift from these. Empty when not read: they are then worked out from `clock` |
+| `camera` | the event's solved wide camera (below), or null: the "Broadcast" view is then a made-up one |
+| `headings` | `{hz, robots: {slot: {k0, deg, sure}}}`, only when measured. Entry i is at `(k0 + i) / hz` s. `deg`: 0 along +x, 90 along +y, null where not measured. `sure`, a letter each: `f` angle and front, `a` the angle, the front is a guess, `u` a guess, `-` none |
 | `robots` | `[{slot, team, alliance, sure, numbers, endgame?, seen, low?}]`. `sure`: the identity's confidence is 0.8 or more. `numbers`: `[[label, value], ...]` for the robot's card. `seen`: share of the match a camera saw it. `low`: it drove under a TRENCH |
 | `paths` | `{hz, robots: {slot: {seen, est}}}`, both `[[first sample, [x, y, x, y, ...]], ...]`. `seen`: a camera saw it. `est`: a link of up to 8 s between two sightings (`paths.py`) |
 
@@ -65,16 +68,47 @@ WPILib blue frame (x from the blue wall, y from blue's right). A slot is `R1`-`R
 |---|---|
 | `pieces` | `[[t, kind, alliance, slot or null, branch or null, seen], ...]`. `kind`: `L1`-`L4`, `net`, `processor`. `branch`: `A`-`L` from the official field map. `seen`: 1 when a camera saw it land at that moment, 0 when the time comes from the score |
 
+### Where these come from
+
+`autoscout/replay.py` writes them into the envelope as `match.replay`: `score`, `clock` (here `ticks`), `camera`,
+`headings` (by team, `frc254`), `red_on_right`, `own_clip`. The clock and score are read on every frame of the match
+(`boardsteps.py`, kept in a result as `scoreboard_steps`); for results from before that they come from the readings twice
+a second and are right to about a quarter of a second for the clock and half a second for the score.
+
+### The camera
+
+| Key | |
+|---|---|
+| `at` | where it is, in meters (x, y, z up) |
+| `right`, `down`, `forward` | its axes in the field's |
+| `tan` | `[left, up, right, down]`: how far the wide shot reaches from the line of sight, as tangents, once its lens is straightened. Down is positive, so `up` is negative. This is all the viewer needs |
+| `lens`, `view`, `frame` | the real lens (`f`, `cx`, `cy`, `aspect` and `fish`, `div` or `k1`, as in `vision/camera3d.py`), the wide shot's rectangle and the frame's size, in pixels |
+
+The match's own framing shift (`cam3d_shift`) is in it. The "Broadcast" view (`broadcastView()` in `replay-data.js`) is at
+the same place with the same line of sight and roll, and shows all of the wide shot. The lens is not centred on the picture,
+so the projection is off-axis (`OrbitCam.shift`).
+
+### Checking it against the video
+
+```
+python scripts/replay_video.py <match> --video match.mp4 -o out.mp4              # broadcast above, replay below, with sound
+python scripts/replay_video.py <match> --video match.mp4 --overlay 12 40 90 -o overlays/
+```
+
+An overlay shows the robots and the field of the replay drawn over the straightened broadcast frame. It is the way to judge
+a camera, the field drawing and the tracking: a robot that is right covers the real one.
+
 ## What is measured, inferred and simulated
 
 The replay's own "About this view" panel says the same in fewer words.
 
 - **Measured.** Robot positions (solid), 2026 launches, 2025 branches (official) and landing moments,
-  the score, the clock.
-- **Estimated.** Links between two sightings (faded). Where a robot was not seen it stays as a ghost
-  in a dashed outline at its last sighting, and fades out and in instead of travelling. Before its
-  first sighting it is not drawn.
-- **Inferred.** Headings: along the way a robot drives, or toward what it scores on. Which 2026 shots
+  the score, the clock, headings where the result has them.
+- **Not seen.** While no camera sees a robot it is grey and see-through in a dashed outline. If it was seen
+  again within 8 s it moves along the estimated link (`est`), else it stays at its last sighting and fades out
+  and in instead of travelling. A link of half a second or less is drawn as seen: it would only flicker.
+  Before its first sighting a robot is not drawn.
+- **Inferred.** Headings that were not measured: along the way a robot drives, or toward what it scores on. Which 2026 shots
   missed. 2025 landing times without a sighting (dashed label). A coral whose branch is not known is
   counted and labelled "branch ?", not placed.
 - **Simulated.** All 2026 fuel except launch times and counts: 504 pieces rolling, being picked up and

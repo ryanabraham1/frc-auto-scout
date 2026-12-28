@@ -20,6 +20,7 @@ export class OrbitCam {
     this.camera = camera; this.el = el; this.bounds = bounds; this.signal = signal;
     this.target = new THREE.Vector3(8, 4, 0);
     this.radius = 15; this.az = Math.PI / 2; this.pol = 0.9; this.roll = 0;
+    this.shift = [0, 0];       // autoscout: a lens not centred on the picture, see _lens()
     this.minR = 1.2; this.maxR = 45; this.minPol = 0.001; this.maxPol = 1.48;
     this.anim = null; this.follow = null; this.onUser = null;
     this.touchScroll = null;   // () => boolean, set by the replay
@@ -138,15 +139,21 @@ export class OrbitCam {
     this.target.x = THREE.MathUtils.clamp(this.target.x, b[0], b[1]);
     this.target.y = THREE.MathUtils.clamp(this.target.y, b[2], b[3]);
   }
-  // animate to a view {target:[x,y,z], radius, az, pol, fov?, roll?}; fov (the vertical lens angle in degrees) animates
+  // autoscout: the picture is moved over the line of sight by parts of its width (right) and height (down)
+  _lens() {
+    const [x, y] = this.shift;
+    this.camera.view = x || y ? { enabled: true, fullWidth: 1, fullHeight: 1, offsetX: x, offsetY: y, width: 1, height: 1 } : null;
+    this.camera.updateProjectionMatrix();
+  }
+  // animate to a view {target:[x,y,z], radius, az, pol, fov?, roll?, shift?}; fov (the vertical lens angle in degrees) animates
   // with it when given, else the lens stays as it is; roll (radians, see update()) goes to 0 when not given. dur 0: there
   // at once
   goTo(v, dur = 0.9) {
-    const from = { t: this.target.clone(), r: this.radius, az: this.az, pol: this.pol, fov: this.camera.fov, roll: this.roll };
+    const from = { t: this.target.clone(), r: this.radius, az: this.az, pol: this.pol, fov: this.camera.fov, roll: this.roll, shift: [...this.shift] };
     let daz = v.az - this.az;
     daz = Math.atan2(Math.sin(daz), Math.cos(daz));
     const fov = Number.isFinite(v.fov) ? v.fov : this.camera.fov;
-    this.anim = { from, to: { t: new THREE.Vector3(...v.target), r: v.radius, az: this.az + daz, pol: v.pol, fov, roll: v.roll || 0 }, t: 0, dur };
+    this.anim = { from, to: { t: new THREE.Vector3(...v.target), r: v.radius, az: this.az + daz, pol: v.pol, fov, roll: v.roll || 0, shift: v.shift || [0, 0] }, t: 0, dur };
     if (!dur) this.update(0);
   }
   setFollow(getPoint) {
@@ -171,7 +178,11 @@ export class OrbitCam {
       this.az = a.from.az + (a.to.az - a.from.az) * e;
       this.pol = a.from.pol + (a.to.pol - a.from.pol) * e;
       this.roll = a.from.roll + (a.to.roll - a.from.roll) * e;
-      if (a.to.fov !== a.from.fov) { this.camera.fov = a.from.fov + (a.to.fov - a.from.fov) * e; this.camera.updateProjectionMatrix(); }
+      if (a.to.fov !== a.from.fov || a.to.fov !== this.camera.fov || a.to.shift.some((q, i) => q !== this.shift[i])) {
+        this.camera.fov = a.from.fov + (a.to.fov - a.from.fov) * e;
+        this.shift = a.to.shift.map((q, i) => a.from.shift[i] + (q - a.from.shift[i]) * e);
+        this._lens();
+      }
       if (u >= 1) this.anim = null;
     } else if (this.follow) {
       const p = this.follow();

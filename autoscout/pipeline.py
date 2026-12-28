@@ -18,6 +18,7 @@ import numpy as np
 import yaml
 
 from . import config, games, interlace, ocr, overlay
+from .boardsteps import BoardSteps
 from .games.base import add_calibrated_closeup_evidence, add_closeup_evidence
 from .field import Calibration, MoveWatch, align_to_reference, view_similarity
 from .tba import TBA, MatchInfo
@@ -477,11 +478,13 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     n_frames = n_cut = 0
     finish_stage("model_and_tracking_setup")
     robots_at = lambda k: k % robot_every < launch_step  # noqa: E731  frame numbers since t0
+    board = BoardSteps(layout)
     # Robots and their numbers are read from the unwoven picture. FUEL is followed from frame to frame in the
     # picture as it is: a few unwoven frames among the others would look like movement.
     with video.prefetched_frames(t0, t1, step=launch_step, clean=robots_at) as frames:
         for i, (t, raw, frame) in enumerate(frames):
             n_frames += 1
+            board.see(t, raw)
             prog.update("frames", (t - t0) / max(t1 - t0, 1), f"tracking robots and game pieces ({t - t0:.0f}/{t1 - t0:.0f} s of match)")
             if i % max(1, int(round(0.5 * fps / launch_step))) == 0:
                 cut = view_similarity(frame, own_ref, cal.view) < 0.45
@@ -654,7 +657,7 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
         # A clip of the stream was analyzed although TBA has a video: the clock is the clip's, not that video's.
         **({"own_clip": True} if m.videos and not Path(video_path).name.startswith(m.videos[0].split("?")[0]) else {}),
         "video_offset": round(clock.start_vt, 2), "clock": clock.to_dict(),
-        "timeline": tl.to_dict(), "identity": {k: v for k, v in ctx.identity.items()},
+        "timeline": tl.to_dict(), "scoreboard_steps": board.finish(tl), "identity": {k: v for k, v in ctx.identity.items()},
         "identity_conf": ctx.identity_conf, "identity_notes": solved.notes[-30:],
         **_track_fields(tracks),
         "launches": {k: [dict(l.to_dict(), pts=[[round(a, 3), round(b, 1), round(c, 1)] for a, b, c in l.pts])

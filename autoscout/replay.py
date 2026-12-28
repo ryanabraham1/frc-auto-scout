@@ -7,26 +7,38 @@ of TBA's video. All are optional: the replay does without for results exported b
 """
 from __future__ import annotations
 
+import numpy as np
+
+from .boardsteps import coarse_ticks, saved_timeline
+
 PRE_S, POST_S = 1.0, 4.0  # score readings kept either side of the match: later ones are another match or a recap
 
 
-def _score_steps(result: dict) -> list[list]:
-    """[[seconds from AUTO start, red, blue], ...]: the broadcast score each time it changed."""
+def _board(result: dict) -> dict:
+    """What the broadcast's scoreboard showed, in seconds from AUTO start, each time it changed:
+    `score` [[t, red, blue], ...] and `clock` [[t, seconds shown], ...] (boardsteps.py)."""
     line, clock = result.get("timeline") or {}, result.get("clock") or {}
     ts, reds, blues = line.get("t") or [], line.get("red") or [], line.get("blue") or []
-    if not (len(ts) == len(reds) == len(blues)) or not {"auto_end_vt", "auto_len", "teleop_end_vt"} <= clock.keys():
-        return []
-    start = clock["auto_end_vt"] - clock["auto_len"]
-    rows = [(t - start, r, b) for t, r, b in zip(ts, reds, blues)
-            if start - PRE_S <= t <= clock["teleop_end_vt"] + POST_S and r is not None and b is not None]
-    steps: list[list] = []
-    for i, (t, r, b) in enumerate(rows):
+    if not ts or not (len(ts) == len(reds) == len(blues)) or not {"auto_end_vt", "auto_len", "teleop_end_vt"} <= clock.keys():
+        return {}
+    start, stop = clock["auto_end_vt"] - clock["auto_len"], clock["teleop_end_vt"] + POST_S
+    out: dict = {}
+    if steps := result.get("scoreboard_steps"):
+        rows = [(t, r, b) for t, r, b in steps.get("score") or [] if start - PRE_S <= t <= stop]
+        out["clock"] = steps.get("clock") or []
+    else:
+        rows = [(t, r, b) for t, r, b in zip(ts, reds, blues) if start - PRE_S <= t <= stop and r is not None and b is not None]
         # a score shown for one reading only, with the same one before and after it, is a misread digit
-        if 0 < i < len(rows) - 1 and rows[i - 1][1:] == rows[i + 1][1:] != (r, b):
-            continue
-        if not steps or steps[-1][1:] != [r, b]:
-            steps.append([round(t, 1), int(r), int(b)])
-    return steps
+        rows = [q for i, q in enumerate(rows) if not (0 < i < len(rows) - 1 and rows[i - 1][1:] == rows[i + 1][1:] != q[1:])]
+        # read twice a second: it changed somewhere between two readings
+        rows = [((rows[i - 1][0] + q[0]) / 2 if i and q[0] - rows[i - 1][0] <= 1 else q[0], *q[1:]) for i, q in enumerate(rows)]
+        timeline = saved_timeline(result)
+        out["clock"] = coarse_ticks(timeline) if timeline is not None else []
+    score: list[list] = []
+    for t, r, b in rows:
+        if not score or score[-1][1:] != [r, b]:
+            score.append([round(t - start, 2), int(r), int(b)])
+    return {k: v for k, v in (("score", score), ("clock", [[round(t - start, 2), v] for t, v in out["clock"]])) if v}
 
 
 def _red_on_right(result: dict) -> bool | None:
@@ -39,10 +51,52 @@ def _red_on_right(result: dict) -> bool | None:
     return None
 
 
+def wide_camera(result: dict):
+    """(camera3d.Camera, the wide shot's rectangle in its picture, `tan`) as they stood for this match, or None where
+    the event's camera is not solved. The replay films from the same place with a lens that does not bend, so `tan` is
+    what matters to it: how far left, up, right and down (tangents from the line of sight; down is positive) the wide
+    shot reaches once its lens is straightened."""
+    try:
+        from .field import Calibration
+        from .vision import camera3d
+
+        event = result.get("event_key", "")
+        cam, cal = camera3d.load_event_camera(event), Calibration.load(event)
+    except Exception:  # no camera, or one that cannot be read: the replay has its own view
+        return None
+    if cam is None or cal is None:
+        return None
+    dx, dy, tags = (*(result.get("cam3d_shift") or ()), 0, 0, 0)[:3]
+    if tags:  # this match's picture sits a little beside the one the camera was solved on
+        cam = cam.shifted(dx, dy)
+    sx, sy = cam.size[0] / cal.frame_size[0], cam.size[1] / cal.frame_size[1]
+    x, y, w, h = (v * k for v, k in zip(cal.view, (sx, sy, sx, sy)))
+    # the largest upright rectangle of the straightened picture with no empty corner
+    u, o = np.linspace(0, 1, 21), np.zeros(21)
+    edge = lambda ax, ay: cam.straight(np.c_[x + ax * w, y + ay * h])  # noqa: E731
+    tan = [edge(o, u)[:, 0].max(), edge(u, o)[:, 1].max(), edge(o + 1, u)[:, 0].min(), edge(u, o + 1)[:, 1].min()]
+    if not (np.isfinite(tan).all() and tan[2] - tan[0] > 0.05 and tan[3] - tan[1] > 0.02):
+        return None
+    return cam, (x, y, w, h), tan
+
+
+def _camera(result: dict) -> dict | None:
+    if (found := wide_camera(result)) is None:
+        return None
+    cam, view, tan = found
+    lens = {"f": cam.f, "cx": cam.cx, "cy": cam.cy, "aspect": cam.aspect}
+    lens |= {"fish": list(cam.fish)} if cam.fish else {"div": cam.div} if cam.div else {"k1": cam.k1}
+    fine = lambda v: [round(float(a), 5) for a in np.ravel(v)]  # noqa: E731
+    return {"at": fine(cam.centre), "right": fine(cam.R[0]), "down": fine(cam.R[1]), "forward": fine(cam.R[2]),
+            "tan": fine(tan), "lens": {k: fine(v) if isinstance(v, list) else round(float(v), 5) for k, v in lens.items()},
+            "view": [round(v) for v in view], "frame": list(cam.size)}
+
+
 def replay_extras(result: dict) -> dict:
     out: dict = {}
-    if steps := _score_steps(result):
-        out["score"] = steps
+    if camera := _camera(result):
+        out["camera"] = camera
+    out |= _board(result)
     if (side := _red_on_right(result)) is not None:
         out["red_on_right"] = side
     if result.get("own_clip"):
