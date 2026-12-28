@@ -132,6 +132,11 @@ Times are seconds from the start of AUTO. A run is `[first sample, [x, y, x, y, 
 at `k / hz` seconds, and positions are centimeters from the blue wall (x) and blue's right (y). Runs
 hold only positions a camera saw; between runs the robot was hidden, and `seen` says how much was not.
 
+`match.replay` is what the 3D replay needs beyond that (`autoscout/replay.py`), and is absent in results
+exported before it existed: `score`, `[[seconds, red, blue], ...]`, the broadcast score each time it
+changed, and `red_on_right`, which way round the camera sees the field. `docs/REPLAY_FORMAT.md` describes
+the replay and the JSON it is made from.
+
 This is an abbreviated example. Actual output preserves all season metrics in `teams`,
 official/alliance summaries (including unattributed fuel), identity confidence/notes,
 timestamped events, video reference, clock, and available processing metadata. Large raw

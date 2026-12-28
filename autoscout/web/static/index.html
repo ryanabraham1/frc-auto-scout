@@ -75,6 +75,10 @@ main { padding: 28px 36px 64px; max-width: 1360px; width: 100%; min-width: 0; }
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }
 .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
 .grid > .card { margin: 0; }
+.watch { display: grid; gap: 16px; margin-bottom: 16px; }
+.watch.both { grid-template-columns: repeat(auto-fit, minmax(min(100%, 480px), 1fr)); align-items: start; }
+.replay { aspect-ratio: 16 / 9; min-height: 300px; width: 100%; border-radius: var(--radius); overflow: hidden; background: var(--surface-2); display: grid; }
+.replay > span { place-self: center; padding: 16px; }
 .cols-2 { display: grid; gap: 16px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .kpis { display: grid; gap: 16px; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 16px; }
 .kpi { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; box-shadow: var(--shadow); }
@@ -449,6 +453,29 @@ function timelineSVG(tl, clock) {
     <text x="${P}" y="${Hh - 6}" font-size="10" fill="var(--muted)">score read from the broadcast overlay</text></svg>`;
 }
 
+// The 3D replay (replay3d/): one at a time, gone when another page is drawn. With an annotated video whose times are
+// known (offset: seconds of the match video before it starts) that video is its clock; else it plays by itself.
+let closeReplay = () => {};
+async function openReplay(mk, offset) {
+  closeReplay();
+  const box = $('#replay'), video = offset == null ? null : $('#av');
+  let handle = null, stop = null, gone = false;
+  const watch = new MutationObserver(() => { if (!box.isConnected) closeReplay(); });
+  closeReplay = () => { gone = true; watch.disconnect(); stop?.(); handle?.destroy(); closeReplay = () => {}; };
+  watch.observe(app, {childList: true});
+  try {
+    const [V, m] = await Promise.all([import('/replay3d/viewer.js'), api(`/api/match/${mk}/replay`)]);
+    if (gone) return;
+    const R = V.toReplay(m);
+    if (!R) { box.innerHTML = '<span class="muted small">No robot paths were kept for this match, so there is no replay.</span>'; return; }
+    box.innerHTML = '';
+    const shift = video ? offset - R.video.start_s : 0;
+    handle = await V.mountReplay(box, {replay: R, autoplay: false, time: 0, ...(video ? {clock: 'host', ...V.videoControls(video, s => s - shift)} : {})});
+    if (gone) { handle.destroy(); return; }
+    if (video) stop = V.followVideo(handle, video, v => v + shift);
+  } catch (e) { if (!gone) box.innerHTML = `<span class="muted small">The 3D replay could not be opened: ${esc(e.message)}</span>`; }
+}
+
 async function viewMatch(mk) {
   const r = await api(`/api/match/${mk}`);
   const defs = r.metric_defs;
@@ -474,7 +501,7 @@ async function viewMatch(mk) {
   app.innerHTML = head(esc(r.label), teamsInline(r.red, r.blue),
     `${av && av.downloadable ? `<a class="btn" href="/api/annotated/${mk}_annotated.mp4?download=1" download>Download video</a>` : ''}<a class="btn" href="#/review/${mk}">Review credit</a><a class="btn" href="#/robots/${mk}">Who is this?</a><a class="btn" target="_blank" href="https://www.youtube.com/watch?v=${r.video}">YouTube</a>${av ? '' : `<button class="primary" data-render="${mk}">Render annotated video</button>`}`,
     `<a href="#/events">Events</a> / <a href="#/event/${r.event_key}">${esc(r.event_key)}</a> / ${esc(mk)}`) +
-  `${av ? `<div class="player" style="margin-bottom:16px"><video id="av" controls preload="metadata" src="/api/match/${mk}/video.mp4"></video></div>` : ''}
+  `<div class="watch${av ? ' both' : ''}">${av ? `<div class="player"><video id="av" controls preload="metadata" src="/api/match/${mk}/video.mp4"></video></div>` : ''}<div id="replay" class="replay"><span class="muted small">Loading the 3D replay…</span></div></div>
   <div class="card"><div class="card-head"><h2>Score over time</h2><div class="legend"><span><i style="background:var(--red)"></i>red</span><span><i style="background:var(--blue)"></i>blue</span></div></div>${timelineSVG(r.timeline, r.clock)}</div>
   <div class="cols-2">${allianceTable('red')}${allianceTable('blue')}</div>
   <div class="card"><div class="card-head"><h2>Robot identity</h2><button id="ov">Save identity</button></div>
@@ -487,6 +514,7 @@ async function viewMatch(mk) {
   document.querySelectorAll('[data-seek]').forEach(a => a.onclick = () => { const v = $('#av');
     v.currentTime = Math.max(0, +a.dataset.seek - av.offset - 2); v.play(); v.scrollIntoView({behavior: 'smooth', block: 'center'}); });
   wireVideoButtons(app);
+  openReplay(mk, seekable ? av.offset : null);
   $('#ov').onclick = async () => { const body = {}; document.querySelectorAll('select[data-slot]').forEach(s => body[s.dataset.slot] = +s.value);
     await api(`/api/override/${mk}`, {method: 'POST', headers: H, body: JSON.stringify(body)}); notify('Identity saved; stats recomputed.'); viewMatch(mk); };
 }

@@ -44,6 +44,9 @@ goal entry to its ball count, and pairs 2025 algae launches with individual net 
 [tracking validation and diagnostic videos](docs/TRACKING_ACCURACY_20261104.md) for measured results
 and the remaining real-footage validation gap.
 
+**3D replay.** A match page shows the match in 3D next to the annotated video, in step with it: robots where the cameras
+saw them, fuel or coral, score and clock. What is measured and what is simulated: [docs/REPLAY_FORMAT.md](docs/REPLAY_FORMAT.md).
+
 **Measuring who scored.** The dashboard's **Review credit** page shows a short clip of each credited action
 and asks a person which robot did it, without showing the system's answer. `autoscout review-eval` scores saved
 results against those labels. This is the main accuracy measure for attribution; see
