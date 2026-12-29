@@ -61,6 +61,9 @@ APP_WEIGHT = 4.0  # cost scale of appearance evidence for a long tracklet
 STEADY_STEP, STEADY_GAP_S = 0.35, 0.45
 # How a close-up's bumper read is kept off the partner of the robot it was read on (add_calibrated_reads)
 READS_JOINT, READS_STEADY = True, True
+# A number read in a close-up where no tracklet stands is that robot, seen there: READS_FOUND makes it one of its own
+# from two reads on, each within FOUND_GAP_S of the last.
+READS_FOUND, FOUND_GAP_S = True, 0.75
 MATCH_APP_MARGIN = 0.02  # similarity margin over the next teammate that counts as a confident match
 MATCH_APP_WEIGHT = 8.0
 NEAREST_GALLERY = os.getenv("AUTOSCOUT_NEAREST_GALLERY") == "1"
@@ -593,15 +596,19 @@ class RobotTracker:
         The robot that was read is often the one the wide shot has lost (people stand in front of it), and
         then the nearest tracklet is its partner's. Two things keep the read off the partner: the partner's
         own box in the same close-up, which fits that tracklet better, and the partner's own bumper, read in
-        the wide shot before and after while its box never left it (`_steady_as`)."""
+        the wide shot before and after while its box never left it (`_steady_as`). What is
+        left over is no less a robot: its number and its place are known, so it gets a tracklet from the
+        close-up (`_found`)."""
         if getattr(self, "calibrated_reads", False):
             return 0  # already in these tracklets' reads (saved tracklets re-labelled)
-        found = self._calibrated_reads(aux_boxes, cams, max_dist, margin, joint=READS_JOINT)
+        free: list = []
+        found = self._calibrated_reads(aux_boxes, cams, max_dist, margin, joint=READS_JOINT, free=free)
         direct = {tr.id: sorted((t, team) for t, team, v in tr.read_log if v >= 1.0) for tr, *_ in found}
         n = vetoed = 0
-        for tr, t, team, conf in found:
+        for tr, t, team, conf, sight in found:
             if READS_STEADY and self._steady_as(tr, direct[tr.id], t) not in (None, team):
                 vetoed += 1
+                free.append(sight)
                 continue
             v = weight * conf
             tr.reads[team] = tr.reads.get(team, 0.0) + v
@@ -610,11 +617,54 @@ class RobotTracker:
         self.calibrated_reads = self.partners_apart = True
         self.stats["calibrated_closeup_reads"] = n
         self.stats["calibrated_reads_vetoed"] = vetoed
+        self.stats["found_by_closeup"] = self._found(free, weight) if READS_FOUND else 0
         return n
 
-    def _calibrated_reads(self, aux_boxes, cams: dict, max_dist: float, margin: float, joint: bool = True) -> list:
-        """[(tracklet, t, team, conf)] of the close-up bumper reads that point at one tracklet. joint: a read
-        does not go to a tracklet that another robot of the same close-up picture stands nearer to."""
+    def _found(self, free: list, weight: float) -> int:
+        """Tracklets for robots only a close-up saw, from the reads no tracklet took: [(t, view, team, conf,
+        field point, box)]. Not where the team's own bumper is read in the wide shot at that time: then the
+        close-up has it in the wrong place. Returns the sightings used."""
+        named = {}
+        for tr in self.done + self.active:
+            teams = {team for _t, team, v in tr.read_log if v >= 1.0}
+            if len(teams) == 1:
+                named.setdefault(teams.pop(), []).append(tr)
+        runs: dict = {}
+        for t, view, team, conf, p, box in sorted(free, key=lambda r: r[0]):
+            if any(tr.t0 - 0.1 <= t <= tr.t1 + 0.1 for tr in named.get(team, [])) or not self.fm.in_field(p, CLOSEUP_MARGIN) \
+                    or self.fm.inside_solid(p):
+                continue
+            run = runs.setdefault((team, view), [[]])
+            if run[-1] and (t - run[-1][-1][0] > FOUND_GAP_S or np.hypot(p[0] - run[-1][-1][1][0], p[1] - run[-1][-1][1][1])
+                            > 0.6 + MAX_SPEED * (t - run[-1][-1][0])):
+                run.append([])
+            run[-1].append((t, p, box, conf))
+        n = 0
+        for (team, view), rs in runs.items():
+            for run in rs:
+                if len(run) < 2:
+                    continue
+                ts, xs, ys = [r[0] for r in run], [r[1][0] for r in run], [r[1][1] for r in run]
+                # at the wide shot's own times (close-ups are read less often): only then does it count as seen
+                at = self.times[bisect.bisect_left(self.times, ts[0] - 1e-6): bisect.bisect_right(self.times, ts[-1] + 1e-6)]
+                if not at:
+                    continue
+                tr = Tracklet(self._next)
+                self._next += 1
+                a = self.alliance_of[team]
+                tr.obs = [(t, float(x), float(y), tuple(round(float(v), 1) for v in min(run, key=lambda r: abs(r[0] - t))[2]), a, view)
+                          for t, x, y in zip(at, np.interp(at, ts, xs), np.interp(at, ts, ys))]
+                tr.read_log = [(t, team, weight * conf) for t, _p, _b, conf in run]
+                tr.reads = {team: sum(v for _t, _team, v in tr.read_log)}
+                self.done.append(tr)
+                n += len(run)
+        return n
+
+    def _calibrated_reads(self, aux_boxes, cams: dict, max_dist: float, margin: float, joint: bool = True,
+                          free: list | None = None) -> list:
+        """[(tracklet, t, team, conf, sighting)] of the close-up bumper reads that point at one tracklet. joint:
+        a read does not go to a tracklet that another robot of the same close-up picture stands nearer to.
+        free: gets the sightings (t, view, team, conf, field point, box) with no tracklet of their own near."""
         from .fusion import place
 
         trs = self.done + self.active
@@ -639,7 +689,12 @@ class RobotTracker:
                     continue
                 cand = sorted(((float(np.hypot(x - p[0], y - p[1])), tr) for x, y, tr in near
                                if tr.alliance_frac(a) >= 0.5), key=lambda c: c[0])
-                if not cand or cand[0][0] > max_dist or (len(cand) > 1 and cand[1][0] - cand[0][0] < margin):
+                sight = (t, view, team, r[8], p, r[2:6])
+                if not cand or cand[0][0] > max_dist:
+                    if free is not None:
+                        free.append(sight)
+                    continue
+                if len(cand) > 1 and cand[1][0] - cand[0][0] < margin:
                     continue
                 d, tr = cand[0]
                 if joint:
@@ -647,8 +702,10 @@ class RobotTracker:
                     if any(q is not None and other is not r and other[7] != team
                            and self.alliance_of.get(other[7], other[6]) == a and np.hypot(x - q[0], y - q[1]) < d
                            for other, q in zip(rows, spots)):
+                        if free is not None:
+                            free.append(sight)
                         continue
-                out.append((tr, t, team, r[8]))
+                out.append((tr, t, team, r[8], sight))
         return out
 
     @staticmethod
@@ -694,7 +751,7 @@ class RobotTracker:
                 owner[x.id] = [[x.id], len(x.obs)]
         self.done, self.active = whole, []
         given = {}
-        for tr, t, team, conf in self._calibrated_reads(aux_boxes, cams, 1.6, 0.8, joint=False):
+        for tr, t, team, conf, _s in self._calibrated_reads(aux_boxes, cams, 1.6, 0.8, joint=False):
             given.setdefault(tr.id, []).append((t, team, 1.2 * conf))
         info = {i: (ts, reads) for i, ts, reads, _e in pieces}
         for tr in whole:

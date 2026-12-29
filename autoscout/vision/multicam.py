@@ -44,6 +44,11 @@ GHOST_CONF = 0.03  # anything the detector makes of the empty field is no robot,
 GHOST_IOU = 0.35
 SAME_ACROSS = 0.9  # m across the ray: two cameras' sightings this close are one robot
 SAME_ALONG = 0.7  # m along the ray, plus range_slack
+# The same for a robot whose feet are hidden: placed by its width it is as good across and within 0.5 m along, and
+# HIDDEN_FOOT_SLACK in its range must not widen this. With the numbers above, a robot that people hid from the wide
+# shot was taken for its partner beside it in 27% of the looks where both had been read (2025casj), and dropped.
+SAME_HIDDEN = (0.7, 1.0)
+TWO_ROBOTS = 0.6  # m between two boxes of one close-up that are two robots, not one boxed twice
 
 
 def range_slack(rng: float) -> float:
@@ -69,14 +74,17 @@ class View:
     def robot(self, d: Det, wide_centre=None):
         """(field xy, range m) of a robot from its box (full-frame px): by the box's bottom, or by how wide it is
         when the robot's feet are hidden. None when the box doesn't show where it stands."""
-        x, y, w, h = self.rect
+        x, _y, w, _h = self.rect
         if self.cam is None or d.w < MIN_BOX_W:
             return None
-        if d.y1 >= y + h - EDGE or self._foot_covered(d):
+        if self.feet_hidden(d):
             if d.x0 <= x + EDGE or d.x1 >= x + w - EDGE:
                 return None  # cut off at the side too: its width says nothing
             return by_width(self.cam, d, wide_centre, MAX_RANGE)
         return near_edge(self.cam, d.foot, wide_centre, MAX_RANGE)
+
+    def feet_hidden(self, d: Det) -> bool:
+        return d.y1 >= self.rect[1] + self.rect[3] - EDGE or self._foot_covered(d)
 
     def _foot_covered(self, d: Det) -> bool:
         """Does the box end where a broadcast graphic (`covers`) begins, or behind it? Then its bottom is the
@@ -282,13 +290,35 @@ def _ghosts_as_aimed(saved, ref: camera3d.Camera, cam: camera3d.Camera, rect) ->
     return out
 
 
-def same_robot(p, q, cam_centre, rng: float) -> bool:
-    """Is close-up sighting p (at range rng from its camera) the robot another camera puts at q?"""
+def same_robot(p, q, cam_centre, rng: float, hidden: bool = False) -> bool:
+    """Is close-up sighting p (at range rng from its camera) the robot another camera puts at q? hidden: its
+    feet were not in the picture (placed `by_width`)."""
     u = (np.asarray(p, float) - cam_centre[:2]) / max(rng, 1e-6)
     d = np.asarray(q, float) - np.asarray(p, float)
     along = float(d @ u)
     across = float(abs(d[0] * u[1] - d[1] * u[0]))
+    if hidden:
+        return across <= SAME_HIDDEN[0] and abs(along) <= SAME_HIDDEN[1]
     return across <= SAME_ACROSS and abs(along) <= SAME_ALONG + range_slack(rng)
+
+
+def _twins(found: list[Det], wide: list[Det], wide_xy) -> dict[int, Det]:
+    """{id of a close-up box: the wide shot's box of the same robot}. A wide box is one robot, so of the robots
+    one close-up shows near it only the nearest is that one: another is a robot the wide shot missed."""
+    pairs = sorted(((float(np.hypot(*(np.asarray(d.field, float) - q))), i, j)
+                    for i, d in enumerate(found) for j, (w, q) in enumerate(zip(wide, wide_xy))
+                    if (not w.alliance or not d.alliance or w.alliance == d.alliance)
+                    and same_robot(d.field, q, d.cam_centre, d.range, d.feet_hidden)))
+    out: dict[int, Det] = {}
+    taken: dict[tuple, Det] = {}  # (close-up, wide box) -> the close-up's box of it
+    for _dist, i, j in pairs:
+        d = found[i]
+        if id(d) in out:
+            continue
+        other = taken.setdefault((d.view, j), d)
+        if other is d or np.hypot(*(np.asarray(d.field, float) - other.field)) < TWO_ROBOTS:
+            out[id(d)] = wide[j]
+    return out
 
 
 def closeup_sightings(views: list[View], dets: dict[str, list[Det]], wide: list[Det], wide_xy, wide_centre=None,
@@ -312,19 +342,17 @@ def closeup_sightings(views: list[View], dets: dict[str, list[Det]], wide: list[
             if got is None:
                 continue
             d.field, d.range, d.view, d.cam_centre = got[0], got[1], v.name, v.cam.centre
+            d.feet_hidden = v.feet_hidden(d)
             found.append(d)
     found.sort(key=lambda d: d.range)
     out: list[Det] = []
+    twins = _twins(found, wide, wide_xy)
     for d in found:
-        twin = None
-        for w, q in zip(wide, wide_xy):
-            if (not w.alliance or not d.alliance or w.alliance == d.alliance) and same_robot(d.field, q, d.cam_centre, d.range):
-                twin = w
-                break
+        twin = twins.get(id(d))
         if twin is not None:
             twin.conf = max(twin.conf, d.conf)
             continue
-        if any(o.view != d.view and (o.alliance == d.alliance) and same_robot(d.field, o.field, d.cam_centre, d.range)
+        if any(o.view != d.view and (o.alliance == d.alliance) and same_robot(d.field, o.field, d.cam_centre, d.range, d.feet_hidden)
                for o in out):
             continue
         out.append(d)
