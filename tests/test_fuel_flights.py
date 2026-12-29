@@ -110,3 +110,12 @@ def test_what_the_replay_draws():
     assert drawn_arc(L)["arc"] == [1.1, 1400, 300, 57, 1190, 400, 183, 1]
     L.arc["at_hub"] = False
     assert drawn_arc(L)["arc"][-1] is None
+
+
+def test_a_defender_beside_the_shooter_gets_none_of_its_balls(cam):
+    at = np.array([14.6, 3.2])
+    balls = [(30 + 7 * k, at, shot(at, HUB + (0.03 * (k % 5 - 2), 0.0), 6.3 + 0.04 * (k % 4)), ff.HUB_Z) for k in range(12)]
+    table = filmed(cam, balls)
+    tracks = standing(red1=(14.9, 3.6), blue2=(14.6, 3.15))  # the defender's place is even the nearer one
+    got = ff.launches(table, cam, tracks, SIZE, AREA)
+    assert len(got) >= 10 and {L.arc["slot"] for L in got} == {"red1"}

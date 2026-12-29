@@ -137,7 +137,7 @@ FIELD = (16.54, 8.07)
 PX = 2.0  # px, how far marks are off (some of it the same way all along an arc)
 OWN = (11.319 - 0.45, 5.222 + 0.45)  # m: red robots right of the first, blue ones left of the second may shoot at their HUB
 AIM, AIM_SOFT = 0.3, 0.8  # m, how close to the middle of its HUB a robot's shots come, and from where on that is no longer asked
-NOT_THEIRS = 12.0  # chi2: robots do not shoot at the other alliance's HUB
+NOT_THEIRS = 25.0  # chi2: robots do not shoot at the other alliance's HUB; one that defends there stands beside the one that does
 SIDE = np.array([0, 0, 0, 1, 1, 1, 0, 1])  # alliance of each robot, and of the human players
 THROWN_FROM, THROWN_SD, THROWN_Z = np.array([(18.6, 7.9), (-2.1, 0.15)]), 0.6, 1.75  # m; under THROWN_Z a thrown ball was not there yet
 DOWN = np.array([0.0, 0.0, -G])
@@ -428,6 +428,12 @@ def _behind(c, p, mid, half, top) -> np.ndarray:
     return (into_ < out) & (into_ < 0.995) & (out > 0)
 
 
+def wrong_hub(X, side) -> np.ndarray:
+    """Does it come down at, or just beside, the HUB of the other alliance?"""
+    _, p = comes_down(X, HUB_Z)
+    return np.hypot(*(p - HUBS[1 - side]).T) < AT_HUB
+
+
 def way(cam, X, f0, fps, area, robots: Robots | None = None, who=None):
     """The pictures an arc is in the air, from its launch to its HUB or the carpet, where it shows in them, and in which
     it can be seen: in the picture, not behind a HUB, nor behind another robot just after the launch."""
@@ -506,7 +512,7 @@ def grow(cam, marks: Marks, robots: Robots, who, X, f0, fps, area, first, last, 
         X, _, chi = refine(cam, F, marks.Q[np.maximum(j, 0), 1:3].astype(float), h & (n >= 4)[:, None], fps, X, f0, xy, sd, SIDE[who], rounds=3)
         first = np.where(n >= 4, np.minimum(first, np.where(h, F, 1e9).min(1)), first)
         last = np.where(n >= 4, np.maximum(last, np.where(h, F, -1).max(1)), last)
-    chi = chi + NOT_THEIRS * ((hub >= 0) & (hub != SIDE[who]))
+    chi = chi + NOT_THEIRS * wrong_hub(X, SIDE[who])
     seen = on & ((seen & ~marks.covered(uv)) | (j >= 0))
     return Arcs(who, X, f0, start, stop, hub, F, j, d, seen, chi, points(j, d, seen, chi, marks.worth), uv.astype(np.float32))
 
@@ -784,7 +790,7 @@ def settle(cam, arcs: Arcs, uv, robots: Robots, fps: float, area, rounds: int = 
         xy = lambda f: robots.at(f)[0][np.arange(len(f)), r] + shift  # noqa: E731
         sd = lambda f: np.hypot(sure[r], np.maximum(robots.at(f)[1][np.arange(len(f)), r] ** 2 - RELEASE_SXY ** 2, 0) ** 0.5)  # noqa: E731
         X, chi, _, _ = _chi(cam, arcs.take(i), uv[i], X0[i], fps, xy, sd, SIDE[r])
-        chi = chi + 4 * np.log(sure[r] / RELEASE_SXY)
+        chi = chi + 4 * np.log(sure[r] / RELEASE_SXY) + NOT_THEIRS * wrong_hub(X, SIDE[r])
         # others of that robot around the same moment
         near = np.zeros(len(i))
         for q in range(6):
