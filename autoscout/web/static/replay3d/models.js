@@ -1,10 +1,9 @@
 // CAD models: fetched, unpacked, and the material they are drawn with. The files are made by scripts/replay_models (its
 // README has the format). A model that cannot be had is null, and the caller keeps the shapes it builds itself.
 import * as THREE from "./three.js";
-import { FIELDS, ROBOTS } from "./models/index.js";
+import { FIELDS } from "./models/index.js";
 
 export const fieldModel = (game) => FIELDS[game] || null;
-export const robotModel = (game, team) => (ROBOTS[game] || {})[+team] || null;
 
 /** The model in models/<name>.bin, or null (not there, cannot be read, or stopped by the signal). Never rejects. */
 export async function loadModel(name, signal) {
@@ -61,22 +60,20 @@ export function unpack(buf) {
   return head;
 }
 
-/** One mesh of a model as a geometry with its colours (darker where little light gets to) and surfaces per vertex.
- *  coarse: the few triangles for a phone-size view, where the file has them. */
-export function modelGeometry(m, { deep = 0.62, recolour = null, coarse = false } = {}) {
+/** One mesh of a model as a geometry with its colours (darker where little light gets to) and surfaces per vertex. */
+export function modelGeometry(m) {
   const g = new THREE.BufferGeometry(), V = m.V, c = new Float32Array(3 * V), s = new Float32Array(V);
-  const pal = m.pal.map(([hex, surf]) => [...new THREE.Color(`#${(recolour && recolour[hex]) || hex}`).toArray(), surf]);
+  const pal = m.pal.map(([hex, surf]) => [...new THREE.Color(`#${hex}`).toArray(), surf]);
   for (let k = 0; k < V; k++) {
-    const p = pal[m.look[k]], a = 1 - deep * (1 - m.open[k] / 255);
+    const p = pal[m.look[k]], a = 1 - 0.62 * (1 - m.open[k] / 255);
     c[3 * k] = p[0] * a; c[3 * k + 1] = p[1] * a; c[3 * k + 2] = p[2] * a; s[k] = p[3];
   }
   g.setAttribute("position", new THREE.BufferAttribute(m.position, 3));
   g.setAttribute("normal", new THREE.BufferAttribute(m.normal, 3));
   g.setAttribute("color", new THREE.BufferAttribute(c, 3));
   g.setAttribute("surf", new THREE.BufferAttribute(s, 1));
-  if (m.part) g.setAttribute("part", new THREE.BufferAttribute(Float32Array.from(m.part), 1));
   g.setIndex(new THREE.BufferAttribute(m.index, 1));
-  if (coarse && m.I[1]) g.setDrawRange(m.I[0], m.I[1]); else g.setDrawRange(0, m.I[0]);
+  g.setDrawRange(0, m.I[0]);
   return g;
 }
 
@@ -112,35 +109,4 @@ export function addField(root, model, { clear, own = {} }) {
     root.add(o); out.push(o);
   }
   return out;
-}
-
-/** A model's see-through sheets: surf is how much of the light behind it a sheet keeps back; uFade as clearMaterial. */
-export function sheetMaterial() {
-  return new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true, uniforms: { uFade: { value: 1 } },
-    vertexShader: `attribute vec3 color; attribute float surf; varying vec3 vN, vV, vC; varying float vA;
-      void main() { vec4 mv = modelViewMatrix * vec4(position, 1.0); vN = normalMatrix * normal; vV = -mv.xyz; vC = color; vA = surf; gl_Position = projectionMatrix * mv; }`,
-    fragmentShader: `uniform float uFade; varying vec3 vN, vV, vC; varying float vA;
-      void main() {
-        float f = 1.0 - abs(dot(normalize(vN), normalize(vV)));
-        f *= f; f *= f;
-        gl_FragColor = vec4(mix(vC, vec3(0.8, 0.84, 0.9), 0.35 * f), uFade * min(0.9, vA * 0.6 + 0.3 * f));
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-      }`,
-  });
-}
-
-const A = new THREE.Vector3(), B = new THREE.Vector3(), P = new THREE.Quaternion(), Q = new THREE.Quaternion(), ONE = new THREE.Vector3(1, 1, 1);
-/** Where a 2025 model's moving groups are with its scoring head z high, between the poses it was baked in; out: mat4s. */
-export function movesAt(model, z, out) {
-  const at = model.at; let k = 0;
-  while (k < at.length - 2 && z > at[k + 1]) k++;
-  const u = Math.min(1, Math.max(0, (z - at[k]) / (at[k + 1] - at[k])));
-  model.moves.forEach((g, i) => {
-    const a = g[k], b = g[k + 1];
-    A.set(a[0], a[1], a[2]).lerp(B.set(b[0], b[1], b[2]), u);
-    P.set(a[3], a[4], a[5], a[6]).slerp(Q.set(b[3], b[4], b[5], b[6]), u);
-    out[i + 1].compose(A, P, ONE);
-  });
 }

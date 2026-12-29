@@ -35,12 +35,12 @@ import { toMatch, broadcastView } from "./replay-data.js";
 import { FIELD_2026 } from "./field2026-data.js";
 import { makeGeo2025, buildField2025 } from "./field2025.js";
 import { buildPieces } from "./pieces2025.js";
-import { loadModel, fieldModel, robotModel } from "./models.js";
+import { loadModel, fieldModel } from "./models.js";
 import { CSS } from "./replay-css.js";
 
 const FT = 3.28084;
 const MAXB = 1600;
-const MODEL_WAIT = 1500;      // ms the first picture waits for the CAD models; after that they replace the built shapes as they come
+const MODEL_WAIT = 1500;      // ms the first picture waits for the field's CAD model; after that it replaces the built shapes when it comes
 const SPEEDS = [0.5, 1, 2, 4];
 // containers below these sizes get the compact layout (class "tiny"): height < TINY_H, or width < TINY_W with height
 // < TINY_W_H (so a phone's portrait full screen, 375 x 700+, keeps the normal phone layout)
@@ -201,7 +201,7 @@ const TEMPLATE = `
       <li class="g25 aboutFaced"><b>Facing.</b> Robots point along the way they drive, or at the place they score on. Front and back may be mixed up.</li>
       <li class="g26"><b>Misses.</b> A shot the count does not account for comes off the rim.</li>
       <li class="g26"><b>Added fuel.</b> Fuel credited to a robot with no shot seen is drawn leaving that robot. Fuel credited to nobody only lights the hub.</li>
-      <li><b>Robot models.</b> Put together from standard parts to look like pictures of each team's robot: its kind of mechanism, panels and colours. Not to scale, and details are made up. A plain robot means no picture was at hand. Some teams have a model of their real robot instead, most from the CAD the team published, and the field is FIRST's own CAD.</li>
+      <li><b>Robot models.</b> Put together from standard parts to look like pictures of each team's robot: its kind of mechanism, panels and colours. Not to scale, and details are made up. A plain robot means no picture was at hand. The field is FIRST's own CAD.</li>
       <li class="aboutNames" hidden><b>Names.</b> Outlined label: the software is not sure which robot this is.</li>
     </ul>
     <h3 class="g26">Simulated</h3>
@@ -244,8 +244,8 @@ const TEMPLATE = `
  *   followSelected  true (default): selecting a robot after the start (chips, keys, handle.select) also switches to the
  *                 Follow camera, and deselecting it goes back to the preset there was before. false: the camera stays
  *                 (the default with ui "none")
- *   models        false: no CAD models (models.js), only the shapes built here. Default: a model is used where there is
- *                 one; the picture waits up to 1.5 s for them and shows the shapes until a late one is there
+ *   models        false: no CAD field (models.js), only the shapes built here. Default: the picture waits up to 1.5 s for
+ *                 the field and shows the shapes until a late one is there
  *   ui            { scoreBar, timeline, chips, camera, labels }: each true (default) | false | "fullscreen" (hidden
  *                 while embedded, shown in full screen, real or fallback). Hides our score bar / our play-scrub-speed
  *                 row / our team chips / our camera menu / our labels (#) button, e.g. when the host drives time and
@@ -608,11 +608,9 @@ export async function mount(rootEl, opts = {}) {
   }
   if (dead) return handle;
   status.matchId = D.id || null;
-  // the CAD models: the field's and those of the robots that play. cad[name]: the model once it is there
-  const cad = {}, wanted = { field: opts.models === false ? null : fieldModel(m.game) };
-  for (const s of SLOTS) wanted[s] = opts.models === false || (D.absent || {})[s] ? null : robotModel(m.game, D.robots[s].team);
-  const coming = Object.fromEntries(Object.entries(wanted).filter(([, name]) => name).map(([k, name]) => [k, loadModel(name, sig.signal).then((x) => (cad[k] = x))]));
-  if (Object.keys(coming).length) await Promise.race([Promise.all(Object.values(coming)), new Promise((done) => { setTimeout(done, MODEL_WAIT); })]);
+  // the field from CAD: at hand now, or still on its way
+  const fieldName = opts.models === false ? null : fieldModel(m.game), coming = fieldName && loadModel(fieldName, sig.signal);
+  const cad = coming && await Promise.race([coming, new Promise((done) => { setTimeout(done, MODEL_WAIT); })]);
   throwIfAborted();
   if (dead) return handle;
   // time: video frames, fractional, inside; seconds from the match start for the host
@@ -757,25 +755,18 @@ export async function mount(rootEl, opts = {}) {
 
   const { root: fieldRoot, refs, useCad } = (is25 ? buildField2025 : buildField)(geo, { small });
   scene.add(fieldRoot);
-  // a model at hand is used at once, one still on its way when it comes
-  const whenModel = (k, apply) => {
-    if (cad[k]) apply(cad[k]);
-    else if (coming[k]) coming[k].then((x) => { if (x && !dead) { apply(x); redraw(); } });
-  };
-  whenModel("field", useCad);
+  if (cad) useCad(cad);
+  else if (coming) coming.then((x) => { if (x && !dead) { useCad(x); redraw(); } });
 
   // ------------------------------------------------------------------ robots
   // fine: rounder parts and more small ones; left out in a phone-size view, where they are not seen
   const fine = Math.min(rect0.width || 800, rect0.height || 600) >= 340, netMap = netTexture();
   const robots = {}, motion = {}, path = {};
   const pieces = is25 ? buildPieces(D, scene) : null;
-  // where each robot's carried balls lie in its hopper: a loose heap of its own, the same all match
-  const heapOf = (s) => hopperSlots(D.robots[s].type, SLOTS.indexOf(s), undefined, robots[s].hopper), heaps = {};
   if (pieces) computeHeadings(D, pieces.aims);            // robots turn to what they score on
   for (const s of SLOTS) {
     const r = D.robots[s];
     robots[s] = buildRobot(s, r.team, r.alliance, r.type, { fine, netMap, event: D.eventKey, game: m.game });
-    heaps[s] = heapOf(s);
     path[s] = drawnPath(D.tracks[s]);
     if (!absent[s]) motion[s] = bodyMotion(D.tracks[s], D.shoot[s], fps, D.f0);
     robots[s].root.visible = !absent[s];
@@ -783,10 +774,11 @@ export async function mount(rootEl, opts = {}) {
     if (dnp[s]) for (const o of [robots[s].label, robots[s].ring, robots[s].flash]) o.visible = false;
     scene.add(robots[s].root);
   }
-  for (const s of SLOTS) whenModel(s, (x) => { robots[s].useCad(x); heaps[s] = heapOf(s); });
   cleanups.push(() => netMap.dispose());                    // not on any robot when none has a net
   // the label textures of the name states not on a sprite at the end (the ones on a sprite go with the scene)
   cleanups.push(() => { for (const s of SLOTS) robots[s].disposeLabels(); });
+  // where each robot's carried balls lie in its hopper: a loose heap of its own, the same all match
+  const heaps = Object.fromEntries(SLOTS.map((s, i) => [s, hopperSlots(D.robots[s].type, i)]));
 
   // ------------------------------------------------------------------ fuel (instanced)
   function fuelBatch(flying) {

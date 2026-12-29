@@ -1,4 +1,4 @@
-// Shared by field.mjs and robots.mjs: reads a glb into plain parts, throws away what nobody sees, reduces the rest,
+// For field.mjs: reads a glb into plain parts, throws away what nobody sees, reduces the rest,
 // shades it a little (ambient occlusion per vertex) and writes the small file the replay's models.js reads.
 // A part: { name, p: Float32Array xyz, i: Uint32Array, c: "#rrggbb", s: surface 0..1, g: group name, m: moving part }
 import fs from "node:fs";

@@ -28,7 +28,7 @@ export interface ReplayOptions {
   /** false: give null without WebGL, instead of the flat map. */
   fallback?: boolean;
   flat?: boolean;
-  /** false: the built shapes only, no CAD models are fetched. */
+  /** false: the built shapes only, no CAD field is fetched. */
   models?: boolean;
   onRequestPlay?: () => void;
   onRequestPause?: () => void;

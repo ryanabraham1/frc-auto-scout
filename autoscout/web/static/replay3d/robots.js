@@ -16,7 +16,6 @@ import * as THREE from "./three.js";
 import { IN, ROBOT_FRAME, BUMPER_T, ROBOT_HALF, BALL_R, ROBOT_TYPES, TURRET_X, SHOOTER_X, SHOOTER_OUT, lookRow, lookExtra, modelOf, shooterOf } from "./sim.js";
 import { rng, netTexture, clearMaterial, NET_CELL } from "./look.js";
 import { machine2025, look2025 } from "./robots2025.js";
-import { modelGeometry, castCheaply, sheetMaterial, movesAt } from "./models.js";
 
 const BUMP_Z0 = 2.0 * IN, BUMP_Z1 = 7.0 * IN;
 // a ghost (a robot not seen, see sim.js markShown): the share of their own opacity its hopper walls and its label keep
@@ -168,27 +167,23 @@ class Parts {
 // the one material of everything solid on a robot: colour per vertex, and roughness and metalness from surf
 // The moving parts are turned in the vertex shader, by the numbers in rig. part: 0 fixed; 1, 2 a turret's head; 3 the
 // intake roller; 4 the launch wheels of a fixed shooter; 5, 6 those of a turret (they turn with its head too)
-// A CAD model (useCad) has either a turret's head (part 1) or, with uMoves set, up to 15 groups each moved by its matrix
-const TURN = `attribute float part;
-      uniform vec2 uTur; uniform float uSpin, uRoll, uMoves; uniform vec4 uPiv; uniform vec3 uAx; uniform mat4 uMove[16];
+function solidMaterial(rig) {
+  const m = new THREE.MeshStandardMaterial({ vertexColors: true, transparent: true });
+  m.onBeforeCompile = (s) => {
+    Object.assign(s.uniforms, rig);
+    s.vertexShader = s.vertexShader.replace("#include <common>", `#include <common>
+      attribute float surf; varying float vSurf; attribute float part; varying float vWheel;
+      uniform vec2 uTur; uniform float uSpin, uRoll; uniform vec4 uPiv; uniform vec3 uAx;
       vec3 roll(vec3 p, float a) { float c = cos(a), s = sin(a); return vec3(c * p.x + s * p.z, p.y, c * p.z - s * p.x); }
       vec3 turn(vec3 p, float w) {                      // w: 1 a point, 0 a direction
         if (part < 0.5) return p;
-        if (uMoves > 0.5) return (uMove[int(part + 0.5)] * vec4(p, w)).xyz;
         if (part > 2.5 && part < 3.5) { vec3 o = vec3(uAx.y, 0.0, uAx.z) * w; return roll(p - o, uRoll) + o; }
         bool second = (part > 1.5 && part < 2.5) || part > 5.5;
         vec2 q = second ? uPiv.zw : uPiv.xy;
         if (part > 3.5) { vec3 o = vec3(q.x, 0.0, uAx.x) * w; p = roll(p - o, uSpin) + o; }
         if (part < 2.5 || part > 4.5) { float a = second ? uTur.y : uTur.x, c = cos(a), s = sin(a); p.xy -= q * w; p.xy = vec2(c * p.x - s * p.y, s * p.x + c * p.y) + q * w; }
         return p;
-      }`;
-function solidMaterial(rig) {
-  const m = new THREE.MeshStandardMaterial({ vertexColors: true, transparent: true });
-  m.onBeforeCompile = (s) => {
-    Object.assign(s.uniforms, rig);
-    s.vertexShader = s.vertexShader.replace("#include <common>", `#include <common>
-      attribute float surf; varying float vSurf; varying float vWheel;
-      ${TURN}`)
+      }`)
       .replace("#include <beginnormal_vertex>", "#include <beginnormal_vertex>\n  objectNormal = turn(objectNormal, 0.0);")
       .replace("#include <begin_vertex>", "#include <begin_vertex>\n  transformed = turn(transformed, 1.0); vSurf = surf; vWheel = part > 3.5 ? 1.0 : 0.0;");
     s.fragmentShader = s.fragmentShader.replace("#include <common>", "#include <common>\nvarying float vSurf; varying float vWheel; uniform float uGlow, uGrey;")
@@ -204,10 +199,10 @@ function solidMaterial(rig) {
 
 // the shadow of a robot that fades: fewer and fewer of the shadow map's points are written (an ordered pattern, smoothed
 // by the map's own filter), so the shadow thins out instead of going out
-function shadowMaterial(rig) {
+function shadowMaterial() {
   return new THREE.ShaderMaterial({
-    uniforms: { ...rig, uShade: { value: 1 } },
-    vertexShader: `${TURN} void main() { gl_Position = projectionMatrix * modelViewMatrix * vec4(turn(position, 1.0), 1.0); }`,
+    uniforms: { uShade: { value: 1 } },
+    vertexShader: "void main() { gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }",
     fragmentShader: `#include <packing>
       uniform float uShade;
       float b2(vec2 a) { a = floor(a); return fract(a.x / 2.0 + a.y * a.y * 0.75); }
@@ -517,12 +512,11 @@ export function buildRobot(slot, team, alliance, type = "tall", { shadows = true
   const body = new THREE.Group();     // tilt on bumps
   root.add(body);
   // materials: one set per robot (each robot fades on its own)
-  const rig = { uTur: { value: new THREE.Vector2() }, uSpin: { value: 0 }, uRoll: { value: 0 }, uGlow: { value: 0 }, uGrey: { value: 0 }, uPiv: { value: new THREE.Vector4() }, uAx: { value: new THREE.Vector3() },
-    uMoves: { value: 0 }, uMove: { value: Array.from({ length: 16 }, () => new THREE.Matrix4()) } };
+  const rig = { uTur: { value: new THREE.Vector2() }, uSpin: { value: 0 }, uRoll: { value: 0 }, uGlow: { value: 0 }, uGrey: { value: 0 }, uPiv: { value: new THREE.Vector4() }, uAx: { value: new THREE.Vector3() } };
   const solid = solidMaterial(rig);
   const once = (make) => { let m = null; const f = (a) => m || (m = make(a)); f.peek = () => m; return f; };
   const mats = {
-    solid, shadow: shadowMaterial(rig),
+    solid, shadow: shadowMaterial(),
     clear: once(() => clearMaterial({ color: 0xe2ecf5, face: 0.13, edge: 0.42 })),
     rose: once(() => clearMaterial({ color: 0xf08a94, face: 0.24, edge: 0.4 })),
     tint: once((c) => clearMaterial({ color: new THREE.Color(`#${c}`).multiplyScalar(1.5), face: 0.52, edge: 0.3 })),   // autoscout: smoked or coloured sheet
@@ -532,7 +526,6 @@ export function buildRobot(slot, team, alliance, type = "tall", { shadows = true
   const numTex = { team: numberTexture(String(team || slot)) };
   const numMat = new THREE.MeshLambertMaterial({ map: numTex.team, emissive: 0xffffff, emissiveIntensity: 0.28, transparent: true, depthWrite: false });
   // team numbers on all four sides
-  let numbers;
   {
     const w = H - 0.052, h = 0.061, z = (BUMP_Z0 + BUMP_Z1) / 2, pos = [], nor = [], uv = [], o = H + 0.0015;
     for (const [nx, ny] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
@@ -543,7 +536,7 @@ export function buildRobot(slot, team, alliance, type = "tall", { shadows = true
     g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute("normal", new THREE.Float32BufferAttribute(nor, 3)); g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
     const m = new THREE.Mesh(g, numMat);
     m.renderOrder = 1;
-    body.add(m); numbers = m;
+    body.add(m);
   }
   const look = game === 2025 ? { ...look2025(team, lin), lanes: [0], turret: false } : lookOf(+team || 0, event), machine = buildMachine(look, TOP, hop, rng(77 + (game === 2025 || modelOf(team, event) === "described" ? +team : 0)), col, mats, rig, fine, shadows);
   body.add(machine.group);
@@ -580,49 +573,6 @@ export function buildRobot(slot, team, alliance, type = "tall", { shadows = true
   // the label's textures by name state (sim.js nameAt): "C" is today's label (also for null: a match without name
   // states), "P" / "U" are made on first use and kept. The one on the sprite is freed with the scene (replay.js
   // disposeScene); disposeLabels() frees the others
-  // The team's own robot from CAD (models.js) in place of the machine built above
-  let cad = null, meshes = machine.meshes || [machine.body], sheet = null;
-  function useCad(model) {
-    if (cad) return;
-    cad = model; meshes = [];
-    solid.side = THREE.DoubleSide; solid.forceSinglePass = true; solid.needsUpdate = true;       // its sheets have one side only
-    const paint = { a11a11: new THREE.Color().setRGB(...col).getHexString() };
-    machine.group.removeFromParent();
-    machine.group.traverse((o) => { if (o.geometry) o.geometry.dispose(); });
-    for (const q of model.meshes) {
-      const clear = q.name === "clear", g = modelGeometry(q, { recolour: paint, deep: 0.8, coarse: !fine });
-      if (!g.attributes.part) g.setAttribute("part", new THREE.BufferAttribute(new Float32Array(q.V), 1));
-      const o = new THREE.Mesh(g, clear ? sheet = sheetMaterial() : solid);
-      o.renderOrder = clear ? 3 : -0.5;
-      if (!clear) { o.castShadow = o.receiveShadow = shadows; o.customDepthMaterial = mats.shadow; castCheaply(o, q); meshes.push(o); }
-      if (model.moves) o.frustumCulled = false;                                   // the lift goes out of the box it was baked in
-      body.add(o);
-    }
-    if (model.pivot) rig.uPiv.value.set(model.pivot[0], model.pivot[1], 0, 0);
-    if (model.moves && model.moves.length) rig.uMoves.value = 1;
-    // the numbers where this robot's bumper has them
-    if (model.nums.length) {
-      const pos = [], nor = [], uv = [], b = model.bumper || [-H, -H, 0, H, H, 0];
-      for (const [x, y, z, nx, ny] of model.nums) {
-        const l = Math.min(0.72, 0.9 * (Math.abs(nx) > 0.7 ? b[4] - b[1] : b[3] - b[0])) / 2, h = (l * 84) / 512, k = 0.003;
-        for (const [u, v] of [[-1, -1], [1, -1], [1, 1], [-1, -1], [1, 1], [-1, 1]]) { pos.push(x + nx * k - ny * u * l, y + ny * k + nx * u * l, z + v * h); nor.push(nx, ny, 0); uv.push((u + 1) / 2, (v + 1) / 2); }
-      }
-      const g = numbers.geometry;
-      g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute("normal", new THREE.Float32BufferAttribute(nor, 3)); g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
-      g.computeBoundingSphere();
-    }
-    const [x0, y0] = model.lo, [x1, y1, z1] = model.hi;
-    outline.geometry.dispose();
-    const bx = new THREE.BoxGeometry(x1 - x0, y1 - y0, z1 - BUMP_Z0);
-    outline.geometry = new THREE.EdgesGeometry(bx); bx.dispose(); outline.computeLineDistances();
-    outline.position.set((x0 + x1) / 2, (y0 + y1) / 2, (z1 + BUMP_Z0) / 2);
-    lab.position.z = z1 + 0.33;
-    lift(0);
-  }
-  function lift(z) {
-    if (!cad) { if (machine.lift) machine.lift(z); return; }
-    if (cad.moves) movesAt(cad, z, rig.uMove.value);
-  }
   const labTex = { C: lab.material.map };
   const labText = { C: String(team || slot), P: String(team || slot), U: slot };
   // the bumper's number follows the label: the team number, or the slot label while the name is unknown. Both textures are
@@ -631,8 +581,7 @@ export function buildRobot(slot, team, alliance, type = "tall", { shadows = true
   let nameState = null, nameKey = "C";
   return {
     slot, team, alliance, type, root, body, label: lab, ring, flash,
-    lift, useCad,                            // lift: 2025 only
-    get hopper() { return cad && cad.bins && cad.bins.length ? cad.bins[0] : null; },     // the CAD's room for FUEL
+    lift: machine.lift || (() => {}),        // autoscout: 2025 only
     // Absolute angles, so a seek and continuous playback give the same picture.
     move(turrets, spin, roll, glow) {
       if (turrets) rig.uTur.value.set(turrets[0], turrets[1] || 0);
@@ -641,11 +590,7 @@ export function buildRobot(slot, team, alliance, type = "tall", { shadows = true
     },
     flashAt(lane, opacity) {
       const y = look.lanes[lane] || 0, a = look.turret ? (lane ? rig.uTur.value.y : rig.uTur.value.x) : look.back180 ? Math.PI : 0, r = SHOOTER_OUT + 0.04;
-      if (cad && cad.exit) {
-        const e = cad.exit;
-        if (cad.pivot) { flash.position.set(cad.pivot[0] + (e[0] + 0.12) * Math.cos(a), cad.pivot[1] + (e[0] + 0.12) * Math.sin(a), e[1]); flash.rotation.z = a; }
-        else flash.position.set(e[0], e[1], e[2]);
-      } else flash.position.set((look.turret ? TURRET_X : SHOOTER_X) + r * Math.cos(a), y + (look.turret ? r * Math.sin(a) : 0), TOP - 0.03);
+      flash.position.set((look.turret ? TURRET_X : SHOOTER_X) + r * Math.cos(a), y + (look.turret ? r * Math.sin(a) : 0), TOP - 0.03);
       flash.rotation.z = a;
       flash.visible = true; flash.material.opacity = opacity;
     },
@@ -664,8 +609,7 @@ export function buildRobot(slot, team, alliance, type = "tall", { shadows = true
       outline.visible = gho * vis > 0.01;
       outline.material.opacity = gho * vis;
       body.visible = op > 0.004;
-      if (sheet) sheet.uniforms.uFade.value = walls;
-      for (const m of meshes) m.castShadow = shadows && shade > 0.03;
+      for (const m of machine.meshes || [machine.body]) m.castShadow = shadows && shade > 0.03;
       mats.shadow.uniforms.uShade.value = shade;
       return shade;
     },
@@ -698,9 +642,8 @@ export function buildRobot(slot, team, alliance, type = "tall", { shadows = true
 // local hopper slots for carried fuel, in the order they fill (as many as the robot type carries): a loose heap, fixed by
 // the seed so that it never changes. Each layer starts as rows pushed about at random and is filled in a random order;
 // then the balls settle: pushed apart where they overlap, kept inside the walls, pulled down
-// room: a CAD model's own hopper [x0, x1, y0, y1, z0, z1]
-export function hopperSlots(type = "tall", seed = 1, max = ROBOT_TYPES[type].drawn || ROBOT_TYPES[type].cap, room = null) {
-  const h = room ? { x0: room[0], x1: room[1], y0: room[2], y1: room[3], z0: room[4], z1: room[5] } : HOPPERS[type] || HOPPERS.tall, R = rng(4242 + seed * 77), r = BALL_R, D = 2 * r * 0.96, out = [];   // foam gives a little
+export function hopperSlots(type = "tall", seed = 1, max = ROBOT_TYPES[type].drawn || ROBOT_TYPES[type].cap) {
+  const h = HOPPERS[type] || HOPPERS.tall, R = rng(4242 + seed * 77), r = BALL_R, D = 2 * r * 0.96, out = [];   // foam gives a little
   const lx = h.x1 - h.x0 - 2 * r, ly = h.y1 - h.y0 - 2 * r, nx = 3, ny = 4;
   for (let k = 0; out.length < max; k++) {
     const layer = [], sx = k % 2 ? 0.14 : -0.14, sy = (k >> 1) % 2 ? -0.12 : 0.12;

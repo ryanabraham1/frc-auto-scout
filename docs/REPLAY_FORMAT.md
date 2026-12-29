@@ -8,7 +8,7 @@ original). Nothing in it knows about either page. 2025 REEFSCAPE and 2026 REBUIL
 
 The viewer is a port of the replay in [FRC Vision Scout](https://github.com/jonathannorris/frc-vision-scout)
 by Jonathan Norris (MIT, `LICENSE-frc-vision-scout.txt`); our changes in the copied files are marked
-`autoscout:`. The field and some teams' robots are CAD models (below); no logos are used.
+`autoscout:`. The field is FIRST's CAD (below); no logos are used.
 
 ## From a result to a picture
 
@@ -28,7 +28,7 @@ handle.seek(42); handle.play(); handle.select("R1"); handle.destroy();
 ```
 
 `viewer.js` is small; three.js and the 3D code (about 300 KB compressed) are fetched by the first
-`mountReplay`, with the models of the field and of the robots that play (1 to 3 MB). Without WebGL it mounts a flat map (`flat.js`) with the same basic handle, or gives
+`mountReplay`, with the field's model (0.4 to 0.7 MB). Without WebGL it mounts a flat map (`flat.js`) with the same basic handle, or gives
 null with `fallback: false` so that a page can show its own. To follow a video, mount with
 `clock: "host"` and `...videoControls(video, toVideoSeconds)`, then
 `followVideo(handle, video, toMatchSeconds)`; a page with another kind of player calls
@@ -129,26 +129,21 @@ team photos and our match video), `teamlooks.js` those of FRC Vision Scout for 2
 2026 (turrets, wide rollers, single hoods), `robots2025.js` 2025 (elevators, arms, towers, trays, ramps).
 A team without a row gets the season's plain robot.
 
-A team with a CAD model for that season is drawn with it instead: see the next section. Everyone else keeps
-the kit.
+Robots are never drawn from a team's CAD: at an event nobody has it.
 
 Before an event, `python scripts/robot_pictures.py <event>` makes contact sheets of the teams that have
 no row yet. Look at them and add a row for each, copying the nearest one. It is optional.
 
-## The CAD models
+## The CAD field
 
-`models/` holds each season's field (FIRST's CAD, as published for AdvantageScope) and the robots of some teams,
-reduced to 0.1 to 0.7 MB each. `models/index.js` lists them, `models/CREDITS.md` says where each comes from and
-on what terms, `scripts/replay_models/` makes them and describes the file. Robots in the list that
-no team CAD was at hand for were modelled from pictures.
+`models/` holds each season's field: FIRST's CAD as published for AdvantageScope, reduced to 0.4 and 0.7 MB.
+`models/CREDITS.md` says where it comes from and on what terms; `scripts/replay_models/` makes the files and
+describes them.
 
-- The field's model lies in the same frame as everything else, so it covers the real field in the overlay. Our code
+- It lies in the same frame as everything else, so it covers the real field in the overlay. Our code
   still draws what the CAD lacks or what changes: carpet, tape, tags, panels, nets, lamps, team signs, people.
-- Only the field and the robots that play are fetched. The first picture waits for them up to 1.5 s; one that
-  comes later replaces the built shapes, and one that fails leaves them. `models: false` turns them off.
-- 2025 lifts move through the poses the model was made in, 2026 turrets turn, bumpers take the alliance's
-  colour and the match's team number, and a robot no camera sees is grey in its dashed outline as before.
-- To take a robot out, delete its file and its entries in `index.js` and `CREDITS.md`.
+- The first picture waits for it up to 1.5 s. If it comes later it replaces the built shapes, and if it fails
+  they stay. `models: false` turns it off.
 
 ## Changing it
 
