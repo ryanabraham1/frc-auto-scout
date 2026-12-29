@@ -19,6 +19,7 @@ SIZE_JUMP = 0.45  # log ratio of the radius between two sightings of one piece
 SMALLEST = 0.55  # of the radius a piece has at the far end of the field: smaller blobs are not pieces
 JOIN_S = 1.0  # s between the end of one path and the start of the one it goes on as...
 JOIN, JOIN_V, JOIN_SIZE = 3.0, 6.0, 0.7  # ...and piece radii (plus this many per second), and log ratio of the radius
+STEADY_S, STEADY = 0.25, 3.0  # s either side, and piece radii per second a held piece may move over its robot
 BACK_S = 4.0  # s before a piece goes in, searched for who had it
 SIZE_W = (1.0, 2.5)  # misfit, in piece radii, of a sighting e times too small (partly hidden) | too large
 AHEAD_S = 0.4  # s a path that ends beside a goal is carried on
@@ -103,18 +104,22 @@ class Boxes:
         return out
 
 
-def before(paths: list[np.ndarray], i: int, t: float, back: float = BACK_S) -> np.ndarray:
-    """The sightings of path i up to t, and of the path it continues when it only starts shortly before t."""
-    P = paths[i]
-    P = P[P[:, 0] <= t]
-    while len(P) and P[0, 0] > t - back:
-        t0, x, y, r = P[0]
-        near = [(np.hypot(q[-1, 1] - x, q[-1, 2] - y) / r - JOIN_V * (t0 - q[-1, 0]), k) for k, q in enumerate(paths)
-                if 0 < t0 - q[-1, 0] <= JOIN_S and abs(np.log(q[-1, 3] / r)) < JOIN_SIZE]
-        if not near or min(near)[0] > JOIN:
-            break
-        P = np.vstack([paths[min(near)[1]], P])
-    return P[P[:, 0] >= t - back]
+def _joined(paths: list[np.ndarray], resting: np.ndarray) -> dict[int, int]:
+    """{path: the path it goes on from}: a piece lost for a moment (hidden, or too fast) starts a new path. Each
+    path goes on in one other at most, and one that came to rest in a goal in none."""
+    out: dict = {}
+    first, last = np.array([p[0] for p in paths]), np.array([p[-1] for p in paths])
+    free = ~resting
+    for i in np.argsort(first[:, 0], kind="stable"):
+        t, x, y, r = first[i]
+        dt = t - last[:, 0]
+        off = np.hypot(last[:, 1] - x, last[:, 2] - y) / r - JOIN_V * dt
+        off[~(free & (dt > 0) & (dt <= JOIN_S) & (np.abs(np.log(last[:, 3] / r)) < JOIN_SIZE))] = np.inf
+        k = int(off.argmin())
+        if off[k] <= JOIN:
+            out[int(i)] = k
+            free[k] = False
+    return out
 
 
 def _runs(inside: np.ndarray, t: np.ndarray) -> list[tuple[int, int]]:
@@ -146,15 +151,23 @@ def entries(paths: list[np.ndarray], goals: Boxes, through=()) -> list[dict]:
     already in it): one that bounces out again is not, and one only ever seen inside went in some other time.
     A goal in `through` is passed through: every spell in it counts."""
     stay = [j for j, g in enumerate(goals.names) if g not in through]
-    out = []
+    out: list = []
+    fit = [goals.misfit(P) for P in paths]
+    goes_on = _joined(paths, np.array([bool(stay) and E[-1, stay].min() <= IN_BOX for E in fit])) if paths else {}
+
+    def before(i, t):
+        P = paths[i][paths[i][:, 0] <= t]
+        while i in goes_on and P[0, 0] > t - BACK_S:
+            i = goes_on[i]
+            P = np.vstack([paths[i], P])
+        return P[P[:, 0] >= t - BACK_S]
 
     def add(i, a, b, t_in, t_out, E, js):
         fits = {goals.names[j]: float(np.median(E[a:b + 1, j])) for j in js}
         fits = {g: e for g, e in fits.items() if e <= IN_BOX + NEAR_BOX} or {min(fits, key=fits.get): min(fits.values())}
-        out.append({"t": float(t_in), "t_out": float(t_out), "goals": fits, "back": before(paths, i, t_in)})
+        out.append({"t": float(t_in), "t_out": float(t_out), "goals": fits, "back": before(i, t_in)})
 
-    for i, P in enumerate(paths):
-        E = goals.misfit(P)
+    for i, (P, E) in enumerate(zip(paths, fit)):
         for j, goal in enumerate(goals.names):
             if goal in through:
                 for a, b in _runs(E[:, j] <= IN_BOX, P[:, 0]):
@@ -190,16 +203,29 @@ def entries(paths: list[np.ndarray], goals: Boxes, through=()) -> list[dict]:
 
 
 def origins(cam, back: np.ndarray, where, stations: Boxes, radius_m: float) -> dict:
-    """Where a piece was before: {robot or station: sightings}. A robot's are those on the line above its floor
-    spot (where(t) -> {robot: (x, y)}), the better the fit the more; a station's are those in its box."""
-    out: dict = {}
-    if not len(back):
-        return out
-    inside = (stations.misfit(back) <= IN_BOX).sum(axis=0)
-    for (t, x, y, r) in back:
-        for s, (rx, ry) in where(t).items():
-            e, size_ok, _ = held_pieces.fit(cam, (x, y, r), rx, ry, radius_m)
+    """Where a piece was before: {robot or station: sightings}. where(t) -> {robot: (x, y)}. A sighting is a
+    robot's when it is on the line above its floor spot, and the more so the better it fits and the steadier it
+    stays there: a piece flying past in front of a robot does not. It is a station's in its box. Shared when
+    it could be either's."""
+    names: list = list(stations.names)
+    W = np.zeros((len(back), len(names)))
+    if len(back):
+        E = stations.misfit(back)
+        W = np.where(E <= IN_BOX, 1.0 / (1.0 + E), 0.0)
+    spots = [where(t) for t in back[:, 0]]
+    for s in dict.fromkeys(s for spot in spots for s in spot):
+        idx = [i for i, spot in enumerate(spots) if s in spot]
+        P, xy = back[idx], np.array([spots[i][s] for i in idx])
+        off = (P[:, 1:3] - cam.project(np.c_[xy, np.zeros(len(xy))])) / P[:, 3, None]
+        w = np.zeros(len(back))
+        for n, i in enumerate(idx):
+            e, size_ok, _ = held_pieces.fit(cam, P[n, 1:], *xy[n], radius_m)
             if size_ok and e <= held_pieces.FIT_MAX:
-                out[s] = out.get(s, 0.0) + 1.0 / (1.0 + e)
-    out.update({s: float(n) for s, n in zip(stations.names, inside) if n})
-    return out
+                near = np.flatnonzero(np.abs(P[:, 0] - P[n, 0]) <= STEADY_S)
+                a, b = near[0], near[-1]
+                speed = np.hypot(*(off[b] - off[a])) / max(P[b, 0] - P[a, 0], 0.1)
+                w[i] = 1.0 / (1.0 + e) / (1.0 + speed / STEADY)
+        names.append(s)
+        W = np.c_[W, w]
+    votes = (W * W / np.maximum(W.sum(axis=1, keepdims=True), 1e-9)).sum(axis=0)
+    return {s: float(v) for s, v in zip(names, votes) if v > 0}
