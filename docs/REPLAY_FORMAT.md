@@ -59,7 +59,7 @@ WPILib blue frame (x from the blue wall, y from blue's right). A slot is `R1`-`R
 | Key | |
 |---|---|
 | `auto_winner` | `red`, `blue` or null: decides which HUB is active in which shift |
-| `launches` | `[[t, who, "h" or "p", how many, x, y], ...]`: seen on the video, at the HUB or a pass. `who`: a slot, `HP_red`, `HP_blue` |
+| `launches` | `[[t, who, "h" or "p", how many, x, y, arc?], ...]`: seen on the video, at the HUB or a pass. `who`: a slot, `HP_red`, `HP_blue`. `x`, `y`: the robot, cm. `arc`, where the flight was measured in 3D (`vision/fuel_flights.py`): `[seconds in the air, x0, y0, z0, x1, y1, z1, in]`, launch and end in cm; the end is at the HUB's opening or on the carpet; `in`: 1 into the HUB, 0 missed it, null not shot at one. The replay then draws that path; without `arc` it makes one up from the robot to the HUB |
 | `counted` | `[[t, alliance, slot or null, how many], ...]`: the official count as shared out between robots |
 | `fuel` | only when the wide shot was read for it: `{hz, balls, open}`. `balls`: one list a ball, `[look, x cm, y cm, look, x, y, ...]`, look 0 at AUTO's start, `hz` a second; it lies or rolls between two entries. `open`: `{cell, nx, rows}`, a grid from the field's corner, `1` where the camera sees the carpet (`vision/floor_fuel.py`) |
 

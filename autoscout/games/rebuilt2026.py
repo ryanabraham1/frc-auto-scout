@@ -56,6 +56,12 @@ SPLIT_BY = "live"  # "live": each score increase by who fired just before it | "
 # live weights and the period's official count is split by the FUEL actually seen leaving robots.
 POSITION_FALLBACK = False
 HUB_LINK = True  # FUEL into a HUB is linked among that HUB's alliance only (hub_shooter)
+# With measured flights (vision/fuel_flights.py) every ball has its robot and the moment it fell into the HUB. The score
+# follows some time later (the HUB counts, the broadcast draws): how long is found for each match.
+COUNT_LAGS = np.arange(0.0, 4.01, 0.1)  # s
+ENTRY_SPREAD = (0.5, 1.2, 3.0)  # s between a ball's entry and its point around that lag; the next one when nobody's fits
+ENTRY_LEAST = 0.5  # balls that must fit
+MEASURED_SHARE = 0.5  # of a period's official count that flights must explain for all of it to be shared out like them
 LINK_LOOSE, LINK_MARGIN = 1.5, 0.5  # box widths: a clearly-closest robot's stale box may be this far off
 HIDDEN_MIN_S = 1.0  # s a robot must be unseen on both sides of a moment to count as hidden then
 HIDDEN_REACH_M = 3.5  # m from a HUB within which a robot that drops out of sight went behind it
@@ -90,6 +96,14 @@ def hub_active(period: str, alliance: str, auto_winner: str | None) -> bool | No
     return alliance != inactive
 
 
+def drawn_arc(L) -> dict:
+    """A measured flight for the events, as the replay draws it: seconds in the air, from where and to where (x, y, z in
+    cm), and whether it went into the HUB (null: not shot at one)."""
+    a = L.arc
+    return {"arc": [round(a["end"] - a["t"], 2), *(round(100 * v) for v in (*a["p"], *a["to"])),
+                    int(a["in"] >= 0.5) if a["at_hub"] else None]}
+
+
 def landing_point(ctx: MatchContext, L):
     """Estimated floor landing point (field meters) of a launch, or None if it can't be told.
 
@@ -97,6 +111,8 @@ def landing_point(ctx: MatchContext, L):
     until it is back down to about the release height (pieces leave a robot ~0.5 m up), then
     maps that image point to the floor.
     """
+    if getattr(L, "arc", None):
+        return np.array(L.arc["to"][:2])
     P = np.array([(p[0], p[1], p[2]) for p in L.pts], float)
     if len(P) < 4:
         return None
@@ -202,23 +218,36 @@ class Rebuilt2026(GamePlugin):
         shot_log = []  # (t0, team or "HP", alliance, pieces, made) for time-local attribution
         hub_zone = self.hub_top_zone(ctx)
         launches = ctx.launches.get("fuel", [])
-        shooter_of = self.history_shooters(ctx, launches, hub_zone)
+        measured = any(getattr(L, "arc", None) for L in launches)  # flights in metres, each with its robot
+        shooter_of = {} if measured else self.history_shooters(ctx, launches, hub_zone)
         from ..vision.flight_fragments import join_hub_fragments
-        launches, joined = join_hub_fragments(launches, hub_zone, shooter_of, ctx.cal.view[2] / 1920)
+        joined = None
+        if not measured:
+            launches, joined = join_hub_fragments(launches, hub_zone, shooter_of, ctx.cal.view[2] / 1920)
         if joined:
             shooter_of = self.history_shooters(ctx, launches, hub_zone)
             ctx.notes.append(f"Joined {len(joined)} rising releases to hub-entry fragments (counted once).")
-        hub_links = self.link_hub_flights(ctx, launches, shooter_of, hub_zone) if HUB_LINK else {}
+        hub_links = self.link_hub_flights(ctx, launches, shooter_of, hub_zone) if HUB_LINK and not measured else {}
         for L in launches:
             period = period_of(ctx, L.entry_t if L.entry_t is not None else L.t0 + COUNT_LAG)
             if period is None:
                 continue
             into_hub = bool(L.target and L.target.endswith("_hub"))
-            at_hub = hub_zone(np.array([L.start[0]]), np.array([L.start[1]]))[0]
+            at_hub = not measured and hub_zone(np.array([L.start[0]]), np.array([L.start[1]]))[0]
             if at_hub and not (TRACE_ARCS and into_hub):
                 continue  # first seen at a HUB's top: FUEL bouncing off or dropping in, not a release
             rising = getattr(L, "rising", True)
-            if into_hub and HUB_LINK:
+            if measured:
+                slot = L.arc["slot"]
+                if slot.startswith("HP_"):
+                    hp_shots[slot[3:]][period] += L.n_pieces
+                    events.append({"t": round(L.release_t, 2), "period": period, "n": round(L.n_pieces, 2),
+                                   "start": [round(v) for v in L.start], "end": [round(v) for v in L.end],
+                                   "kind": "human_player", "alliance": slot[3:], "made": into_hub,
+                                   "entry_t": round(L.entry_t, 3) if L.entry_t is not None else None, **drawn_arc(L)})
+                    L.kind = "human_player"
+                    continue
+            elif into_hub and HUB_LINK:
                 # only the HUB's own alliance can have shot FUEL into it
                 slot = hub_links.get(id(L))
             else:
@@ -230,7 +259,7 @@ class Rebuilt2026(GamePlugin):
                     # arc back to the robot it came out of
                     slot, _ = self.trace_back(ctx, L, alliances=(L.target[:-4],) if into_hub else ("red", "blue"))
             ev = {"t": round(L.t0, 2), "period": period, "n": round(L.n_pieces, 2),
-                  "start": [round(v) for v in L.start], "end": [round(v) for v in L.end]}
+                  "start": [round(v) for v in L.start], "end": [round(v) for v in L.end], **(drawn_arc(L) if measured else {})}
             if slot is None:
                 if into_hub:
                     # Keep a real tracked entry visible even when its shooter is
@@ -251,7 +280,7 @@ class Rebuilt2026(GamePlugin):
                     unattributed += L.n_pieces
                 continue
             alliance = slot[:-1]
-            release_t = self.release_time(ctx, L, slot)
+            release_t = L.release_t if measured else self.release_time(ctx, L, slot)
             L.release_t = release_t
             team = ctx.team_at(slot, release_t)
             if team not in teams[alliance]:
@@ -263,6 +292,8 @@ class Rebuilt2026(GamePlugin):
                       entry_t=round(L.entry_t, 3) if L.entry_t is not None else None)
             zone = self.zone_for(alliance, r[:2]) if r else "own"
             is_made = getattr(L, "target", None) == f"{alliance}_hub"
+            if measured and L.arc["at_hub"]:
+                zone = "own"  # it went at the HUB: a shot, wherever on the line the robot stood
             ev.update(team=team, alliance=alliance, zone=zone, robot_xy=[round(r[0], 2), round(r[1], 2)] if r else None)
             # A tracked entry is a shot, including when its release is hidden.
             # The track's floor position can be an interpolation or a partially
@@ -317,10 +348,12 @@ class Rebuilt2026(GamePlugin):
 
         # Split official per-period hub counts among robots (+ human player).
         live = {}
-        columns = self.column_activity(ctx)
+        columns = None if measured else self.column_activity(ctx)
+        lag = self.count_lag(ctx, launches) if measured else None
         prior = self.event_prior(ctx.match.key, getattr(ctx, "event_matches", [])) if PRIOR_ALPHA > 0 else None
         for a in ("red", "blue"):
-            live[a], credit = self.live_weights(ctx, a, teams[a], shot_log, columns, prior)
+            live[a], credit = (self.entry_weights(ctx, a, teams[a], launches, lag) if measured else
+                               self.live_weights(ctx, a, teams[a], shot_log, columns, prior))
             events += credit
         scored = defaultdict(lambda: defaultdict(int))
         source = "breakdown" if bd else "overlay"
@@ -349,6 +382,8 @@ class Rebuilt2026(GamePlugin):
                     # not stretch one observed make to cover every unexplained
                     # ball in the period during final official reconciliation.
                     supported = min(official or 0, sum(weights.values()))
+                    if measured and supported >= MEASURED_SHARE * (official or 0):
+                        supported = official or 0  # the score was read a little short: the same robots shot the rest
                     split = self.proportional_split(supported, weights)
                 else:
                     fallback = {t: zone_time_period[t][per] for t in teams[a]}
@@ -399,7 +434,7 @@ class Rebuilt2026(GamePlugin):
             hs_tot = alliance_summary[a]
             # detection recall correction for feeds (shots/official fuel); bounded
             ratio = hs_tot["detection_ratio"]
-            k = float(np.clip(1.0 / ratio, 0.25, 2.5)) if ratio else 1.0
+            k = float(np.clip(1.0 / ratio, 0.25, 2.5)) if ratio and not measured else 1.0  # measured flights are balls
             for i, team in enumerate(teams[a]):
                 st = i + 1
                 at = bd.get(a, {}).get(f"autoTowerRobot{st}", "None") if bd else "Unknown"
@@ -828,6 +863,72 @@ class Rebuilt2026(GamePlugin):
         opr = dict(zip(teams, np.linalg.lstsq(A, b, rcond=None)[0]))
         mean = float(np.mean(list(opr.values())))
         return {t: ((max(v, 0.0) + PRIOR_K) / (mean + PRIOR_K)) ** PRIOR_ALPHA for t, v in opr.items()}
+
+    @staticmethod
+    def _entries(ctx: MatchContext, alliance: str, launches) -> tuple[np.ndarray, list, np.ndarray]:
+        """Balls that came down at a HUB: when, whose ("HP" for the human player), and how many of them went in."""
+        t, who, n = [], [], []
+        for L in launches:
+            slot = L.arc["slot"]
+            if L.entry_t is None or L.arc["in"] < 0.03 or alliance not in slot:
+                continue
+            t.append(L.entry_t)
+            who.append("HP" if slot.startswith("HP_") else ctx.team_at(slot, L.release_t))
+            n.append(L.n_pieces * L.arc["in"])
+        return np.array(t), who, np.array(n)
+
+    def count_lag(self, ctx: MatchContext, launches) -> float:
+        """How long after a ball fell into a HUB its point shows on the broadcast: where both lines up best."""
+        if ctx.timeline is None or ctx.clock is None:
+            return COUNT_LAG
+        fit = np.zeros(len(COUNT_LAGS))
+        for a in ("red", "blue"):
+            t, _, n = self._entries(ctx, a, launches)
+            d = [(x, min(k, 10)) for x, k in ctx.timeline.deltas(a)]
+            if len(t) < 10 or len(d) < 15:
+                continue
+            d = np.array(d, float)
+            for i, lag in enumerate(COUNT_LAGS):
+                u = d[:, 0][:, None] - lag - t[None]
+                fit[i] += (d[:, 1][:, None] * np.exp(-0.5 * (u / 0.5) ** 2) * n[None]).sum()
+        return float(COUNT_LAGS[fit.argmax()]) if fit.max() > 0 else COUNT_LAG
+
+    def entry_weights(self, ctx: MatchContext, alliance: str, teams: list[int], launches, lag: float):
+        """Credit every live score increase to the robots whose balls fell into the HUB just then (see live_weights,
+        which has to work from who was shooting; same result)."""
+        if ctx.timeline is None or ctx.clock is None:
+            return None, []
+        deltas = ctx.timeline.deltas(alliance)
+        if len(deltas) < 15:
+            return None, []
+        ends = (ctx.clock.auto_end_vt, ctx.clock.teleop_end_vt)
+        t, who, n = self._entries(ctx, alliance, launches)
+        names = [*teams, "HP"]
+        idx = np.array([names.index(w) if w in names else -1 for w in who], int)
+        t, n, idx = t[idx >= 0], n[idx >= 0], idx[idx >= 0]
+        out = defaultdict(lambda: defaultdict(float))
+        credit = []
+        for at, d in deltas:
+            if d >= 10 and any(-1.0 < at - e < 4.0 for e in ends):
+                continue  # TOWER points
+            per = period_of(ctx, at - lag)
+            if per is None or not len(t):
+                continue
+            for s in ENTRY_SPREAD:
+                u = (at - lag - t) / s
+                w = np.where(np.abs(u) < 3, np.exp(-0.5 * u * u), 0.0) * n
+                if w.sum() >= ENTRY_LEAST:
+                    break
+            if w.sum() < 0.02:
+                continue
+            for i, v in enumerate(np.bincount(idx, w, len(names)) / w.sum() * d):
+                if v < 0.005:
+                    continue
+                out[names[i]][per] += v
+                if names[i] != "HP":
+                    credit.append({"t": round(at, 2), "kind": "scored", "team": names[i], "alliance": alliance,
+                                   "period": per, "n": round(float(v), 2), "by": "flight"})
+        return out, credit
 
     def live_weights(self, ctx: MatchContext, alliance: str, teams: list[int], shot_log: list, columns=None,
                      prior: dict[int, float] | None = None):

@@ -97,13 +97,16 @@ export function toReplay(match) {
     // the balls on the carpet as the wide camera saw them, and which part of the carpet it sees (vision/floor_fuel.py)
     const seen = extra.fuel;
     if (seen && num(seen.hz) && Array.isArray(seen.balls) && seen.balls.length && seen.open) out.fuel = { hz: seen.hz, balls: seen.balls, open: seen.open };
-    // launches seen on the video: [t, who, "h" hub | "p" pass, how many, x cm, y cm]
+    // launches seen on the video: [t, who, "h" hub | "p" pass, how many, x cm, y cm], and where its flight was measured
+    // (vision/fuel_flights.py) also [seconds, x0, y0, z0, x1, y1, z1 in cm, 1 went in | 0 missed | null no shot at a HUB]
     out.launches = [];
     for (const e of events) {
-      const src = e.kind === "human_player" ? (e.alliance ? `HP_${e.alliance}` : null) : KIND[e.kind] ? who(e) : null;
+      const arc = Array.isArray(e.arc) && e.arc.length === 8 ? e.arc : null;
+      const kind = KIND[e.kind] ? (arc && arc[7] === null ? "p" : KIND[e.kind]) : arc && (e.kind === "feed" || e.kind === "knocked") ? "p" : null;
+      const src = e.kind === "human_player" ? (e.alliance ? `HP_${e.alliance}` : null) : kind ? who(e) : null;
       if (!src || !inside(at(e.t))) continue;
       const xy = e.robot_xy || [];
-      out.launches.push([at(e.t), src, KIND[e.kind], Math.max(1, Math.round(e.n || 1)), num(xy[0]) === null ? null : Math.round(xy[0] * 100), num(xy[1]) === null ? null : Math.round(xy[1] * 100)]);
+      out.launches.push([at(e.t), src, kind, Math.max(1, Math.round(e.n || 1)), num(xy[0]) === null ? null : Math.round(xy[0] * 100), num(xy[1]) === null ? null : Math.round(xy[1] * 100), ...(arc ? [arc] : [])]);
     }
     // fuel the official count credits: [t, alliance, who or null, how many (a share can be a fraction)]
     out.counted = events.filter((e) => e.kind === "scored" && e.alliance && inside(at(e.t))).map((e) => [at(e.t), e.alliance, who(e), e.n || 0]);
@@ -246,7 +249,15 @@ export function toMatch(R) {
   }
   // launches; several at once leave a few frames apart. A burst: launches of one robot under a second apart
   const rows = [], by = {};
-  for (const [t, src, kind, n, x, y] of R.launches || []) for (let k = 0; k < Math.min(n, 6); k++) rows.push([F(t) + 2 * k, null, src, 1, kind, x, y, null, null, 1]);
+  // (balls that were seen to fly side by side do so)
+  const beside = (arc, k) => {
+    if (!k) return arc;
+    const dx = arc[4] - arc[1], dy = arc[5] - arc[2], l = Math.hypot(dx, dy) || 1, o = 16 * (k % 2 ? 1 : -1) * Math.ceil(k / 2);
+    return [arc[0], arc[1] - dy / l * o, arc[2] + dx / l * o, arc[3], arc[4] - dy / l * o, arc[5] + dx / l * o, arc[6], arc[7]];
+  };
+  for (const [t, src, kind, n, x, y, arc] of R.launches || []) for (let k = 0; k < Math.min(n, 6); k++) rows.push(arc
+    ? [F(t), F(t) + Math.max(1, Math.round(arc[0] * FPS)), src, 1, kind, x, y, arc[4], arc[5], 1, beside(arc, k)]
+    : [F(t) + 2 * k, null, src, 1, kind, x, y, null, null, 1, null]);
   rows.sort((a, b) => a[0] - b[0]);
   for (const r of rows) (by[r[2]] || (by[r[2]] = [])).push(r[0]);
   for (const s of SLOTS) {
@@ -269,7 +280,7 @@ export function toMatch(R) {
     }
     m.seenFuel = { balls, cell, nx, ny: rows.length, open: rows.join(""), block: !!R.fuel.block };
   }
-  m.launches = { fields: ["launch_frame", "end_frame", "src", "attributed", "target", "launch_x_cm", "launch_y_cm", "land_x_cm", "land_y_cm", "conf"], rows };
+  m.launches = { fields: ["launch_frame", "end_frame", "src", "attributed", "target", "launch_x_cm", "launch_y_cm", "land_x_cm", "land_y_cm", "conf", "arc"], rows };
   // counted fuel, ball by ball, from the running shares: [frame, slot or null]
   m.counts = { red: [], blue: [] };
   const sum = {}, total = { red: 0, blue: 0 };

@@ -218,7 +218,7 @@ export function decode(m, geo) {
     F.forEach((k, i) => (o[k] = r[i]));
     const cm = (v) => (v === null || v === undefined ? null : v / 100);
     return { lf: o.launch_frame, ef: o.end_frame, src: o.src, att: !!o.attributed, tgt: o.target,
-      lx: cm(o.launch_x_cm), ly: cm(o.launch_y_cm), dx: cm(o.land_x_cm), dy: cm(o.land_y_cm), conf: o.conf,
+      lx: cm(o.launch_x_cm), ly: cm(o.launch_y_cm), dx: cm(o.land_x_cm), dy: cm(o.land_y_cm), conf: o.conf, arc: o.arc || null,
       al: allianceOf(o.src), hp: o.src.startsWith("HP_") };
   }).filter((L) => L.hp || (SLOTS.includes(L.src) && !D.absent[L.src]));
   classifyLaunches(D);
@@ -362,7 +362,7 @@ function classifyLaunches(D) {
         L.fromPt = onField(g, L.lx, L.ly);
         if (L.fromPt) { L.rx = L.lx; L.ry = L.ly; } else { L.rx = T.x[T.hold[i]]; L.ry = T.y[T.hold[i]]; }
       } else { L.rx = T.x[i]; L.ry = T.y[i]; }
-      if (L.kind === "h" && !g.inOwnZone(L.al, L.rx)) { L.kind = "p"; L.conv = true; }
+      if (L.kind === "h" && !L.arc && !g.inOwnZone(L.al, L.rx)) { L.kind = "p"; L.conv = true; }
     }
     if (L.kind === "h") { [L.tx, L.ty] = g.hub[L.al]; continue; }
     if (plausible(L, L.conv)) { L.tx = L.dx; L.ty = L.dy; L.fitLand = true; continue; }
@@ -836,6 +836,19 @@ export function simulate(D, onFrame = null) {
     return { lf, T: Ts * fps, Ts, x0, y0, z0, x1, y1, z1, vz, kind, al, src, hp, lane };
   }
 
+  // autoscout: a flight that was measured keeps its start, its time in the air and where it came down
+  function measured(F, [Ts, x0, y0, z0, x1, y1]) {
+    [F.x0, F.y0, F.z0, F.x1, F.y1] = [x0, y0, z0, x1, y1].map((v) => v / 100);
+    F.arc = true;
+    F.Ts = Math.max(Ts, 0.1); F.T = F.Ts * fps;
+    if (F.kind === "h") {                                    // into the opening, clear of its rim
+      const [hx, hy] = g.hub[F.al], r = Math.hypot(F.x1 - hx, F.y1 - hy), k = r > 0.40 ? 0.40 / r : 1;
+      F.off = [F.x1 - hx, F.y1 - hy]; F.x1 = hx + F.off[0] * k; F.y1 = hy + F.off[1] * k;
+    } else { F.x1 = clamp(F.x1, 0.12, g.L - 0.12); F.y1 = clamp(F.y1, 0.12, g.W - 0.12); }
+    F.vz = (F.z1 - F.z0 + 0.5 * G * F.Ts * F.Ts) / F.Ts;
+    return F;
+  }
+
   // Scoring shots do not all drop through the centre of the opening: each one ends at its own point inside the
   // hexagon (simulated; nothing measures where a ball enters). The spread is wider along the shot than across it and
   // stays 0.40 m from the centre, so the ball clears the rim (41.93 in across the flats). Balls from a wide shooter's lanes
@@ -880,6 +893,7 @@ export function simulate(D, onFrame = null) {
     if (L.lf < f0 || L.lf >= fEnd) continue;
     const from = !L.hp && L.ns ? [L.rx, L.ry] : null;
     const F = makeFlight(L.src, L.al, L.hp, L.lf, L.kind, L.tx, L.ty, (L.ef - L.lf) / fps, from);
+    if (L.arc) measured(F, L.arc);
     F.L = L; F.conv = L.conv; F.from = from;
     launches.push(F);
   }
@@ -895,7 +909,7 @@ export function simulate(D, onFrame = null) {
     // of the alliance will do, and without one the count only flashes
     for (const [f, slot] of (D.raw.counts && D.raw.counts[al]) || []) {
       S.hubFlash[al].push(f);
-      const fits = (a) => !a.used && f - a.f >= -45 && f - a.f <= 75;
+      const fits = (a) => !a.used && !(a.F.L.arc && a.F.L.arc[7] === 0) && f - a.f >= -45 && f - a.f <= 75;   // (a measured miss is one)
       const best = arr.find((a) => fits(a) && a.F.src === slot) || (slot ? null : arr.find(fits));
       if (best) best.used = true; else unseen.push({ f, al, slot, credited: true });
     }
@@ -922,11 +936,12 @@ export function simulate(D, onFrame = null) {
       let ux = hx - F.x0, uy = hy - F.y0;
       const ul = Math.hypot(ux, uy) || 1; ux /= ul; uy /= ul;
       const nearSide = rng() < 0.65;
-      const th = Math.atan2(nearSide ? -uy : uy, nearSide ? -ux : ux) + (rng() - 0.5) * 1.2;
+      const th = F.arc && Math.hypot(...F.off) > 0.2 ? Math.atan2(F.off[1], F.off[0]) : Math.atan2(nearSide ? -uy : uy, nearSide ? -ux : ux) + (rng() - 0.5) * 1.2;
       const c = Math.cos(th), sn = Math.sin(th);
       const rf = (41.93 * IN) / Math.sqrt(3);
       const r = Math.max(rf + BALL_R + 0.01, (g.HUB_HALF + BALL_R + 0.01) / Math.max(Math.abs(c), Math.abs(sn)));
       const M = makeFlight(F.src, al, F.hp, F.lf, "m", hx + c * r, hy + sn * r, F.L ? (F.L.ef - F.L.lf) / fps : null, F.from);
+      if (F.arc) { Object.assign(M, { x0: F.x0, y0: F.y0, z0: F.z0, Ts: F.Ts, T: F.T }); M.vz = (M.z1 - M.z0 + 0.5 * G * M.Ts * M.Ts) / M.Ts; }
       Object.assign(F, M, { L: F.L, conv: F.conv, from: F.from, miss: true, rimN: [c, sn], near: nearSide, lane: F.lane });
     }
   }
@@ -975,6 +990,7 @@ export function simulate(D, onFrame = null) {
     return [best, rest];
   };
   for (const F of launches) {
+    if (F.arc) { if (!F.hp) busy[F.src][F.lane][F.lf - f0]++; continue; }
     if (!F.hp && !F.from) { F.lane = restedLane(F.src, F.lf)[0]; aimFrom(F, twin(busy[F.src][F.lane][F.lf - f0]++)); }
     if (F.kind === "h") { scatterHub(F); }
   }

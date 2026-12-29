@@ -74,6 +74,22 @@ test("2026 fuel: launches, counts by robot, and all 504 pieces accounted for at 
   assert.deepEqual([stats.totalMin, stats.totalMax], [504, 504]);
 });
 
+test("2026 fuel whose flight was measured flies that path; a measured miss is not counted", () => {
+  const arc = (n) => [1.1, 1390, 310, 57, 1200, 410, 183, n];
+  const ev = [{ t: 14, kind: "shot", alliance: "red", team: 254, n: 2, robot_xy: [14, 3], arc: arc(1) }, { t: 16, kind: "shot", alliance: "red", team: 254, n: 1, robot_xy: [14, 3], arc: arc(0) },
+    { t: 18, kind: "feed", alliance: "red", team: 254, n: 1, robot_xy: [8, 3], arc: [1.4, 800, 300, 57, 1400, 500, 7, null] }, { t: 19, kind: "feed", alliance: "red", team: 254, n: 3 },
+    ...[15.3, 15.4, 17.3].map((t) => ({ t, kind: "scored", alliance: "red", team: 254, n: 1 }))];
+  const R = toReplay(match(2026, ev));
+  assert.deepEqual(R.launches.map((l) => l[2]), ["h", "h", "p"]);
+  const S = simulate(decode(toMatch(R), makeGeo(FIELD_2026))), F = S.flights.filter((f) => f.arc).sort((a, b) => a.lf - b.lf);
+  assert.equal(F.length, 4);
+  assert.ok(Math.abs(Math.hypot(F[0].x0 - F[1].x0, F[0].y0 - F[1].y0) - 0.16) < 0.01);       // two side by side
+  assert.deepEqual([F[3].x0, F[3].y0, F[3].x1, F[3].y1, F[3].kind], [8, 3, 14, 5, "p"]);
+  assert.deepEqual(F.slice(0, 3).map((f) => !!f.miss), [false, false, true]);
+  assert.ok(Math.abs(F[2].z0 + F[2].vz * F[2].Ts - 4.905 * F[2].Ts ** 2 - F[2].z1) < 1e-6 && Math.abs(F[2].T / FPS - 1.1) < 1e-9);
+  assert.deepEqual([S.stats.totalMin, S.stats.totalMax], [504, 504]);
+});
+
 test("2026 fuel the camera saw lies where it saw it, and one that vanishes beside a robot is in it", () => {
   const nx = 67, rows = Array.from({ length: 33 }, () => "1".repeat(nx));       // the whole carpet in sight
   const fuel = { hz: 5, open: { cell: 0.25, nx, rows }, balls: [[0, 700, 600, 200, 700, 600], [5, 350, 300, 15, 350, 300], [20, 900, 200, 25, 1000, 200]] };
