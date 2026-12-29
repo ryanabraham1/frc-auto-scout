@@ -758,9 +758,9 @@ export async function mount(rootEl, opts = {}) {
   const { root: fieldRoot, refs, useCad } = (is25 ? buildField2025 : buildField)(geo, { small });
   scene.add(fieldRoot);
   // a model at hand is used at once, one still on its way when it comes
-  const whenModel = (k, use) => {
-    if (cad[k]) use(cad[k]);
-    else if (coming[k]) coming[k].then((x) => { if (x && !dead) { use(x); redraw(); } });
+  const whenModel = (k, apply) => {
+    if (cad[k]) apply(cad[k]);
+    else if (coming[k]) coming[k].then((x) => { if (x && !dead) { apply(x); redraw(); } });
   };
   whenModel("field", useCad);
 
