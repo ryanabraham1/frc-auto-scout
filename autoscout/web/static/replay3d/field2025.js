@@ -51,7 +51,7 @@ export function buildField2025(geo, { small = false } = {}) {
   const M = { alu: sf(ME, 0xd2d4d8), steel: sf(ME, 0x94979c), dark: sf(MT, 0x33353b), black: sf(MT, 0x1f2024), white: sf(MT, 0xefefeb), grey: sf(GL, 0x6c7178), branch: sf(GL, 0x9b6fc4),
     red: sf(GL, COLORS.red), blue: sf(GL, COLORS.blue), lineRed: sf(MT, 0xc4262e), lineBlue: sf(MT, 0x2359c8), art: sf(MT, 0xffffff) };
   const line = { red: M.lineRed, blue: M.lineBlue };
-  // drawn beside the CAD too (the rest is what the model replaces, useCad): prints, tape and tags, signs, nets, cages
+  // drawn beside the CAD too (the rest is what the model replaces, showCad): prints, tape and tags, signs, nets, cages
   const keeps = new Set([M.art, M.white, M.lineRed, M.lineBlue]);
   let keep = false;
   const add = (g, s, x = 0, y = 0, z = 0) => {
@@ -229,6 +229,6 @@ export function buildField2025(geo, { small = false } = {}) {
   carpet.position.set(L / 2, W / 2, 0);
   carpet.receiveShadow = true;
   root.add(crowd, carpet, LK.hallFloor(cs, 13), LK.stands(cs), shapes);
-  const useCad = (model) => { const made = addField(root, model, { clear }); shapes.removeFromParent(); for (const o of shapes.children) o.geometry.dispose(); return made; };
-  return { root, refs, useCad };
+  const showCad = (model) => { const made = addField(root, model, { clear }); shapes.removeFromParent(); for (const o of shapes.children) o.geometry.dispose(); return made; };
+  return { root, refs, showCad };
 }
