@@ -347,6 +347,7 @@ class Marks:
         self.Q = Q
         self.tree = tree_of(Q) if len(Q) else None
         self.used = np.zeros(len(Q) + 1, bool)
+        self.cover = None  # squares of the picture in which balls are not seen
         # what a mark is worth: little where many lie about it by chance (40 px around)
         self.worth = np.zeros(len(Q) + 1)
         if len(Q):
@@ -363,6 +364,23 @@ class Marks:
         hit = dd < gate[on]
         i[on], d[on] = np.where(hit, ii, -1), np.where(hit, dd, np.inf)
         return i, d
+
+    def covered(self, uv) -> np.ndarray:
+        """Places in the picture where balls are hidden: score graphics, poles, people."""
+        if self.cover is None:
+            return np.zeros(uv.shape[:-1], bool)
+        i = np.clip(np.nan_to_num(uv) // SQUARE, 0, np.array(self.cover.shape) - 1).astype(int)
+        return self.cover[i[..., 0], i[..., 1]]
+
+    def learn_cover(self, arcs: "Arcs", area) -> bool:
+        """Where the balls of known flights have no marks, time after time. -> is there such a place?"""
+        shape = (int(area[2] // SQUARE) + 1, int(area[3] // SQUARE) + 1)
+        i = np.clip(np.nan_to_num(arcs.uv) // SQUARE, 0, np.array(shape) - 1).astype(int)
+        at = i[..., 0] * shape[1] + i[..., 1]
+        there = np.bincount(at[arcs.seen], minlength=shape[0] * shape[1])
+        hit = np.bincount(at[arcs.seen & (arcs.j >= 0)], minlength=shape[0] * shape[1])
+        self.cover = ((there >= PASSED) & (hit < HARDLY * there)).reshape(shape)
+        return bool(self.cover.any())
 
     def twins(self, apart: float = 8.0) -> np.ndarray:
         """The other mark that lies this close (px) in the same picture, -1 when there is none."""
@@ -386,6 +404,7 @@ class Arcs:
     seen: np.ndarray  # pictures that should show it
     chi: np.ndarray
     score: np.ndarray
+    uv: np.ndarray  # where it is in the pictures F
 
     def __len__(self):
         return len(self.who)
@@ -488,8 +507,8 @@ def grow(cam, marks: Marks, robots: Robots, who, X, f0, fps, area, first, last, 
         first = np.where(n >= 4, np.minimum(first, np.where(h, F, 1e9).min(1)), first)
         last = np.where(n >= 4, np.maximum(last, np.where(h, F, -1).max(1)), last)
     chi = chi + NOT_THEIRS * ((hub >= 0) & (hub != SIDE[who]))
-    seen = on & (seen | (j >= 0))
-    return Arcs(who, X, f0, start, stop, hub, F, j, d, seen, chi, points(j, d, seen, chi, marks.worth))
+    seen = on & ((seen & ~marks.covered(uv)) | (j >= 0))
+    return Arcs(who, X, f0, start, stop, hub, F, j, d, seen, chi, points(j, d, seen, chi, marks.worth), uv.astype(np.float32))
 
 
 def lands(X, over: float = 1.0) -> np.ndarray:
@@ -570,6 +589,8 @@ def choose(arcs: Arcs, marks: Marks, least: float = SURE_TOTAL) -> list[int]:
     return out
 
 
+LONG_RUN, CLOSE = 12, 9.0  # marks, and chi2 of the launch point, of arcs that say where balls are hidden
+SQUARE, PASSED, HARDLY = 20, 5, 0.3  # px; flights through a square, and the share of them seen in it under which it hides balls
 BEFORE, STEP = 15, 0.5  # pictures before and after a robot's launch in which it is searched for more, and how finely
 BESIDE, TOGETHER = (-0.33, -0.165, 0.165, 0.33), 3.0  # m to the side, pictures before and after: the balls of one volley
 
@@ -624,7 +645,7 @@ def find(M: np.ndarray, cam, robots: Robots, fps: float, area, say=None) -> Arcs
     T = link(marks.Q, min(11.0 * near / fps, 75.0), 0.7 * G / fps ** 2 * near, fps=fps)
     size = (T >= 0).sum(1)
     say(f"{len(T)} pieces, {(size >= 8).sum()} of 8 and more")
-    got = []
+    got, tried = [], []
     for least, most in ((8, 99), (5, 8)):  # the long ones first: most marks of the short ones are theirs
         t = T[(size >= least) & (size < most)]
         t = t[((t >= 0) & ~marks.used[t]).sum(1) >= np.maximum(4, 0.6 * (t >= 0).sum(1))]
@@ -633,10 +654,30 @@ def find(M: np.ndarray, cam, robots: Robots, fps: float, area, say=None) -> Arcs
             continue
         k = choose(A, marks)
         got.append(A.take(k))
+        tried.append(A)
         say(f"{len(t)} pieces, {len(A)} arcs, {len(k)} flights")
+    if not got:
+        return None
+    # where can no ball be seen? Asked of every long run of marks, also of those that were given up for what they lack
+    marks.used[:] = False
+    A = tried[0]
+    A = A.take(((A.j >= 0).sum(1) >= LONG_RUN) & (A.chi < CLOSE))
+    A.score = (A.j >= 0).sum(1) - 0.2 * A.chi
+    A.seen, seen = A.j >= 0, A.seen
+    k = choose(A, marks)
+    A.seen = seen
+    marks.used[:] = False
+    for g in got:
+        marks.used[g.j[g.j >= 0]] = True
+    if marks.learn_cover(A.take(k), area):  # choose again
+        marks.used[:] = False
+        got = []
+        for A in tried:
+            A.seen &= ~marks.covered(A.uv) | (A.j >= 0)
+            A.score = points(A.j, A.d, A.seen, A.chi, marks.worth)
+            got.append(A.take(choose(A, marks)))
+        say(f"{marks.cover.sum()} squares hide balls, {sum(map(len, got))} flights")
     for _ in range(2):
-        if not got:
-            return None
         A = between(cam, marks, robots, Arcs.join(got), fps, area)
         k = choose(A, marks) if A is not None else []
         say(f"{0 if A is None else len(A)} more arcs from what robots were seen to shoot, {len(k)} flights")

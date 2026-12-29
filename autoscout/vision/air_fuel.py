@@ -18,7 +18,9 @@ LEAST = 0.45  # of a cell of 4x4 pixels: less is the flicker of the video on bal
 REACH = 12  # px around moving yellow in which a ball's middle can lie
 AROUND = 24  # px, how far the network looks
 AT_ONCE = 4  # pictures
-THIN, CHANGED, SAME = 12, 25, 0.05  # every so many px are compared to tell a repeated picture; of 255; share of the usual change
+THIN, CHANGED, SAME = 12, 25, 0.2  # every so many px are compared to tell a repeated picture; of 255; share of the usual change (0.15 and less for repeats, 0.3 and more for new pictures in four broadcasts)
+
+TWICE = 1 / 3  # of the pictures repeated: the camera made half as many as the stream has
 
 
 class AirFuel:
@@ -32,6 +34,7 @@ class AirFuel:
         self.marks: list[np.ndarray] = []
         self.pictures = 0
         self.thin, self.fresh, self.usual = None, 0.0, 0.0
+        self.seen = self.old = 0  # pictures of the video, and how many of them were repeats
         self.woven = [0.0, 0.0]  # how much lines differ from the next one, and from the one after that, where it moves
 
     def see(self, t: float, picture: np.ndarray) -> float:
@@ -39,7 +42,9 @@ class AirFuel:
         thin = picture[::THIN, ::THIN, 1].astype(np.int16)
         change = np.inf if self.thin is None else int((np.abs(thin - self.thin) > CHANGED).sum())
         self.thin = thin
+        self.seen += 1
         if change <= max(1.0, SAME * self.usual) and self.usual > 20:
+            self.old += 1
             return t - self.fresh
         if np.isfinite(change):
             self.usual += 0.05 * (change - self.usual)
@@ -94,11 +99,17 @@ class AirFuel:
             self.marks.append(got[got[:, 0] == k, 1:])
         return [None] * len(items)
 
+    def ages(self) -> np.ndarray:
+        """How old each picture was (s). A camera of 30 pictures a second in a stream of 60 shows each twice: which of the
+        two was looked at says nothing, the camera's own steps are even, and only pictures it repeats beyond that count."""
+        behind = np.array(self.behind)
+        return np.where(behind < 0.9 / HZ, 0.0, behind) if self.old > TWICE * self.seen else behind
+
     def table(self, corner=(0, 0)) -> dict:
         """What is saved with the match: times of the pictures, how old each was, and marks in the pixels of the whole picture."""
         marks = np.concatenate(self.marks).astype(np.float32) if self.marks else np.zeros((0, 3), np.float32)
         marks[:, :2] += np.asarray(corner, np.float32)
-        return {"t": np.array(self.t), "behind": np.array(self.behind, np.float32), "n": np.array([len(m) for m in self.marks], np.int32), "marks": marks}
+        return {"t": np.array(self.t), "behind": self.ages().astype(np.float32), "n": np.array([len(m) for m in self.marks], np.int32), "marks": marks}
 
 
 def one_moment(x):

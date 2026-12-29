@@ -72,3 +72,15 @@ def test_flights_in_a_stream_that_repeats_pictures():
     got = ff.launches({**table, "behind": behind}, cam, tracks, (1920, 1080), (0, 0, 1920, 700))
     assert len(got) == 1 and got[0].arc["slot"] == "red0"
     assert abs(got[0].arc["t"] - 19.3 / fps) < 0.02 and np.hypot(*(np.array(got[0].arc["p"][:2]) - X[0, :2])) < 0.15
+
+
+def test_a_camera_of_half_the_streams_pictures_has_even_steps():
+    g = np.random.default_rng(0)
+    for doubled in (True, False):
+        A = AirFuel(Middles())
+        shown = [g.integers(0, 255, (400, 640, 3), np.uint8) for _ in range(120)]
+        for k in range(120):
+            age = A.see(k / 60, shown[k // 2 * 2 if doubled or k == 81 else k])
+            if k % 2:
+                A.behind.append(age)
+        assert (A.ages() > 0).sum() == (0 if doubled else 1)
