@@ -303,7 +303,8 @@ may hang (`multicam.BUMPER_LOW`). Saved sightings placed again, without a new ru
 | Ours now | 99.2 | 98.9 | 97.9 | 96.5 | 0.124 m |
 | FRC Vision Scout | 99.7 | 99.6 | 98.3 | 94.1 | 0.143 m |
 
-The hand marks move by 0.1 either way. 2025 keeps the old rule, since about half of its side sightings (743 of 1,549 in
+The hand marks move by 0.2 or less either way, and 2026hop_qm45 run afresh with and without it says the same (97.0 against
+97.1 at 1 m, 82.0 both at 0.5 m). 2025 keeps the old rule, since about half of its side sightings (743 of 1,549 in
 2025casj_qm41) are placed like this and only a fresh run could check it. What is left on 2026oncmp1_sf1m1 is mostly
 stretches of 1 to 3 s with no box at all, drawn as a curve.
 
