@@ -75,6 +75,12 @@ the 2025 plugin grew them late, on top of older logic that did worse.
     labels were enough for 96%. It is a check on the official map too, which people enter and sometimes get wrong.
   - Do not assume one piece per visit to the scoring element. On 2025 the best robots placed two coral
     3 to 4 s apart without leaving the REEF area, and a rule built on that cost 6 points.
+- **Two cameras rarely agree on when a spot filled.** Something hides the spot in one of them. Take a candidate time from
+  each view's own step and from the piece's resting box, and let a robot standing at the spot choose between them. A
+  view that never saw the step says nothing; do not average it in.
+- **Two actions worth the same points look alike on the score.** 2025's LEAVE and AUTO L1 are both 3. Let a piece seen
+  landing claim any score of that value in AUTO, but only there: doing the same in TELEOP made L1 worse.
+- **Tried, no gain:** crediting a piece to the robot last seen carrying it (50 of 156 right).
 - **Credit the piece, not the score.** Scores entered by people post up to 20 s late and in bursts.
   Find when each piece came to rest on its scoring location in the video, and credit the robot standing
   at that location's scoring spot then. Use the score's jumps only to keep the counts right.

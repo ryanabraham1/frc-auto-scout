@@ -453,3 +453,22 @@ wide shot alone 96.1% / 94.6%, close-up alone 98.5% / 94.9%, both 98.2% / 97.0%.
   matches' scored coral.
 
 `--set autoscout.pipeline.SPOTS_NAME=none` gives the old boxes-only read.
+
+## Names, fill times and faster processing together, December 28
+
+Five matches processed from their video by the old code (`77b3020`) and by this one (qm1, 10, 20, 41, 50), and the 62
+saved results analysed again. Scout sheets, only where FMS confirms them; small numbers, so read one coral as noise.
+
+| | five fresh, old | five fresh, new | 62 saved, new |
+| --- | --- | --- | --- |
+| coral | 96.8% (n=63) | 96.8% | 95.2% (n=867; old 95.3%) |
+| L2-L4 | 100% (n=57) | 98.2% | 97.2% |
+| L1 | 66.7% (n=6) | 83.3% | 81.9% |
+| AUTO | 77.8% (n=9) | 88.9% | 92.1% |
+| PROCESSOR | 87.5% (n=8) | 100% | 89.9% |
+
+So coral credit is a tie; the gain is in names (670 and 100 no longer trade places in qm41), algae and L1. The one L2 lost
+(qm20, blue I at 114 s) was behind an algae: both versions time it by when the algae left, and the old one guessed well.
+On four simulated matches wrong coral went from 31 to 20 of 244 and fills timed within 3 s from 88% to 93%.
+A match took 173 to 183 s on the RTX 3060 with nothing else running, as before (171 to 173 s).
+Not done: the whole event processed afresh. Saved results keep the names their own run gave the tracks.
