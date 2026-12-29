@@ -17,6 +17,7 @@ place is known. Together they fix its path in metres, also inside a stream of a 
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import numpy as np
@@ -303,11 +304,13 @@ def into(xy, r: float = HUB_R) -> np.ndarray:
 
 
 # ---------------------------------------------------------------------------------------------- 3. growing
+PIECES = 1000  # looked at in one go
 LONG = 46  # pictures an arc is followed at most, from its launch
 GATE = 3.6  # px, a mark this close to the arc is its ball (more for near, large balls)
 MISS, LATE, AGAINST = 0.75, 0.8, 0.10  # cost of a picture that lacks the ball, more before its first mark; of the launch point's chi2
 SURE_TOTAL = 3.0  # least score of a flight
 FEWEST, SHORTEST = 6, 4  # marks nobody else has; and for a ball that is in the picture only for a moment
+HOPE, AHEAD, ASTRAY = 0.6, 6, 12.0  # a short piece's first guess must have marks this often, so many pictures on, this near (px)
 SPREAD, FULL = 1.6, 7.0  # px, a ball's marks off its arc; what a mark all by itself says (log of its odds), which counts as 1
 
 
@@ -474,25 +477,37 @@ def rise(X) -> np.ndarray:
     return np.where((np.hypot(X[:, 3], X[:, 4]) < FASTEST_OUT) & (up < FASTEST_UP), up, 0.0)
 
 
-def seeds(cam, marks: Marks, robots: Robots, T: np.ndarray, fps: float, area, best: int = 3) -> Arcs | None:
+def seeds(cam, marks: Marks, robots: Robots, T: np.ndarray, fps: float, area, best: int = 3, short: bool = False) -> Arcs | None:
     """Arcs from linked pieces (rows of indices, -1 none), each for the `best` robots it may have come from."""
-    out = []
-    for a in range(0, len(T), 4000):
-        t = T[a:a + 4000]
+    def some(t):
         W = t >= 0
         F = np.where(W, marks.Q[t, 0], marks.Q[t[:, :1], 0]).astype(float)
         UV = marks.Q[np.maximum(t, 0), 1:3].astype(float)
         r, c, X = guess(cam, F, UV, W, fps, robots, best=best)
         i, b = np.nonzero((c < 25) & (c < c[:, :1] + np.where(W.sum(1) >= 8, 6, 10)[:, None]) & (rise(X.reshape(-1, 6)).reshape(c.shape) > LEAST_RISE - 0.4))
         if not len(i):
-            continue
-        X, who, F, W = X[i, b], r[i, b], F[i], W[i]
+            return None
+        X, who = X[i, b], r[i, b]
+        if short:  # most of these are chance: one look along the guess, before it is worked out
+            f = F[i, :1] + np.arange(-AHEAD, 8 + AHEAD)
+            p, _ = fly(X, (f - F[i, :1]) / fps)
+            uv = show(cam, p)
+            on = (uv[..., 0] > area[0]) & (uv[..., 0] < area[2]) & (uv[..., 1] > area[1]) & (uv[..., 1] < area[3])
+            on &= (f >= F[i, 0, None] - release(X)[:, None] * fps) & (p[..., 2] > R)
+            k = (marks.near(f, uv, on, np.full(f.shape, ASTRAY))[0] >= 0).sum(1) >= HOPE * on.sum(1)
+            i, X, who = i[k], X[k], who[k]
+            if not len(i):
+                return None
+        F, W = F[i], W[i]
         q = np.arange(len(i))
         X, off, chi = refine(cam, F, UV[i], W, fps, X, F[:, 0], lambda f: robots.at(f)[0][q, who], lambda f: robots.at(f)[1][q, who], SIDE[who], rounds=3)
         rms = np.sqrt((np.where(W, off, 0) ** 2).sum(1) / W.sum(1))
         ok = (rms < 2.2) & (chi < 25) & np.isfinite(X).all(1) & (rise(X) > LEAST_RISE)
-        if ok.any():
-            out.append(grow(cam, marks, robots, who[ok], X[ok], F[ok, 0], fps, area, F[ok, 0], F[ok].max(1)))
+        return grow(cam, marks, robots, who[ok], X[ok], F[ok, 0], fps, area, F[ok, 0], F[ok].max(1)) if ok.any() else None
+
+    # few at a time, which stay in the processor's cache, and in some threads
+    with ThreadPoolExecutor(WORKERS) as pool:
+        out = [A for A in pool.map(some, (T[a:a + PIECES] for a in range(0, len(T), PIECES))) if A is not None]
     if not out:
         return None
     A = Arcs.join(out)
@@ -586,7 +601,7 @@ def find(M: np.ndarray, cam, robots: Robots, fps: float, area, say=None) -> Arcs
     for least, most in ((8, 99), (5, 8)):  # the long ones first: most marks of the short ones are theirs
         t = T[(size >= least) & (size < most)]
         t = t[((t >= 0) & ~marks.used[t]).sum(1) >= np.maximum(4, 0.6 * (t >= 0).sum(1))]
-        A = seeds(cam, marks, robots, t, fps, area)
+        A = seeds(cam, marks, robots, t, fps, area, short=least < 8)
         if A is None:
             continue
         k = choose(A, marks)

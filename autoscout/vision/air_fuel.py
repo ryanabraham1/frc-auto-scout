@@ -12,7 +12,8 @@ from .floor_fuel import Finder
 HZ = 30.0  # pictures a second that are looked at
 SURE = 0.3
 CORE, EDGE = 64, 24  # px: a tile, and what is seen around it (the network looks this far)
-MOVED, YELLOW, BRIGHT = 14, 34, 80  # of 255: change since the picture before, yellow over blue, and how bright
+MORE, YELLOW, BRIGHT = 25, 34, 80  # of 255: yellow gained since the picture before, yellow over blue, and how bright
+LEAST = 0.45  # of a cell of 4x4 pixels: less is the flicker of the video on balls lying still
 REACH = 12  # px around moving yellow in which a ball's middle can lie
 MOST = 160  # tiles in one go
 
@@ -36,14 +37,14 @@ class AirFuel:
             x = torch.from_numpy(np.stack([p for _, p in items])).to(f.device).permute(0, 3, 1, 2)
             before = torch.cat([x[:1] if self.last is None else self.last, x[:-1]])
             self.last = x[-1:].clone()
-            b, g, r = x[:, 0].short(), x[:, 1].short(), x[:, 2].short()
-            on = (torch.minimum(r, g) - b > YELLOW) & (g > BRIGHT)
-            on &= (x.short() - before.short()).abs().amax(1) > MOVED
+            # yellow that was not there a picture ago: balls lying still are none, whatever the video does to their edges
+            yellow = lambda q: torch.minimum(q[:, 1], q[:, 2]).short() - q[:, 0].short()  # noqa: E731
+            now = yellow(x)
+            on = (now > YELLOW) & (x[:, 1] > BRIGHT) & (now - yellow(before) > MORE)
             h, w = x.shape[-2:]
             rows, cols = -(-h // CORE), -(-w // CORE)
-            # two pixels together at the least: a single one is noise of the video
             near = F.pad(on[:, None].float() if f.device == "cpu" else on[:, None].half(), (0, cols * CORE - w, 0, rows * CORE - h))
-            near = (F.avg_pool2d(near, 4, 4) > 0.15).to(near.dtype)
+            near = (F.avg_pool2d(near, 4, 4) > LEAST).to(near.dtype)
             k = REACH // 4
             near = F.max_pool2d(F.max_pool2d(near, 2 * k + 1, 1, k), CORE // 4)[:, 0] > 0
             n, i, j = torch.nonzero(near, as_tuple=True)
