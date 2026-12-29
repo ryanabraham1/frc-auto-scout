@@ -228,7 +228,7 @@ export function buildField2025(geo, { small = false } = {}) {
   const cs = [(L - CARPET.x) / 2, (W - CARPET.y) / 2, (L + CARPET.x) / 2, (W + CARPET.y) / 2], carpet = new THREE.Mesh(new THREE.PlaneGeometry(CARPET.x, CARPET.y), LK.carpetMaterial(cs, contacts));
   carpet.position.set(L / 2, W / 2, 0);
   carpet.receiveShadow = true;
-  root.add(crowd, carpet, LK.hallFloor(cs, 13), shapes);
+  root.add(crowd, carpet, LK.hallFloor(cs, 13), LK.stands(cs), shapes);
   const useCad = (model) => { const made = addField(root, model, { clear }); shapes.removeFromParent(); for (const o of shapes.children) o.geometry.dispose(); return made; };
   return { root, refs, useCad };
 }

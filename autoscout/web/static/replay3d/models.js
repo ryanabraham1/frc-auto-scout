@@ -61,8 +61,9 @@ export function unpack(buf) {
   return head;
 }
 
-/** One mesh of a model as a geometry with its colours (darker where little light gets to) and surfaces per vertex. */
-export function modelGeometry(m, { deep = 0.62, recolour = null } = {}) {
+/** One mesh of a model as a geometry with its colours (darker where little light gets to) and surfaces per vertex.
+ *  coarse: the few triangles for a phone-size view, where the file has them. */
+export function modelGeometry(m, { deep = 0.62, recolour = null, coarse = false } = {}) {
   const g = new THREE.BufferGeometry(), V = m.V, c = new Float32Array(3 * V), s = new Float32Array(V);
   const pal = m.pal.map(([hex, surf]) => [...new THREE.Color(`#${(recolour && recolour[hex]) || hex}`).toArray(), surf]);
   for (let k = 0; k < V; k++) {
@@ -75,17 +76,16 @@ export function modelGeometry(m, { deep = 0.62, recolour = null } = {}) {
   g.setAttribute("surf", new THREE.BufferAttribute(s, 1));
   if (m.part) g.setAttribute("part", new THREE.BufferAttribute(Float32Array.from(m.part), 1));
   g.setIndex(new THREE.BufferAttribute(m.index, 1));
-  g.setDrawRange(0, m.I[0]);
+  if (coarse && m.I[1]) g.setDrawRange(m.I[0], m.I[1]); else g.setDrawRange(0, m.I[0]);
   return g;
 }
 
 /** The mesh's shadow pass draws its few big triangles (the last of the index) instead of all of them. */
 export function castCheaply(mesh, m) {
   if (!m.I[2]) return;
-  const g = mesh.geometry, from = m.I[0] + m.I[1];
-  let was = 0;
-  mesh.onBeforeShadow = () => { was = g.drawRange.count; g.setDrawRange(from, m.I[2]); };
-  mesh.onAfterShadow = () => g.setDrawRange(0, was);
+  const g = mesh.geometry, { start, count } = g.drawRange;
+  mesh.onBeforeShadow = () => g.setDrawRange(m.I[0] + m.I[1], m.I[2]);
+  mesh.onAfterShadow = () => g.setDrawRange(start, count);
 }
 
 /** surf, per vertex: 0 cloth and rubber, about 0.4 plastic, 1 bare metal; the same scale as the robots' (robots.js). */

@@ -825,6 +825,7 @@ export async function mount(rootEl, opts = {}) {
   ghosts.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   ghosts.frustumCulled = false;
   scene.add(ghosts);
+  if (is25) for (const o of [balls, air, ballPatch, ghosts]) o.count = 0;      // no FUEL in 2025: nothing else sets these
 
   // contact sparks (pooled)
   const sparks = [];
@@ -1805,6 +1806,12 @@ export async function mount(rootEl, opts = {}) {
       if (absent[s] || !p) return [s, { notSeen: null, forS: null, x: null, y: null }];
       return [s, { notSeen: p.ns, forS: p.ns ? +p.nsS.toFixed(3) : 0, x: robots[s].root.position.x, y: robots[s].root.position.y, est: p.est, view: p.view }];
     })),
+    // what one picture costs (its shadows too), and how long n of them take with the graphics card's work waited for
+    debugCost: (n = 1) => {
+      const px = new Uint8Array(4), gl = renderer.getContext(), t0 = performance.now();
+      for (let k = 0; k < n; k++) { updateScene(t); renderer.render(scene, camera); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); }
+      return { calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, ms: (performance.now() - t0) / n };
+    },
     debugDraw: () => ({ pictures, inView: inView(), ballsTo: sim.upTo < 0 ? -Infinity : toSec(sim.upTo) }),
     debugInput: () => ({
       pointers: ctl.pointers.size, gesture: ctl.gesture, touchAction: getComputedStyle(canvas).touchAction,

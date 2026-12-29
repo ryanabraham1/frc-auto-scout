@@ -20,7 +20,7 @@ import { HUB_IN } from "./physics.js";
 import { peopleGeometry } from "./people.js";
 import { addField } from "./models.js";
 
-export const COLORS = { red: 0xb01f20, blue: 0x1c459c, redDark: 0x6e1a22, blueDark: 0x1a2f6e, fuel: 0xf3ea1e };
+export const COLORS = { red: 0xb01f20, blue: 0x0c56a6, redDark: 0x6e1a22, blueDark: 0x1a2f6e, fuel: 0xf3ea1e };
 export const CARPET = { x: 888 * IN, y: 360 * IN };        // two rolls, past the field's ends and sides [FE-2026-01]
 
 // AprilTags [WPILib 2026-rebuilt-welded.json, as field_geometry.TAGS]: id: [x, y, z, yaw deg]
@@ -476,7 +476,7 @@ export function buildField(geo, opts = {}) {
   const carpet = new THREE.Mesh(new THREE.PlaneGeometry(CARPET.x, CARPET.y), LK.carpetMaterial(cs, contacts));
   carpet.position.set(L / 2, W / 2, 0);
   carpet.receiveShadow = shadow;
-  root.add(carpet, LK.hallFloor(cs, 13), shapes);
+  root.add(carpet, LK.hallFloor(cs, 13), LK.stands(cs), shapes);
   // the CAD model (models.js) in place of the shapes built above
   const useCad = (model) => {
     const own = {};

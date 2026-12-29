@@ -585,11 +585,12 @@ export function buildRobot(slot, team, alliance, type = "tall", { shadows = true
   function useCad(model) {
     if (cad) return;
     cad = model; meshes = [];
+    solid.side = THREE.DoubleSide; solid.forceSinglePass = true; solid.needsUpdate = true;       // its sheets have one side only
     const paint = { a11a11: new THREE.Color().setRGB(...col).getHexString() };
     machine.group.removeFromParent();
     machine.group.traverse((o) => { if (o.geometry) o.geometry.dispose(); });
     for (const q of model.meshes) {
-      const clear = q.name === "clear", g = modelGeometry(q, { recolour: paint, deep: 0.8 });
+      const clear = q.name === "clear", g = modelGeometry(q, { recolour: paint, deep: 0.8, coarse: !fine });
       if (!g.attributes.part) g.setAttribute("part", new THREE.BufferAttribute(new Float32Array(q.V), 1));
       const o = new THREE.Mesh(g, clear ? sheet = sheetMaterial() : solid);
       o.renderOrder = clear ? 3 : -0.5;
