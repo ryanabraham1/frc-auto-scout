@@ -89,3 +89,33 @@ def test_a_read_between_two_look_alike_numbers_is_declined():
     assert lookalike("491", roster, 1)  # one edit from 401 and from 4191
     assert not lookalike("401", roster, 1) and not lookalike("4191", roster, 2)
     assert not lookalike("", roster, 1) and not lookalike("ARMY", roster, 1)
+
+
+def test_views_read_in_one_pass_give_the_same_evidence():
+    """Cut from one run through the video, a view is enlarged to the very picture a whole frame gives, at an edge too."""
+    rng = np.random.default_rng(1)
+    film = {i * 0.25: rng.integers(0, 256, (300, 400, 3), dtype=np.uint8) for i in range(20)}
+
+    class Film:
+        def iter_at(self, times):
+            for t in sorted(times):
+                if t != 1.0:  # a frame the video does not have
+                    yield t, film[t]
+
+    seen: list = []
+
+    class Watching(FakeReader):
+        def view_scores(self, items, teams):
+            seen.append(items)
+            return super().view_scores(items, teams)
+
+    score = Watching({111: -1.0, 222: -9.0, 333: -9.0, 444: -20.0, 555: -20.0, 666: -20.0})
+    got = []
+    for views in (None, fused_reads.ViewReader(Film())):
+        tr, t = tracker_with()
+        t.obs = [(o[0], *o[1:3], (3.0 + 12 * k, 2.0 + 9 * k, 160.0 + 12 * k, 120.0 + 9 * k), "red") for k, o in enumerate(t.obs)]
+        got.append((fused_reads.add_fused_reads(tr, lambda s: film[s] if s != 1.0 else None, score, views), t.reads))
+    assert got[0] == got[1] and got[0][0] == 1
+    assert len(seen[0]) == len(seen[1]) > 3
+    for (a, box), (b, other) in zip(*seen):
+        assert box == other and np.array_equal(a, b)

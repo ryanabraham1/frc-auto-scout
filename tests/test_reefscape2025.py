@@ -437,3 +437,53 @@ def test_a_late_score_post_is_credited_from_when_its_coral_landed(monkeypatch):
     plugin._credit_spot(None, "red", [1, 2, 3], A, 59.0, {1: 0.9, 2: 0.0, 3: 0.0}, {1: "at", 2: "away", 3: None}, True, 1.0)
     assert asked == [60.0]  # who stood at the REEF around the post says nothing
     assert max(A["p"], key=A["p"].get) == 1 and A["t_place"] == 59.0
+
+
+def _trough(monkeypatch, actions, landings, stands):
+    """_match_trough on given trough landings [(t, face)], with stands = [(team, face, from, to)]."""
+    from types import SimpleNamespace
+
+    from autoscout.vision import reef3d
+
+    monkeypatch.setattr(reef3d, "views", lambda event, a: {})
+    monkeypatch.setattr(reef3d, "trough_fills", lambda *_: [
+        {"t": t, "face": f, "branch": reef3d.LETTERS[2 * f], "views": ["cam"], "fit": 1.0} for t, f in landings])
+    plugin = Reefscape2025()
+
+    def at(poses, t0, t1):
+        w = {tm: 0.0 for tm in (1, 2, 3)}
+        for tm, face, s0, s1 in stands:
+            if s0 < t1 and s1 > t0 and any(np.allclose(reef3d.face_pose("blue", face), p) for p in poses):
+                w[tm] = 1.0
+        return w, {tm: "at" if v else "away" for tm, v in w.items()}
+
+    monkeypatch.setattr(plugin, "_spot_evidence", lambda *_: at)
+    monkeypatch.setattr(plugin, "_credit", lambda *_: ({1: 1 / 3, 2: 1 / 3, 3: 1 / 3}, 0.5))
+    ctx = SimpleNamespace(coral_obs=[1], cam3d=object(), clock=SimpleNamespace(auto_end_vt=20.0),
+                          match=SimpleNamespace(event_key="e", teams=lambda a: [1, 2, 3]))
+    plugin._match_trough(ctx, "blue", actions)
+    return [max(A["p"], key=A["p"].get) for A in actions]
+
+
+def test_an_auto_l1_read_when_robots_left_the_line_goes_to_the_coral_that_landed_later(monkeypatch):
+    l1 = lambda t, phase: {"cat": "L1", "phase": phase, "t": t, "p": {1: 0.98, 2: 0.01, 3: 0.01}, "conf": 0.5}  # noqa: E731
+    assert _trough(monkeypatch, [l1(8.0, "auto")], [(14.0, 2)], [(2, 2, 12.0, 14.5)]) == [2]
+    # in TELEOP no L1 is entered before its coral lands
+    assert _trough(monkeypatch, [l1(58.0, "teleop")], [(64.0, 2)], [(2, 2, 62.0, 64.5)]) == [1]
+
+
+def test_a_coral_that_slid_round_a_corner_is_the_robots_beside_it_not_one_that_left(monkeypatch):
+    A = {"cat": "L1", "phase": "teleop", "t": 65.0, "p": {1: 0.3, 2: 0.4, 3: 0.3}, "conf": 0.5}
+    assert _trough(monkeypatch, [A], [(64.0, 2)], [(1, 2, 58.0, 61.0), (3, 1, 62.5, 64.0)]) == [3]
+
+
+def test_a_recalibrated_event_is_remapped_as_this_video_is_framed():
+    """2025casj qm1's picture sat 87 px left of the event's: re-mapped without that, its robots were 1.2 m off."""
+    from autoscout.field import Calibration
+    from autoscout.pipeline import _as_framed
+
+    base = Calibration.load("2025casj")
+    here = _as_framed(base, "2025casj_none", {"cam3d_shift": [-87.0, -3.0, 2]})
+    spot = [(6.8, 4.8)]
+    assert np.allclose(here.to_image(spot) - base.to_image(spot), [-87.0, -3.0], atol=0.01)
+    assert _as_framed(base, "2025casj_none", {"cam3d_shift": [0.0, 0.0, 0]}) is base  # not measured

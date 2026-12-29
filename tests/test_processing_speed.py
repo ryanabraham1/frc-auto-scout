@@ -371,3 +371,61 @@ def test_codec_asks_ffprobe_about_a_file_opencv_cannot_name(tmp_path, monkeypatc
     path.write_bytes(b"not a video")
     monkeypatch.setattr(video.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="av1\n"))
     assert video._codec(path) == "av1"
+
+
+@pytest.mark.parametrize("end", ["finished", "killed", "extractor fails"])
+def test_launches_linked_in_their_own_process_are_extract_s(end, recwarn):
+    """The other process gives extract()'s launches, stats and all; when it dies the launches are made here."""
+    from autoscout.vision.launch_process import LaunchProcess
+    from autoscout.vision.launches import LaunchExtractor
+
+    B = _flight_blobs()
+    plain = LaunchExtractor((0, 0, 900, 500))
+    want = plain.extract(B)
+    ex = LaunchExtractor((0, 0, 900, 500))
+    line = LaunchProcess(ex, 30.0)
+    worker = line.worker
+    for n, t in enumerate(np.unique(B[:, 0])):
+        if n == 30 and end == "killed":
+            worker.kill()
+            worker.wait()
+        if n == 30 and end == "extractor fails":
+            line.feed(np.array("not blobs"))
+        line.feed(B[B[:, 0] == t])
+    assert _launch_dump(line.finish(B)) == _launch_dump(want)
+    assert ex.stats == plain.stats
+    assert (line.failed is None) is (end == "finished") and line.used is (True if end == "finished" else None)
+    assert worker.poll() is not None  # no process is left behind
+    line.close()  # twice does no harm
+
+
+def test_ahead_gives_everything_in_order_and_its_errors_where_they_were_due():
+    from autoscout.workers import ahead
+
+    assert list(ahead(range(50))) == list(range(50)) == list(ahead(iter(range(50)), room=2))
+
+    def some():
+        yield 1
+        raise ValueError("no more")
+
+    got = ahead(some())
+    assert next(got) == 1
+    with pytest.raises(ValueError, match="no more"):
+        next(got)
+
+
+def test_ahead_stops_its_thread_when_the_reader_stops():
+    from autoscout.workers import ahead
+
+    closed = threading.Event()
+
+    def endless():
+        try:
+            yield from itertools.count()
+        finally:
+            closed.set()
+
+    got = ahead(endless(), room=2)
+    assert [next(got), next(got)] == [0, 1]
+    got.close()
+    assert closed.is_set() and not [t for t in threading.enumerate() if t.name == "ahead"]

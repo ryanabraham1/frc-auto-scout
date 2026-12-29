@@ -123,11 +123,14 @@ class Calibration:
 
     def _lens_only(self):
         """The lens as a camera at the origin, looking along z."""
-        from .vision.camera3d import Camera
+        if getattr(self, "_lens_of", None) is not self.lens:  # asked for with every point placed: made once per lens
+            from .vision.camera3d import Camera
 
-        f, cx, cy, k1, *rest = self.lens
-        return Camera(f, cx, cy, k1, np.zeros(3), np.zeros(3), self.frame_size,
-                      aspect=rest[0] if rest else 1.0, fish=tuple(rest[1:]))
+            f, cx, cy, k1, *rest = self.lens
+            self._lens_cam = Camera(f, cx, cy, k1, np.zeros(3), np.zeros(3), self.frame_size,
+                                    aspect=rest[0] if rest else 1.0, fish=tuple(rest[1:]))
+            self._lens_of = self.lens
+        return self._lens_cam
 
     def _straight(self, px: np.ndarray) -> np.ndarray:
         """Pixels as a lens that does not bend would have shown them."""
@@ -174,6 +177,13 @@ class Calibration:
             lens=None if self.lens is None else (self.lens[0] * sx, self.lens[1] * sx, self.lens[2] * sy, self.lens[3],
                                                 *(self.lens[4] * sy / sx if i == 4 else v for i, v in enumerate(self.lens[4:], 4))),
         )
+
+    def shifted(self, dx: float, dy: float) -> "Calibration":
+        """The same camera when a video's picture sits (dx, dy) px from the calibrated one."""
+        import dataclasses
+
+        lens = None if self.lens is None else (self.lens[0], self.lens[1] + dx, self.lens[2] + dy, *self.lens[3:])
+        return dataclasses.replace(self, points={k: (x + dx, y + dy) for k, (x, y) in self.points.items()}, lens=lens, H=None)
 
     def to_field(self, pts) -> np.ndarray:
         a = self._straight(np.asarray(pts, dtype=np.float64).reshape(-1, 1, 2))

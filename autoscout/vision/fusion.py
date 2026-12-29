@@ -109,6 +109,8 @@ class SolvedView:
     wide: object  # camera3d.Camera of the wide shot, as this match frames it
     cal: object  # field.Calibration the match's tracks are mapped with
     depth: float = 0.0  # the tracker's foot depth: positions are moved this far from the wide camera
+    rect: tuple | None = None  # the camera's picture (x, y, w, h, full-frame px); None: boxes are never cut off
+    covers: tuple = ()  # broadcast graphics over it
 
     def on_wide_map(self, p) -> tuple[float, float] | None:
         """The wide shot's position of a robot whose near edge, as the wide camera sees it, is at `p` (true
@@ -123,10 +125,15 @@ class SolvedView:
 
     def place(self, box) -> tuple[float, float] | None:
         """Where the wide shot's map has the robot in this close-up box (full-frame px); None when the box
-        bottom does not meet the floor within MAX_RANGE of the camera."""
-        from .multicam import near_edge
+        bottom does not meet the floor within MAX_RANGE of the camera. A robot cut off by the picture's
+        bottom, or standing behind a caption, is placed by how wide it looks (multicam.View.robot)."""
+        from .detect import Det
+        from .multicam import View, near_edge
 
-        p = near_edge(self.cam, foot(box), self.wide.centre, MAX_RANGE)
+        if self.rect is None:
+            p = near_edge(self.cam, foot(box), self.wide.centre, MAX_RANGE)
+        else:
+            p = View("", self.cam, self.rect, [], None, self.covers).robot(Det(*map(float, box), 1.0, ""), self.wide.centre)
         return None if p is None else self.on_wide_map(p[0])
 
 
@@ -151,9 +158,14 @@ def solved_views(event_key: str, cal) -> dict[str, SolvedView]:
     # how this match's wide shot is framed against the event's, from its aligned landmarks
     dx, dy = np.mean([np.subtract(cal.points[k], base.points[k]) for k in same], axis=0)
     wide = wide.shifted(float(dx), float(dy))
-    return {name: SolvedView(cam, wide, cal, foot_depth(event_key)) for name in (base.aux_views or {})
-            if camera3d.view_spec(event_key, name).get("fixed")
-            and (cam := camera3d.load_event_camera(event_key, name)) is not None}
+    out = {}
+    for name in base.aux_views or {}:
+        spec, cam = camera3d.view_spec(event_key, name), camera3d.load_event_camera(event_key, name)
+        if spec.get("fixed") and cam is not None:
+            x0, y0, x1, y1 = spec["region"]
+            out[name] = SolvedView(cam, wide, cal, foot_depth(event_key), (x0, y0, x1 - x0, y1 - y0),
+                                   tuple(map(tuple, spec.get("covers") or ())))
+    return out
 
 
 def fuse_tracks(ctx, views: dict[str, dict]) -> int:

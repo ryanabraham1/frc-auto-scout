@@ -18,6 +18,7 @@ MIN_OBS = 15  # shorter tracklets have too few distinct views
 VIEWS = 10  # largest views scored per tracklet
 VIEW_GAP = 0.2  # s between views, so they are not near-copies of one frame
 MIN_BOX_W = 24  # px, as for live reads
+PAD = 12  # px kept round a view's box
 SCALE = 3  # views are enlarged before the recognizer's windows are cut
 FRAME_CLIP = 4.0  # one frame can move a team's evidence this far at most
 MARGIN = 15.0  # lead over the next team needed to accept a read
@@ -39,12 +40,41 @@ def best_views(tr, n: int = VIEWS) -> list:
     return out
 
 
+def _surroundings(frame: np.ndarray, box):
+    """(picture, box): a copy of the part of a frame `_enlarged` uses, and the box inside it."""
+    x0, y0, x1, y1 = [int(v) for v in box]
+    ya, xa = max(y0 - PAD, 0), max(x0 - PAD, 0)
+    return frame[ya:y1 + PAD + 8, xa:x1 + PAD].copy(), (x0 - xa, y0 - ya, x1 - xa, y1 - ya)
+
+
+class ViewReader:
+    """The surroundings of tracklets' best views, read from the video in one pass from its start to its end. A frame
+    at a time, each took a seek back to the last key frame: a thousand of them took a minute on a 2026 match.
+
+    Which tracklets need more reads is only settled once all are labelled, but nearly all of them are known when the
+    last frame is tracked: `read` those then, on another thread, and what is still missing afterwards."""
+
+    def __init__(self, video):
+        self.video = video
+        self.views: dict = {}  # (t, box) -> _surroundings, None where the video has no such frame
+
+    def read(self, wanted) -> None:
+        """wanted: the (t, box) of each view."""
+        at: dict = {}
+        for t, box in wanted:
+            if (t, box) not in self.views:
+                at.setdefault(t, []).append(box)
+                self.views[t, box] = None
+        for t, frame in self.video.iter_at(at):
+            for box in at[t]:
+                self.views[t, box] = _surroundings(frame, box)
+
+
 def _enlarged(frame: np.ndarray, box):
     """(picture, box): the box's surroundings enlarged before the reader cuts its strip or windows from them."""
     x0, y0, x1, y1 = [int(v) for v in box]
-    pad = 12
-    ya, xa = max(y0 - pad, 0), max(x0 - pad, 0)
-    crop = frame[ya:y1 + pad + 8, xa:x1 + pad]
+    ya, xa = max(y0 - PAD, 0), max(x0 - PAD, 0)
+    crop = frame[ya:y1 + PAD + 8, xa:x1 + PAD]
     if not crop.size:
         return None
     big = cv2.resize(crop, None, fx=SCALE, fy=SCALE, interpolation=cv2.INTER_LANCZOS4)
@@ -77,22 +107,33 @@ def _candidates(tracker, tr) -> list[int]:
     return tracker.teams["red"] + tracker.teams["blue"]
 
 
-def add_fused_reads(tracker, frame_at, reader=None) -> int:
+def wanted_views(tracker) -> list[tuple]:
+    """(t, box) of every view add_fused_reads looks at, as the tracklets stand."""
+    return [(o[0], o[3]) for tr in tracker.done + tracker.active if _unread(tr) for o in best_views(tr)]
+
+
+def _unread(tr) -> bool:
+    return len(tr.obs) >= MIN_OBS and not (tr.reads and max(tr.reads.values()) >= 1.0)
+
+
+def add_fused_reads(tracker, frame_at, reader=None, views: ViewReader | None = None) -> int:
     """Add a read to every long tracklet with no clear read whose best team leads by MARGIN and is legible
-    in LEGIBLE_VIEWS of the views. frame_at(t) returns the video frame at time t. Returns the reads added."""
+    in LEGIBLE_VIEWS of the views. frame_at(t) returns the video frame at time t; with `views` the frames come from
+    there instead. Returns the reads added."""
     if reader is None:
         from .bumper_ocr import reader as shared_reader
 
         reader = shared_reader()
+    if views is not None:
+        views.read(wanted_views(tracker))
     added = 0
     for tr in tracker.done + tracker.active:
-        if len(tr.obs) < MIN_OBS or (tr.reads and max(tr.reads.values()) >= 1.0):
+        if not _unread(tr):
             continue
-        frames = []
-        for o in best_views(tr):
-            frame = frame_at(o[0])
-            if frame is not None:
-                frames.append((frame, o[3]))
+        if views is not None:
+            frames = [got for o in best_views(tr) if (got := views.views[o[0], o[3]]) is not None]
+        else:
+            frames = [(frame, o[3]) for o in best_views(tr) if (frame := frame_at(o[0])) is not None]
         if not frames:
             continue
         legible: dict = {}

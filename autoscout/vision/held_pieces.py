@@ -26,6 +26,10 @@ STILL_MIN = 20  # samples before anything counts as scenery
 MIN_D, MAX_D = 10, 140  # blob diameter, full-frame px
 FILL = 0.45  # blob area / its circle's area
 ROUND = 0.55  # short side / long side of its box
+# Pieces that touch or overlap in the picture (a goal filling up) are one blob: taken apart into discs
+TOUCHING = True
+ROUND_ONE, FILL_ONE = 0.85, 0.7  # a blob this round, filling this much of its box, is one piece
+DISC_MIN, DISCS = 0.6, 4  # the smallest disc of a blob, as a share of its largest; at most this many
 REACH = 0.55  # m: how far from the robot's floor spot a held piece can be, sideways
 FIT_MAX = 1.0  # piece radii of image distance beyond that reach
 FIT_MARGIN = 0.3  # the runner-up robot must fit this much worse
@@ -40,6 +44,20 @@ LOWER_GAP = 0.5  # s: ...no farther apart than this; a lower piece than that is 
 NEAR_Z = 0.7  # m: only a blob at least this high on a robot's line can hide whether it holds one up
 
 
+def _discs(part: np.ndarray) -> list[tuple[float, float, float]]:
+    """The discs (x, y, r) a blob of touching round pieces is made of, largest first."""
+    d = cv2.distanceTransform(np.pad(part, 1).astype(np.uint8), cv2.DIST_L2, 5)
+    yy, xx = np.ogrid[:d.shape[0], :d.shape[1]]
+    out: list = []
+    while len(out) < DISCS:
+        _, r, _, (x, y) = cv2.minMaxLoc(d)
+        if r * 2 / SCALE < MIN_D or out and r < DISC_MIN * out[0][2]:
+            break
+        out.append((x - 1.0, y - 1.0, float(r)))
+        d[(xx - x) ** 2 + (yy - y) ** 2 <= (1.2 * r) ** 2] = 0
+    return out
+
+
 class BallFinder:
     """Round blobs of a piece's colour that are not scenery, one frame at a time (in time order)."""
 
@@ -51,7 +69,10 @@ class BallFinder:
         self.samples: list = []  # [t, x, y, r] full-frame px; r = 0: only marks a frame looked at
 
     def step(self, t: float, frame: np.ndarray) -> list:
-        small = cv2.resize(frame, None, fx=SCALE, fy=SCALE, interpolation=cv2.INTER_AREA)
+        return self.look(t, cv2.resize(frame, None, fx=SCALE, fy=SCALE, interpolation=cv2.INTER_AREA))
+
+    def look(self, t: float, small: np.ndarray) -> list:
+        """One frame already at SCALE."""
         m = cv2.inRange(cv2.cvtColor(small, cv2.COLOR_BGR2HSV), self.lo, self.hi)
         m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
         coarse = (cv2.resize(m, None, fx=.5, fy=.5, interpolation=cv2.INTER_AREA) > 127).astype(np.int16)
@@ -66,15 +87,25 @@ class BallFinder:
         n, lab, st, cen = cv2.connectedComponentsWithStats(m)
         out = []
         for i in range(1, n):
-            w, h, a = st[i, 2], st[i, 3], st[i, 4]
-            d = max(w, h) / SCALE
-            if not MIN_D <= d <= MAX_D or a / SCALE ** 2 < FILL * np.pi * (d / 2) ** 2 or min(w, h) < ROUND * max(w, h):
+            x0, y0, w, h, a = st[i]
+            if max(w, h) / SCALE < MIN_D:
                 continue
-            x0, y0 = st[i, 0], st[i, 1]
-            if still[y0: y0 + h, x0: x0 + w][lab[y0: y0 + h, x0: x0 + w] == i].mean() > 0.6:
-                continue  # scenery
-            out.append([round(float(t), 2), round(float(cen[i][0] / SCALE), 1), round(float(cen[i][1] / SCALE), 1),
-                        round(float(d / 2), 1)])
+            at = slice(y0, y0 + h), slice(x0, x0 + w)
+            part = lab[at] == i
+            d = max(w, h) / SCALE
+            if d <= MAX_D and a / SCALE ** 2 >= FILL * np.pi * (d / 2) ** 2 and min(w, h) >= ROUND * max(w, h):
+                if still[at][part].mean() <= 0.6:  # else scenery
+                    out.append((cen[i][0], cen[i][1], max(w, h) / 2))
+            if not TOUCHING or min(w, h) >= ROUND_ONE * max(w, h) and a >= FILL_ONE * w * h:
+                continue
+            discs = _discs(part)
+            if len(discs) > 1:
+                if out and out[-1][0] == cen[i][0]:
+                    out.pop()
+                yy, xx = np.ogrid[:h, :w]
+                out += [(x0 + x, y0 + y, r) for x, y, r in discs
+                        if still[at][part & ((xx - x) ** 2 + (yy - y) ** 2 <= r * r)].mean() <= 0.6]
+        out = [[round(float(t), 2)] + [round(float(v / SCALE), 1) for v in b] for b in out]
         self.samples.append([round(float(t), 2), -1.0, -1.0, 0.0])  # this time was looked at
         self.samples.extend(out)
         return out

@@ -191,7 +191,7 @@ check of the geometry, not of the credit.
   its own (qm14 blue: A4/H4 and B4/G4 are two tracks for four coral).
 - **AUTO tracking.** Robots are often lost as they first drive off: of robots FMS says left their
   line, many are only seen standing at it.
-- **Algae** is untouched by any of this: NET and PROCESSOR credit still follows the score's time.
+- **Algae** is untouched by any of this; it has its own section, [each algae followed](#each-algae-followed-to-its-goal-december-28).
 
 ## Tried and not kept
 
@@ -378,3 +378,39 @@ The algae rules act on saved results, so one processed folder is enough to compa
 The rest acts while a match is processed. To switch one part off, change its constant and process again:
 `pipeline.MULTICAM`, `pipeline.CLOSEUP_3D`, `pipeline.TALL_CLOSEUPS`, or `tracker.CUT_PARTNERS` and
 `tracker.CUT_OPPONENTS` (`"every"` is the old behaviour).
+
+## Each algae followed to its goal, December 28
+
+`vision/piece_paths.py` links the ball finder's sightings into one path per algae, finds the ones that go into
+a NET or PROCESSOR, and walks each back to the robot it stayed above, or to the human player's place outside
+the field. `reefscape2025.algae_sent` turns that into who sent each algae and `_match_sent` pairs them with the
+decoded scores, so credit no longer depends on who stood closest when a referee tapped the score in. Scores by
+the human player, or by a robot of the other alliance (a PROCESSOR takes both), go to nobody. Coral has its own
+chain and does not change.
+
+Graded with `scripts/algae_credit.py` on 198 scores read on raw frames (17 matches,
+`benchmarks/attribution/algae_2025.footage_checks.json`), each written down before looking at our credit:
+
+| scores to the right place | before | after |
+| --- | --- | --- |
+| development, NET | 42/48 | 47/48 |
+| development, PROCESSOR | 24/30 | 28/30 |
+| held out, first and only blind look, NET | 45/50 | 46/50 |
+| held out, first and only blind look, PROCESSOR | 21/25 | 24/25 |
+| fresh, blind, code frozen first, NET | 33/36 | 35/36 |
+| fresh, blind, code frozen first, PROCESSOR | 9/9 | 8/9 |
+
+"Before" is the old credit with its own ball finder switched on; results saved without balls are 1-2 scores
+lower. Blind looks together: NET 78/86 -> 81/86 (94%), PROCESSOR 30/34 -> 32/34 (94%). Two faults seen at the held-out look
+were then fixed (a score paired with an algae 70 s away; releases ignored when no algae was seen going in),
+which makes held-out NET 48/50; a NET scored from the far side of the BARGE, seen in the fresh look, makes that 36/36.
+Neither is blind any more.
+A human player is also no longer an answer when the other alliance put nothing in its PROCESSOR (found on a
+simulated match). On all 198 the final code has NET 131/134 and PROCESSOR 60/64.
+
+What is still wrong: two robots side by side at a PROCESSOR; three robots shooting at one NET together while
+few of the balls are seen going in (Einstein); a robot nobody tracked; more human player throws than the
+opponent's PROCESSOR count allows for.
+
+Re-analysing an old result also used to forget where that match's own picture sat (up to 87 px, 1.2 m on the
+floor): `pipeline._as_framed` keeps it.

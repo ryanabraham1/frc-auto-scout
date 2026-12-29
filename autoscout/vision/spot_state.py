@@ -202,3 +202,59 @@ def resolved_fill(times, series, lo, hi, threshold):
         if sharp < threshold or (abs(moment - t) > 4 and confidence > sharp + .05):
             return moment, confidence
     return t, sharp
+
+
+VIEW_WRONG = 0.15  # chance that one view's step is not this spot filling (it sees the spot behind, a light, a reveal)
+STEP_RISE = 0.35  # a view saw a spot fill only if its full-probability rose at least this much there
+PEAK_APART = 1.0  # s between two candidate fill times
+
+
+def fill_candidates(times, series, lo: float, hi: float, marks=(), max_cover: float = 0.35) -> list[tuple[float, float]]:
+    """Every moment in [lo, hi] a spot may have filled, best first: (time, log-odds against no
+    sighting at all).
+
+    Pooling the views' frames lets a view that is wrong for a long time (it sees the piece behind this
+    spot) outvote one that saw the step. Here each view gives its own chance for every moment and may be
+    wrong as a whole (VIEW_WRONG), and a view that never saw the spot go from empty to full says nothing:
+    a step at the edge of the window is no sighting. marks: other sightings, (time, sigma, trust)."""
+    ts = np.asarray(times, float)
+    inside = np.flatnonzero((ts >= lo) & (ts <= hi))
+    if not len(inside):
+        return []
+    grid = ts[inside]
+    flat = 1.0 / len(grid)
+    total = np.zeros(len(grid))
+    peaks: list[float] = []
+    for p, cover in series:
+        p = np.clip(np.asarray(p, float), CLIP, 1 - CLIP)
+        w = np.where(np.asarray(cover, float) > max_cover, OCC_WEIGHT, 1.0)
+        l1, l0 = w * np.log(p), w * np.log(1 - p)
+        ll = CORR * (np.concatenate([[0.0], np.cumsum(l0)])[:-1] + np.cumsum(l1[::-1])[::-1])[inside]
+        cw, cp = np.concatenate([[0.0], np.cumsum(w)]), np.concatenate([[0.0], np.cumsum(w * p)])
+
+        def mean(a, b):
+            i, j = ts.searchsorted(a), ts.searchsorted(b)
+            return (cp[j] - cp[i]) / np.maximum(cw[j] - cw[i], 1e-6)
+
+        rise = mean(grid, grid + 4.0) - mean(grid - 3.0, grid)
+        post = np.exp(ll - ll.max())
+        post /= post.sum()
+        post = np.where(rise >= STEP_RISE, post, 0.0)
+        if post.max() > 0:
+            total += np.log((1 - VIEW_WRONG) * post / flat + VIEW_WRONG)
+            peaks.append(float(grid[post.argmax()]))
+    for t, sigma, trust in marks:
+        post = np.exp(-0.5 * ((grid - t) / sigma) ** 2)
+        if post.max() < 0.1:
+            continue
+        total += np.log(trust * post / post.sum() / flat + 1 - trust)
+        peaks.append(float(grid[post.argmax()]))
+    if not peaks:
+        return []
+    out: list[tuple[float, float]] = []
+    for i in np.argsort(-total, kind="stable"):
+        if len(out) >= 8:
+            break
+        if all(abs(grid[i] - t) > PEAK_APART for t, _ in out) and any(abs(grid[i] - q) <= 0.5 for q in peaks):
+            out.append((float(grid[i]), float(total[i])))
+    return out

@@ -8,7 +8,7 @@ import re
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,11 +28,12 @@ from .vision.identity import IdentityEvidence, drivable_timeline, identity_timel
 from .vision.appearance import add_to_bank, load_bank
 from .paths import POST_S, PRE_S
 from .vision import air_fuel, floor_fuel, headings, ridge
-from .vision.fused_reads import add_fused_reads
+from .vision.fused_reads import ViewReader, add_fused_reads, wanted_views
 from .vision.bumper_ocr import reader
 from .vision.tracker import FAINT_CONF, WEAK_CONF, RobotTracker, saved_read_spans, whole_feet
 from .vision.element_changes import HZ as HZ_ELEMENTS, ElementWatcher, element_region
-from .vision.launches import LaunchExtractor, StreamingExtractor
+from .vision.launch_process import LaunchProcess
+from .vision.launches import LaunchExtractor
 from .vision.trajectories import Launch, LaunchDetector, ParallelSteps
 from .workers import InBatches, InOrder
 
@@ -246,6 +247,18 @@ class _FrameLine:
         self.pieces.shutdown(wait=True, cancel_futures=True)
 
 
+def _load_models(detector, weights, ensemble: bool, view: tuple, closeups: bool):
+    """(robot detector, people detector), and the bumper reader and close-up detector everybody shares, loaded once.
+    The people detector looks at an empty view: its first look also sets the model up."""
+    det = detector or default_detector(weights, ensemble=ensemble)
+    veto = PersonVeto()
+    reader()
+    if closeups:
+        _aux_detector()
+    veto.people_many([np.zeros((*view, 3), np.uint8)])
+    return det, veto
+
+
 def process_match(match_key: str, opts: Options | None = None, tba: TBA | None = None,
                   video_path: str | None = None, detector: RobotDetector | None = None) -> dict:
     opts = opts or Options()
@@ -302,6 +315,9 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     combs = interlace.find(video, weave, 0.15 * video.duration, 0.85 * video.duration)
     if interlace.rows_of(video.path):
         log(f"interlaced picture, undone where robots are read: {combs}")
+    # the models load while the scoreboard is read
+    loading = cleanup.enter_context(ThreadPoolExecutor(1, thread_name_prefix="models")).submit(
+        _load_models, detector, opts.weights, plugin.detector_ensemble, (int(h), int(w)), bool(base_cal.aux_views))
     finish_stage("video_and_calibration")
     # ---- overlay: score timeline + match clock ----------------------------------------
     layout = None
@@ -335,8 +351,7 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     own_ref = mid if mid is not None else ref
 
     # ---- frame loop ---------------------------------------------------------------------
-    det = detector or default_detector(opts.weights, ensemble=plugin.detector_ensemble)
-    veto = PersonVeto()
+    det, veto = loading.result()
     gpu = config.has_gpu()
     robot_hz = opts.robot_hz or (10.0 if gpu else 4.0)
     static = StaticSuppressor(frac=plugin.static_frac, expected_frames=int(
@@ -366,9 +381,6 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
         out = RESULTS_DIR / f"{match_key}_debug.mp4"
         out.parent.mkdir(parents=True, exist_ok=True)
         writer = cv2.VideoWriter(str(out), cv2.VideoWriter_fourcc(*"mp4v"), fps / launch_step, (w, h))
-    # the close-up pass only needs the score timeline, so it reads its own copy of the video in a
-    # thread while the frame loop runs (decoding and OCR overlap instead of running back to back)
-    reader()  # load the shared bumper reader once, before two threads ask for it
     aux_boxes: list = []
     watcher = element_watcher(cal, fm, plugin, (video.width, video.height), _aux_watch(base_cal, video))
     from .vision.aux_views import AuxViewNormalizer
@@ -408,13 +420,20 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
             if pane.size:
                 auxiliary(pane, conf=AUX_CONF)
                 auxiliary.replay.prepare(auxiliary.model, pane)
-    aux_pool = cleanup.enter_context(ThreadPoolExecutor(1))
-    aux_job = aux_pool.submit(collect_aux_reads, Video(video_path), base_cal, tl, {"red": m.red, "blue": m.blue},
-                              plugin.aux_every, aux_boxes, parallel=early_passes)
+    aux = None  # the close-ups' bumper numbers: read from the frame loop's frames where it decodes the ones asked for
+    aux_line = InOrder("closeup-reader", 16)
+    cleanup.callback(aux_line.close)
+    aux_args = base_cal, tl, {"red": m.red, "blue": m.blue}, plugin.aux_every, aux_boxes, early_passes
+    first = int(round(t0 * fps))
+    if base_cal.aux_views and tl.samples:
+        aux = cleanup.enter_context(AuxReads(video, *aux_args))
+        if aux.first < first or (aux.first - first) % launch_step or aux.step % launch_step:
+            aux = None
+    aux_job = aux_line(collect_aux_reads, Video(video_path), *aux_args) if aux is None else None
     masks_job = None
     camera_job = None
     extra3d = {"video": Path(video_path).stem}
-    if early_passes:
+    if config.device() == "cuda" and not opts.debug_video:  # where the wide camera pointed, measured beside the tracking
         work = cleanup.enter_context(ThreadPoolExecutor(2, thread_name_prefix="video-pass"))
 
         def align_camera():
@@ -425,7 +444,7 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
                 source.close()
 
         camera_job = work.submit(align_camera)
-        if plugin.measure_reach:
+        if early_passes and plugin.measure_reach:
             from .vision.lift import prepare
 
             masks_job = work.submit(prepare, Video(video_path), clock.to_dict(), cal.view, _scaled_views(base_cal, video))
@@ -489,7 +508,8 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     linking = {}
     if line is not None and air is None:
         for name, st in steps.items():
-            linking[name] = StreamingExtractor(extractor, fps / launch_step)
+            linking[name] = LaunchProcess(copy.copy(extractor), fps / launch_step)
+            cleanup.callback(linking[name].close)
             st.each = lambda rows, feed=linking[name].feed: line.launches(feed, rows)
     cal_now = cal
     cut = False
@@ -497,13 +517,16 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     finish_stage("model_and_tracking_setup")
     robots_at = lambda k: k % robot_every < launch_step  # noqa: E731  frame numbers since t0
     board = BoardSteps(layout)
+    aux_at = lambda k: aux is not None and aux.wants(first + k)  # noqa: E731
     # Robots and their numbers are read from the unwoven picture. FUEL is followed from frame to frame in the
     # picture as it is: a few unwoven frames among the others would look like movement.
-    with video.prefetched_frames(t0, t1, step=launch_step, clean=robots_at) as frames:
+    with video.prefetched_frames(t0, t1, step=launch_step, clean=lambda k: robots_at(k) or aux_at(k)) as frames:
         for i, (t, raw, frame) in enumerate(frames):
             n_frames += 1
             board.see(t, raw)
             prog.update("frames", (t - t0) / max(t1 - t0, 1), f"tracking robots and game pieces ({t - t0:.0f}/{t1 - t0:.0f} s of match)")
+            if aux_at(i * launch_step):  # bumper numbers in the close-ups, on a thread of their own
+                aux_line(aux.look, t, frame)
             if i % max(1, int(round(0.5 * fps / launch_step))) == 0:
                 cut = view_similarity(frame, own_ref, cal.view) < 0.45
             if cut:
@@ -574,17 +597,23 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     balls = {k: f.array() for k, f in finders.items()}
     if balls:
         np.savez_compressed(RESULTS_DIR / f"{match_key}_balls.npz", **balls)
-    if line is not None:
-        line.launches.wait()
-    launches = {}
-    for name, B in ({} if air is not None else blobs).items():  # measured flights take their place (below)
-        launches[name] = linking[name].finish(B) if name in linking else extractor.extract(B)
-        launchers[name].rejected_ground = extractor.stats.get("not_ballistic", 0)
-    log(f"frames {n_frames} (camera cuts skipped {n_cut}); launches " +
-        ", ".join(f"{k}={len(v)} ({sum(l.n_pieces for l in v):.0f} pieces)" for k, v in launches.items()) +
-        "; rejected ground-rolling " + ", ".join(f"{k}={L.rejected_ground}" for k, L in launchers.items()))
+    log(f"frames {n_frames} (camera cuts skipped {n_cut})")
 
-    finish_stage("launch_extraction_and_debug_video")
+    def link_launches():
+        launches = {}
+        if line is not None:
+            line.launches.wait()
+        for name, B in ({} if air is not None else blobs).items():  # measured flights take their place (below)
+            ex = linking[name].real if name in linking else extractor
+            launches[name] = linking[name].finish(B) if name in linking else ex.extract(B)
+            launchers[name].rejected_ground = ex.stats.get("not_ballistic", 0)
+        log("launches " + ", ".join(f"{k}={len(v)} ({sum(l.n_pieces for l in v):.0f} pieces)" for k, v in launches.items()) +
+            "; rejected ground-rolling " + ", ".join(f"{k}={L.rejected_ground}" for k, L in launchers.items()))
+        return launches
+
+    # flights are only looked at once the robots have names: until then their process has time to finish
+    launches_job = cleanup.enter_context(ThreadPoolExecutor(1, thread_name_prefix="launches")).submit(link_launches)
+    finish_stage("debug_video_and_blobs")
     coral_job = branch_job = None
     if early_passes:
         coral_job = work.submit(_coral_changes, match_key, m.event_key, plugin.year, video, clock, normalize_aux)
@@ -593,15 +622,19 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     # The tracker read bumpers while tracking; close-up reads join them, then every tracklet is
     # labelled with a team and slot "red0" is red's first team (bumper reads decide, not order).
     prog.update("close-ups", 0.0, "reading close-up camera views", force=True)
-    aux_reads = aux_job.result()
+    aux_line.wait()
+    aux_reads = aux.finish() if aux is not None else aux_job.result()
     finish_stage("closeup_wait")
     if aux_reads:
         log(f"close-up views: {len(aux_reads)} team reads")
     prog.update("identity", 0.5, "labelling robots with teams", force=True)
     if line is not None:
-        tracker.wait_reads()  # they ran on behind the tracker, through the launch extraction too
-        line.close()
+        tracker.wait_reads()  # they ran on behind the tracker
         tracker.reads_later = None
+    views = views_job = None
+    if m.year in FUSED_READ_YEARS:  # nearly all of these are known before the robots have names: read them meanwhile
+        views = ViewReader(cleanup.enter_context(closing(Video(video_path))))
+        views_job = cleanup.enter_context(ThreadPoolExecutor(1, thread_name_prefix="views")).submit(views.read, wanted_views(tracker))
     tracker.ridge_identity = m.year == 2025 and os.getenv("AUTOSCOUT_RIDGE_IDENTITY") == "1"
     labels = load_labels(match_key)
     if tracker.ridge_identity:
@@ -615,7 +648,8 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     _finish_identity(m.event_key, match_key, tracker, labels)
     if m.year in FUSED_READ_YEARS:  # after labelling: these reads repair it, they do not re-solve it
         prog.update("identity", 0.8, "reading bumpers across views", force=True)
-        tracker.stats["fused_reads"] = add_fused_reads(tracker, video.frame_at)
+        views_job.result()
+        tracker.stats["fused_reads"] = add_fused_reads(tracker, video.frame_at, views=views)
         tracker.repair_saved()
     tracker.save_thumbs(RESULTS_DIR / f"{match_key}_robots")
     (RESULTS_DIR / f"{match_key}_tracklets.json").write_text(json.dumps(tracker.to_dict()))
@@ -629,6 +663,11 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     for s in tracker.all_slots():
         team = m.teams(s.alliance)[s.index]
         evidence.add(s.key, team, TRACKER_EVIDENCE, f"tracker ({tracker.confidence(team):.0%} read)")
+    finish_stage("identity")
+    launches = launches_job.result()
+    if line is not None:
+        line.close()
+    finish_stage("launch_wait")
     ctx = games.MatchContext(match=m, field=fm, cal=cal, clock=clock, timeline=tl, tracks=tracks,
                              identity={}, identity_conf={}, launches=launches)
     ctx.aux_reads = aux_reads
@@ -648,7 +687,6 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     solved = _solve_identity(ctx, evidence, m, clock, ov, tracker.read_spans)
     log("identity " + ", ".join(f"{k}={v}" for k, v in ctx.identity.items()) + f" conf {ctx.identity_conf}")
 
-    finish_stage("identity")
     # ---- game analysis -------------------------------------------------------------------
     prog.update("analysis", 0.5, "attributing scoring to robots", force=True)
     if plugin.measure_reach:
@@ -894,9 +932,10 @@ def reanalyze(match_key: str, tba: TBA | None = None, save: bool = True) -> dict
     base = Cal.load(m.event_key)
     if _stale_calibration(c, base):
         # the event was re-calibrated since this match was processed: re-map its positions from the boxes
-        tracks = remap_tracks(tracks, base, cal)
-        cal = base
-        old["calibration"] = {"view": list(cal.view), "points": {k: list(map(float, v)) for k, v in cal.points.items()}}
+        now = _as_framed(base, match_key, old)
+        tracks = remap_tracks(tracks, now, cal)
+        cal = now
+        old["calibration"] = _cal_dict(cal, base)
         old.update(_track_fields(tracks))  # saved with the calibration they now match
         if isinstance(old.get("tracker"), dict):
             old["tracker"]["foot_depth"] = 0.0  # re-mapped from the boxes' bottom edges
@@ -995,6 +1034,8 @@ def relabel(match_key: str, tba: TBA | None = None) -> dict:
     tracker = RobotTracker.from_dict(json.loads(tp.read_text()), cal=cal, field_model=games.get(old["year"]).field)
     labels = load_labels(match_key)
     cams = closeup_maps(old["event_key"], cal, old.get("closeup_tracked", False)) if CALIBRATED_IDENTITY else {}
+    if cams and old.get("aux_boxes") and tracker.calibrated_reads and not tracker.partners_apart:
+        tracker.rejoin(old["aux_boxes"], cams)
     if cams and old.get("aux_boxes") and tracker.add_calibrated_reads(old["aux_boxes"], cams):
         tracker.split_conflicts()
     bank = ridge.load(RESULTS_DIR / "ridge", match_key, tracker.all_teams) if tracker.ridge_identity else None
@@ -1061,6 +1102,15 @@ def _stale_calibration(saved: dict, base: Calibration | None) -> bool:
     pts = {k: tuple(v) for k, v in saved.get("points", {}).items()}
     src = saved.get("aligned_from")
     return pts != base.points and (src is None or {k: tuple(v) for k, v in src.items()} != base.points)
+
+
+def _as_framed(base: Calibration, match_key: str, saved: dict) -> Calibration:
+    """The event's calibration moved to where this video's picture sits, as measured by its AprilTags
+    (`_position_camera`): one event's framing can differ by 90 px (over 1 m) between matches."""
+    shift, cache = saved.get("cam3d_shift"), config.DATA_DIR / "cam3d_shift" / f"{match_key}.json"
+    if shift is None and cache.exists():
+        shift = json.loads(cache.read_text())
+    return base.shifted(*shift[:2]) if shift and shift[2] else base
 
 
 def remap_tracks(tracks: dict, cal: Calibration, old: Calibration | None = None) -> dict:
@@ -1265,29 +1315,49 @@ def collect_aux_reads(video: Video, base_cal: Calibration, timeline, teams: dict
     bumpers several times larger than the wide shot, so they identify robots near that element
     (including defenders) even when the wide-shot bumper is unreadable.
     """
-    views = base_cal.aux_views or {}
-    if not views or timeline is None or not timeline.samples:
+    if not base_cal.aux_views or timeline is None or not timeline.samples:
         return []
-    clock = getattr(timeline, "clock", None)
-    t0 = clock.start_vt if clock else timeline.samples[0].t
-    t1 = clock.teleop_end_vt + 2 if clock else timeline.samples[-1].t
-    sx = video.width / base_cal.frame_size[0]
-    sy = video.height / base_cal.frame_size[1]
-    all_teams = {str(t): t for a in ("red", "blue") for t in teams[a]}
-    words = list(all_teams)
-    out = []
-    from .vision.aux_views import AuxViewNormalizer
-    reference_t = clock.teleop_start_vt + 20 if clock and hasattr(clock, "teleop_start_vt") else t0 + 30
-    robot_views = closeup_rects(base_cal, video)
-    normalize_aux = AuxViewNormalizer(video.frame_at(reference_t) if len(views) == 2 else None,
-                                      _scaled_views(base_cal, video), {n: r[3] for n, r in robot_views.items()})
+    with AuxReads(video, base_cal, timeline, teams, every, boxes_out, parallel) as aux:
+        for stamp, frame in video.iter_frames(aux.t0, aux.t1, step=aux.step):
+            aux.look(stamp, frame)
+        return aux.finish()
 
-    def inspect_frame(t, frame):
-        frame = normalize_aux(frame)
-        for name, rect in views.items():
+
+class AuxReads:
+    """collect_aux_reads one frame at a time: `look` at the frames `wants` says yes to, in order, then `finish`. While
+    a match is tracked its frames are decoded once, for everybody: the frame loop hands these over as they come."""
+
+    def __init__(self, video: Video, base_cal: Calibration, timeline, teams: dict, every: float, boxes_out: list | None,
+                 parallel: bool):
+        from .vision.aux_views import AuxViewNormalizer
+
+        self.views = base_cal.aux_views
+        self.teams, self.boxes_out = teams, boxes_out
+        clock = getattr(timeline, "clock", None)
+        self.t0 = clock.start_vt if clock else timeline.samples[0].t
+        self.t1 = clock.teleop_end_vt + 2 if clock else timeline.samples[-1].t
+        self.fps, self.step = video.fps, max(1, int(round(video.fps * every)))
+        self.first, self.video = int(round(self.t0 * self.fps)), video
+        self.scale = video.width / base_cal.frame_size[0], video.height / base_cal.frame_size[1]
+        self.all_teams = {str(t): t for a in ("red", "blue") for t in teams[a]}
+        self.out: list = []
+        reference_t = clock.teleop_start_vt + 20 if clock and hasattr(clock, "teleop_start_vt") else self.t0 + 30
+        self.robot_views = closeup_rects(base_cal, video)
+        self.normalize = AuxViewNormalizer(video.frame_at(reference_t) if len(self.views) == 2 else None,
+                                           _scaled_views(base_cal, video), {n: r[3] for n, r in self.robot_views.items()})
+        self.pending = InOrder("aux-ocr", 6) if parallel and boxes_out is not None else None
+
+    def wants(self, idx: int) -> bool:
+        """Is this frame of the video (by its number) one of those collect_aux_reads would read?"""
+        return idx >= self.first and (idx - self.first) % self.step == 0 and idx / self.fps <= min(self.t1, self.video.duration)
+
+    def look(self, t: float, frame: np.ndarray) -> None:
+        frame = self.normalize(frame)
+        sx, sy = self.scale
+        for name, rect in self.views.items():
             x, y, w, h = [int(v) for v in (rect[0] * sx, rect[1] * sy, rect[2] * sx, rect[3] * sy)]
-            full = robot_views[name][3]  # robots are looked for down to where the picture ends
-            if boxes_out is not None or not ocr.has_vision():
+            full = self.robot_views[name][3]  # robots are looked for down to where the picture ends
+            if self.boxes_out is not None or not ocr.has_vision():
                 # robots in the close-up are found with the robot detector and each bumper is scored
                 # against the match's teams (EasyOCR's text finder misses most bumper numbers here).
                 # Asking for boxes takes this path on every platform: Apple Vision reads text, not robots,
@@ -1302,43 +1372,45 @@ def collect_aux_reads(video: Video, base_cal: Calibration, timeline, teams: dict
                     col, frac = alliance_from_pixels(pane, d)
                     if col and frac >= 0.7:
                         d.alliance = col  # the bumper colour over the model's guess
-                if pending:
-                    pending(read_pane, pane, dets, t, name, x, y)
+                if self.pending:
+                    self.pending(self._read_pane, pane, dets, t, name, x, y)
                 else:
-                    read_pane(pane, dets, t, name, x, y)
+                    self._read_pane(pane, dets, t, name, x, y)
                 continue
             pane = cv2.resize(frame[y: y + h, x: x + w], None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
-            for txt, conf in ocr.read_lines(pane, words):
+            for txt, conf in ocr.read_lines(pane, list(self.all_teams)):
                 for d in set(re.findall(r"\d{3,5}", txt)):
-                    if d in all_teams and conf > 0.3:
-                        out.append((round(t, 2), name, all_teams[d], round(float(conf), 2)))
+                    if d in self.all_teams and conf > 0.3:
+                        self.out.append((round(t, 2), name, self.all_teams[d], round(float(conf), 2)))
 
-    def read_pane(pane, detections, stamp, name, left, top):
+    def _read_pane(self, pane, detections, stamp, name, left, top):
         reads = reader().read_many([(pane, (det.x0, det.y0, det.x1, det.y1)) for det in detections],
-                                   list(all_teams.values()))
+                                   list(self.all_teams.values()))
         for det, got in zip(detections, reads):
-            if boxes_out is not None:
+            if self.boxes_out is not None:
                 colour = det.alliance or alliance_from_pixels(pane, det)[0]
                 valid = {team: value for team, value in got.items()
-                         if not colour or colour == ("red" if team in teams["red"] else "blue")}
+                         if not colour or colour == ("red" if team in self.teams["red"] else "blue")}
                 winner = max(valid, key=valid.get) if valid else None
-                boxes_out.append([round(stamp, 2), name, round(det.x0 + left), round(det.y0 + top),
-                                  round(det.x1 + left), round(det.y1 + top), colour, winner,
-                                  round(valid[winner], 2) if winner else 0.0])
+                self.boxes_out.append([round(stamp, 2), name, round(det.x0 + left), round(det.y0 + top),
+                                       round(det.x1 + left), round(det.y1 + top), colour, winner,
+                                       round(valid[winner], 2) if winner else 0.0])
             for team, confidence in got.items():
-                colour = "red" if team in teams["red"] else "blue"
+                colour = "red" if team in self.teams["red"] else "blue"
                 if not det.alliance or det.alliance == colour:
-                    out.append((round(stamp, 2), name, team, round(confidence, 2)))
+                    self.out.append((round(stamp, 2), name, team, round(confidence, 2)))
 
-    with ExitStack() as cleanup:
-        pending = InOrder("aux-ocr", 6) if parallel and boxes_out is not None else None
-        if pending:
-            cleanup.callback(pending.close)
-        for stamp, frame in video.iter_frames(t0, t1, step=max(1, int(round(video.fps * every)))):
-            inspect_frame(stamp, frame)
-        if pending:
-            pending.wait()
-    return out
+    def finish(self) -> list:
+        if self.pending:
+            self.pending.wait()
+        return self.out
+
+    def __enter__(self) -> "AuxReads":
+        return self
+
+    def __exit__(self, *_) -> None:
+        if self.pending:
+            self.pending.close()
 
 
 _AUX_DET = None
@@ -1390,7 +1462,7 @@ def calibrate_closeups(event_key: str) -> dict:
         saved = result.get("calibration", {})
         had = float((result.get("tracker") or {}).get("foot_depth", 0.0))
         if _stale_calibration(saved, base):
-            result["raw_tracks"] = remap_tracks(result["raw_tracks"], base)
+            result["raw_tracks"] = remap_tracks(result["raw_tracks"], _as_framed(base, result.get("match_key", ""), result))
             had = 0.0  # re-mapped from the boxes' bottom edges
         # fitted to wide-shot positions at the depth the tracker uses now (fit_foot_depth.py runs first)
         result["raw_tracks"] = at_event_depth(result["raw_tracks"], event_key, had)

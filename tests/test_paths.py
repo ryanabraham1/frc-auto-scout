@@ -182,6 +182,30 @@ def test_a_robot_is_placed_at_its_middle_not_at_the_bumper_the_camera_sees():
     assert paths._middle(8.0, 4.0, None) == (8.0, 4.0)  # an event with no solved camera: left as seen
 
 
+def test_the_depth_of_a_robot_is_where_two_lines_of_sight_cross():
+    from scripts.fit_centre_depth import crossing
+
+    # the wide camera looks along y, the side camera along x at y = 4.3: the robot stands 0.3 m behind the foot at y = 4
+    assert crossing((8, 4), (8, -5, 3), (3, 4.3, 0.6), (1, 0, -0.1)) == pytest.approx(0.3)
+    assert crossing((8, 4), (8, -5, 3), (8, -1, 0.6), (0, 1, 0)) is None  # the same way: they cross anywhere
+    assert crossing((8, 4), (8, -5, 3), (9.5, 4.3, 0.6), (1, 0, 0)) is None  # behind the side camera
+
+
+def test_marks_can_be_put_on_the_floor_by_our_own_camera(monkeypatch):
+    from autoscout.vision import camera3d
+    from scripts.gt_score import recast
+
+    # looking straight down from 5 m, and the marks' video is half the size the camera was solved at
+    cam = camera3d.Camera(1000, 960, 540, 0.0, np.array([np.pi, 0, 0]), np.array([-8.0, 4.0, 5.0]), (1920, 1080))
+    monkeypatch.setattr(camera3d, "load_event_camera", lambda _: cam)
+    keep = {"uv": [10, 10], "field_xy": [1.0, 2.0], "view": "corner_left"}
+    docs = [{"event_key": "2026x", "video": {"width": 960, "height": 540}, "click_height_m": 0.1,
+             "keyframes": [{"uv": (cam.project([[9.0, 3.0, 0.1]])[0] / 2).tolist(), "field_xy": [0.0, 0.0], "view": "main"}, keep]}]
+    main, corner = recast(docs)[0]["keyframes"]
+    assert main["field_xy"] == pytest.approx([9.0, 3.0], abs=1e-6) and corner == keep
+    assert docs[0]["keyframes"][0]["field_xy"] == [0.0, 0.0]  # the truth itself is left alone
+
+
 def test_reads_from_another_camera_do_not_rename_a_stretch_named_by_its_own_bumper():
     from autoscout.vision.identity import identity_timeline
 

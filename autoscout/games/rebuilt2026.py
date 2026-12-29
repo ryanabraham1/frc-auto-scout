@@ -506,6 +506,7 @@ class Rebuilt2026(GamePlugin):
         # against it: nothing in the HUB-top zone is a release
         keep = ~self.hub_top_zone(ctx)(X, Y)
         prev_tree, prev_t, prev_xy = None, None, None
+        zones_at = self._release_zones(ctx, slots, times)
         hist = []  # (t, xy, tree) of the last few blob frames, to trace balls back to where they started
         for k in range(len(times)):
             sel = keep[starts[k]: ends[k]]
@@ -513,19 +514,7 @@ class Rebuilt2026(GamePlugin):
             tree = cKDTree(xy) if len(xy) else None
             if prev_tree is not None and tree is not None and 0 < times[k] - prev_t < 0.1:
                 dt = times[k] - prev_t
-                zones = []
-                for slot in slots:
-                    r = ctx.robot_at(slot, times[k])
-                    z = self.zone_for(slot[:-1], r[:2]) if r is not None else "off"
-                    if z == "off":
-                        continue
-                    rb = self.robot_box(ctx, slot, times[k])
-                    if rb is None:
-                        continue
-                    (x0, y0, x1, y1), _ = rb
-                    ppm = ctx.cal.px_per_meter_x(r[:2])
-                    zones.append((slot, x0, y0, x1, y1, ppm, z == "own", self._home_dir(ctx, slot[:-1], r[:2], rb[0]),
-                                  self._dist_from_own_zone(slot[:-1], r[:2])))
+                zones = zones_at[k]
                 if zones:
                     # velocity from the nearest blob one frame back (within a fast ball's travel)
                     vmax = max(z[5] for z in zones) * 25.0 * dt
@@ -562,6 +551,30 @@ class Rebuilt2026(GamePlugin):
             prev_tree, prev_t, prev_xy = tree, times[k], xy
             hist = (hist + [(times[k], xy, tree)])[-TRACE_BACK:]
         return times, {slot: np.cumsum(c) for slot, c in counts.items()}
+
+    def _release_zones(self, ctx: MatchContext, slots: list, times: np.ndarray) -> list[list[tuple]]:
+        """For each blob frame, the robots on the field: (slot, its box, pixels per metre there, in its own zone?,
+        the way home on screen (_home_dirs), metres from its own zone). Worked out per robot for the whole match at once."""
+        out = [[] for _ in times]
+        for slot in slots:
+            rows = ctx.rows(slot)
+            if rows is None:
+                continue
+            a = slot[:-1]
+            i = rows.nearest(times)
+            known, x0, y0, x1, y1, _ = rows.boxes_at(times)
+            place = {j: (self.zone_for(a, p), self._dist_from_own_zone(a, p))
+                     for j in np.unique(i[known]) for p in (rows.track[j][1:3],)}
+            home = self._home_dirs(ctx, a, x0, x1, y1)
+            for k in np.flatnonzero(known):
+                zone, away = place[i[k]]
+                if zone != "off":
+                    # a seen box goes on as the plain numbers it is: the FUEL is held in float32, and numpy compares
+                    # that with a plain number in float32 but with its own float64 in float64, which moves a ball
+                    # right on a box's edge to the other side
+                    box = rows.track[i[k]][4] if rows.seen[i[k]] else (x0[k], y0[k], x1[k], y1[k])
+                    out[k].append((slot, *box, float(rows.ppm[i[k]]), zone == "own", float(home[k]), away))
+        return out
 
     @staticmethod
     def _from_robot(pts, hist, x0, y0, x1, y1, step):
@@ -694,13 +707,16 @@ class Rebuilt2026(GamePlugin):
         return L.start[1] - L.apex[1] >= MIN_RISE_M * ctx.cal.px_per_meter_x(r[:2])
 
     def _home_dir(self, ctx: MatchContext, alliance: str, p, box) -> float:
-        """+1 / -1: the image-x direction (at this robot) that leads toward its ALLIANCE ZONE."""
-        foot = ((box[0] + box[2]) / 2, box[3])
-        f = ctx.cal.to_field([foot, (foot[0] + 20.0, foot[1])])
-        dfx = f[1][0] - f[0][0]
-        if not np.isfinite(dfx) or abs(dfx) < 1e-6:
-            return 0.0
-        return float(np.sign(dfx)) * (1.0 if alliance == "red" else -1.0)
+        return float(self._home_dirs(ctx, alliance, *(np.array([float(box[i])]) for i in (0, 2, 3)))[0])
+
+    @staticmethod
+    def _home_dirs(ctx: MatchContext, alliance: str, x0, x1, y1) -> np.ndarray:
+        """+1 / -1 for each box: the image-x direction (at this robot) that leads toward its ALLIANCE ZONE."""
+        foot = np.stack([(x0 + x1) / 2, y1], 1)
+        f = ctx.cal.to_field(np.stack([foot, foot + [20.0, 0.0]]).reshape(-1, 2)).reshape(2, -1, 2)
+        dfx = f[1, :, 0] - f[0, :, 0]
+        good = np.isfinite(dfx) & (np.abs(dfx) >= 1e-6)
+        return np.where(good, np.sign(np.where(good, dfx, 0.0)) * (1.0 if alliance == "red" else -1.0), 0.0)
 
     def _dist_from_own_zone(self, alliance: str, p) -> float:
         """Metres from the robot to its ALLIANCE ZONE along the field (0 inside it)."""

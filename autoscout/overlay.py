@@ -16,6 +16,7 @@ import numpy as np
 from . import ocr
 from .digits import DigitReader
 from .video import Video
+from .workers import ahead
 
 TIMER_RE = re.compile(r"^(\d)[:.;,](\d\d)$")
 INT_RE = re.compile(r"^\d{1,3}$")
@@ -301,13 +302,21 @@ def read_timeline(video: Video, layout: OverlayLayout, auto_len: int, teleop_len
     raw_counters = {k: [] for k in counters or {}}
     step = max(1, int(round(video.fps * interval)))
     dr = DigitReader()
-    for t, img in video.iter_frames(t0, t1, step=step):
-        for k, box in (counters or {}).items():
-            c = dr.read(_crop(img, tuple(box)), "counter")
+    boxes = {**{("counter", k): tuple(b) for k, b in (counters or {}).items()},
+             "timer": layout.timer, "blue": layout.blue_score, "red": layout.red_score}
+
+    def cut(item):
+        t, img = item
+        return t, {k: _crop(img, b).copy() for k, b in boxes.items()}
+
+    # the video is decoded on ahead while the digits are read: only the little crops wait
+    for t, crops in ahead(map(cut, video.iter_frames(t0, t1, step=step))):
+        for k in counters or {}:
+            c = dr.read(crops["counter", k], "counter")
             raw_counters[k].append(int(c) if c and len(c) <= 2 else None)
-        tt = dr.read(_crop(img, layout.timer), "timer")
-        b = dr.read(_crop(img, layout.blue_score), "score")
-        r = dr.read(_crop(img, layout.red_score), "score")
+        tt = dr.read(crops["timer"], "timer")
+        b = dr.read(crops["blue"], "score")
+        r = dr.read(crops["red"], "score")
         timer = None
         if tt and len(tt) in (2, 3):
             m, ss = (int(tt[0]), int(tt[1:])) if len(tt) == 3 else (0, int(tt))
