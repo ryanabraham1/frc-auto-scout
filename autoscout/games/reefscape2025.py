@@ -121,6 +121,8 @@ TROUGH_FADE = 0.0  # share of its fit a robot loses per s further back it stood 
 # costs (per s: up to NODE_GAP, beyond it) next to nothing. The arrival itself says when and who.
 TROUGH_LAG_COST = (0.5, NODE_LAG_COST)
 TROUGH_LAG_MAX = NODE_LAG_MAX
+TROUGH_HABIT = 1.0  # L1 without a landing: landings a robot is taken to have before its own are counted (None: off)
+TROUGH_UNSURE = 0.05  # least share such an L1 leaves a robot, whatever was seen when it was entered
 TROUGH_VIEWS_GAIN = 0.0  # a coral both cameras saw land is surer than one only one did
 # Robots the wide shot can't see at a branch (far side of the REEF) are placed from the REEF close-up
 # instead: direction from where the box is in the picture, distance from how wide it is.
@@ -1310,6 +1312,21 @@ class Reefscape2025(GamePlugin):
             A["node"] = {"branch": f["branch"], "level": "L1", "t": round(f["t"], 2), "views": f["views"], "or": [],
                          "timed": "coral", "at_spot": {str(tm): round(v, 2) for tm, v in w.items()}}
             self._credit_spot(ctx, a, teams, A, f["t"], w, where, True, TROUGH_TRUST)
+        # An L1 nobody saw land is credited by who was about when it was entered, which says little: a robot
+        # seen putting others in this match is the likelier one.
+        if TROUGH_HABIT is not None:
+            paired = {idx[r] for r, c in zip(rows_, cols_) if c < len(fills) and cost[r, c] < big}
+            habit = {tm: TROUGH_HABIT for tm in teams}
+            for i in paired:
+                w = {tm: actions[i]["node"]["at_spot"].get(str(tm), 0.0) for tm in teams}
+                if sum(w.values()) > 0:
+                    for tm in teams:
+                        habit[tm] += w[tm] / sum(w.values())
+            for i in set(idx) - paired:
+                p = actions[i]["p"]
+                p = {tm: max(p.get(tm, 0.0), TROUGH_UNSURE * sum(p.values())) * habit[tm] for tm in teams}
+                if sum(p.values()) > 0:
+                    actions[i]["p"] = {tm: v / sum(p.values()) for tm, v in p.items()}
 
     @staticmethod
     def assign_actions(actions: list[dict], teams: list[int], prior: dict | None = None) -> list[dict[int, float]]:

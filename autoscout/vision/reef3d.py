@@ -35,7 +35,16 @@ MAX_FIT_COST = 9.0  # beyond this a resting coral is not on that node
 BLIND_MAX_COST = 3.0  # read_reef: how squarely a coral must sit on a branch only the close-up shows it on
 AUTO_SLACK = (1.0, 2.5)  # s before / after the end of AUTO that a coral's landing can still be TELEOP's / AUTO's
 TROUGH_R, TROUGH_Z = 0.72, 0.52  # m from the REEF centre and above the carpet of a coral lying in the trough
-TROUGH_SIGMA = 0.6  # box sizes a trough coral may lie from its trough spot
+# Which resting coral lie in the trough (trough_fills): put on the trough's height, their distance from the REEF centre
+# (every place coral keep coming to rest on is 0.69 to 0.82 m out; coral on branches, the REEF's own lights and what
+# robots hold come out nearer or farther), how far along the face, and the largest box (px; a robot's gripper is bigger).
+# Blind on 62 2025casj matches that is 1.1 coral an alliance off the official count, and was 10.6 when the nearest
+# trough spot in the picture decided: 3.9 arrivals for each real one.
+TROUGH_BAND, TROUGH_ALONG = (0.64, 0.86), 0.40
+TROUGH_MAX_PX = {"cam": 60.0, "wide": 40.0}
+TROUGH_TWICE_PX = {"cam": 14.0, "wide": 8.0}  # nearer than this to one that is still there: the same coral, linked twice
+TROUGH_TWICE_S = 1.0  # and one landing on the same spot within this
+TROUGH_WIDE_FACES = (2, 3, 4)  # the faces turned away from the close-up, where the wide shot alone may see one land
 TROUGH_SAME_S = 2.5  # s between two views' sightings of one coral landing
 TROUGH_SAME_SPOTS = 1  # trough spots apart two views may put one coral: at a corner of the REEF they disagree on the face
 PANEL_Y, PANEL_SPLIT = 645, 958  # close-up band and where the two REEF panels meet (1080p two-panel layout)
@@ -261,30 +270,40 @@ def read_reef(obs: list, cams: dict[str, Camera], alliance: str) -> list[dict]:
 
 
 def trough_fills(obs: list, cams: dict[str, Camera], alliance: str) -> list[dict]:
-    """Coral seen coming to rest in the trough (L1): [{t, face, branch, views}], in time order. A resting
-    coral is a trough coral when it sits on a trough spot and fits no branch better. The trough holds many
-    coral, so several can land on one face; the same coral seen in both views is one arrival."""
-    every = [{"branch": b, "level": level} for level in ("L1",) + LEVELS for b in LETTERS]
+    """Coral seen coming to rest in the trough (L1): [{t, face, branch, views, fit}], in time order. The trough holds
+    many coral, so several can land on one face; the same coral seen in both views is one arrival."""
+    centre = np.array(F.REEF_CENTRE[alliance])
+    angles = np.radians([F.face_normal_deg(alliance, f) for f in range(6)])
+    out_of = np.c_[np.cos(angles), np.sin(angles)]  # each face's normal
+    spots = [{"branch": b, "level": "L1"} for b in LETTERS]
     found = []
     for view, cam in cams.items():
-        B = coral_boxes(cam, alliance, every)
-        size = np.maximum(np.maximum(B[:, 2], B[:, 3]), MIN_BOX_PX)
-        pad = 2.0 * float(size[:12].max())
-        x0, y0, x1, y1 = B[:12, 0].min() - pad, B[:12, 1].min() - pad, B[:12, 0].max() + pad, B[:12, 1].max() + pad
-        shown = np.array([in_view(view, alliance, b[0], b[1]) for b in B])
+        B = coral_boxes(cam, alliance, spots)
+        pad = 2.0 * float(np.maximum(B[:, 2], B[:, 3]).max())
+        x0, y0, x1, y1 = B[:, 0].min() - pad, B[:, 1].min() - pad, B[:, 0].max() + pad, B[:, 1].max() + pad
+        kept: list[dict] = []
         for r in rests(obs, lambda x, y: x0 <= x <= x1 and y0 <= y <= y1 and in_view(view, alliance, x, y)):
-            c = _fit_cost(B, r)
-            # a coral lies in the trough any way round: only where it is says it is there, not its size
-            c[:12] = (np.hypot(B[:12, 0] - r["x"], B[:12, 1] - r["y"]) / size[:12] / TROUGH_SIGMA) ** 2
-            c[~shown] = np.inf
-            i = int(np.argmin(c))
-            if i < 12 and c[i] < MAX_FIT_COST:
-                found.append({"t": r["t"], "face": i // 2, "branch": LETTERS[i], "views": [view], "fit": float(np.exp(-0.5 * c[i]))})
-    out: list[dict] = []
+            p = cam.floor([(r["x"], r["y"])], z=TROUGH_Z)[0] - centre
+            if not np.isfinite(p).all():
+                continue
+            face = int(np.argmax(out_of @ p))
+            out, along = float(out_of[face] @ p), float(p @ (-out_of[face][1], out_of[face][0]))
+            if not TROUGH_BAND[0] <= out <= TROUGH_BAND[1] or abs(along) > TROUGH_ALONG or r["size"] > TROUGH_MAX_PX[view]:
+                continue
+            spot = 2 * face + (along > 0)
+            if any(k["t_end"] > r["t"] + 1.0 and np.hypot(k["x"] - r["x"], k["y"] - r["y"]) < TROUGH_TWICE_PX[view]
+                   or k["spot"] == spot and r["t"] - k["t"] < TROUGH_TWICE_S for k in kept):
+                continue
+            kept.append({**r, "spot": spot})
+            if view == "wide" and len(cams) > 1 and face not in TROUGH_WIDE_FACES:
+                continue
+            found.append({"t": r["t"], "face": face, "branch": LETTERS[2 * face + (along > 0)], "views": [view],
+                          "fit": float(np.exp(-0.5 * ((out - TROUGH_R) / 0.08) ** 2))})
+    out_: list[dict] = []
     for f in sorted(found, key=lambda f: f["t"]):
         k = LETTERS.index(f["branch"])
-        apart = [min((k - i) % 12, (i - k) % 12) for i in (LETTERS.index(o["branch"]) for o in out)]
-        same = min((o for o, d in zip(out, apart) if (o["face"] == f["face"] or d <= TROUGH_SAME_SPOTS)
+        apart = [min((k - i) % 12, (i - k) % 12) for i in (LETTERS.index(o["branch"]) for o in out_)]
+        same = min((o for o, d in zip(out_, apart) if (o["face"] == f["face"] or d <= TROUGH_SAME_SPOTS)
                     and f["t"] - o["t"] <= TROUGH_SAME_S and f["views"][0] not in o["views"]),
                    key=lambda o: (o["face"] != f["face"], f["t"] - o["t"]), default=None)
         if same is not None:
@@ -292,8 +311,8 @@ def trough_fills(obs: list, cams: dict[str, Camera], alliance: str) -> list[dict
             if f["fit"] > same["fit"]:
                 same.update({k: f[k] for k in ("face", "branch", "fit")})
         else:
-            out.append(f)
-    return out
+            out_.append(f)
+    return out_
 
 
 def face_pose(alliance: str, face: int) -> np.ndarray:

@@ -190,6 +190,23 @@ def test_a_coral_on_l4_is_boxed_below_the_branch_tip():
     assert box[1] > tip[1] and abs(box[0] - tip[0]) < 2  # hangs below the tip, not centred on it
 
 
+def test_only_what_lies_at_the_troughs_distance_and_size_is_in_it():
+    from autoscout.vision import field3d as F
+
+    cam = _camera()
+    n = np.array([np.cos(np.radians(F.face_normal_deg("blue", 2))), np.sin(np.radians(F.face_normal_deg("blue", 2)))])
+
+    def seen(out, size=6.0, t=(40.0,)):
+        x, y = cam.project([(*(np.array(F.REEF_CENTRE["blue"]) + out * n), reef3d.TROUGH_Z)])[0]
+        obs = _boxes_over_time([(t0, 99.0, (x - size + 2 * k, y - size, x + size + 2 * k, y + size)) for k, t0 in enumerate(t)])
+        return reef3d.trough_fills(obs, {"wide": cam}, "blue")
+
+    assert len(seen(reef3d.TROUGH_R)) == 1
+    assert seen(0.40) == [] and seen(1.0) == []  # the REEF's lights behind the trough, a coral held in front of it
+    assert seen(reef3d.TROUGH_R, size=30.0) == []  # a gripper
+    assert len(seen(reef3d.TROUGH_R, t=(40.0, 40.4))) == 1  # one coral, boxed twice
+
+
 def test_a_coral_landing_in_the_trough_is_an_arrival_on_that_face():
     cam = _camera()
     spot = reef3d.coral_boxes(cam, "blue", [{"branch": "E", "level": "L1"}])[0]
