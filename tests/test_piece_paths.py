@@ -99,7 +99,12 @@ def test_a_robot_of_the_other_alliance_earns_nobody_the_processor(monkeypatch):
     assert A["nobody"] == 77 and A["p"] == {}
 
 
-@pytest.mark.parametrize("posts, official, credited", [([12.5], 2, [2, 3]), ([12.5, 50.0, 60.0], 2, [2, 3, None])])
+@pytest.mark.parametrize("posts, official, credited", [([12.5], 2, [2, 3]), ([12.5, 21.0, 60.0], 2, [2, 3, None])])
 def test_scores_misread_off_the_overlay_are_made_up_for(monkeypatch, posts, official, credited):
     A = _sent(monkeypatch, [_algae(10, 2), _algae(20, 3)], posts, "net", official)
     assert sorted(9 if a.get("extra") else max(a["p"], key=a["p"].get) for a in A) == sorted(c or 9 for c in credited)
+
+
+def test_an_algae_that_went_in_long_before_or_after_is_not_the_scores(monkeypatch):
+    [A] = _sent(monkeypatch, [_algae(10, 2), _algae(140, 3)], [56.0], "net", 1)
+    assert "sent" not in A and A["p"] == {1: 1.0}

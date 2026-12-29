@@ -58,6 +58,7 @@ NET_LAUNCH_NEAR = (-0.5, 1.5)  # s from letting go of an algae to the first sigh
 # robot (37 of 70) matched the opponent's PROCESSOR count (35) almost alliance by alliance.
 HP_NET = "all"  # "off" | "unreleased": only NET posts no robot was seen shooting | "all": any, weakest evidence first
 HP_DELAY = 1.0  # s: a thrown algae posts at least this long after the PROCESSOR post that supplied it
+RELEASE_NEAR = 1.5  # s from a robot letting go of an algae to that algae going into a goal
 ALGAE_RADIUS = 0.205  # m (16 in ball)
 NET_BOX = ((8.774 - .35, 0.2, 1.9), (8.774 + .35, 7.85, 2.8))  # where scored algae rest: a piece there is not held
 # Each algae followed into its goal (vision/piece_paths.py). Boxes in field metres: where scored algae rest in
@@ -82,7 +83,6 @@ SENT_LAG, SENT_LAG_COST = 2.5, 0.1  # s a score usually trails its algae, and th
 # more the farther off, so scores keep the order of their algae)
 SENT_SURE = 2.0  # what being sure who sent an algae is worth
 SENT_LATE = 25.0  # s a score may trail its algae (people tap them in)
-SENT_ODD = 4.0  # cost of an algae whose score posted before it went in, or later than that (its kind was misread)
 COAST_MIN_SEEN = 3  # sightings in the seconds before a coast needed for it to count
 STALE_S = 3.0  # s a coasting (unseen) position stays usable after a sighting (a robot lost behind a REEF is usually still there)
 PLACE_MIN = 0.3  # a placement only credits robots near its spot (best robot's weight at least this)
@@ -1522,9 +1522,9 @@ class Reefscape2025(GamePlugin):
             if idx and S:
                 lag = np.array([[actions[i]["t"] - e["t"] for e in S] for i in idx])
                 off = np.abs(lag - SENT_LAG)
-                cost = np.where((lag >= PLACE_WINDOW[0]) & (lag <= SENT_LATE), SENT_LAG_COST * off * (1 + off / 100), SENT_ODD)
-                cost = cost - SENT_SURE * np.array([e["sure"] for e in S])
-                pairs = [(idx[r], S[c]) for r, c in zip(*linear_sum_assignment(cost))]
+                fits = (lag >= PLACE_WINDOW[0]) & (lag <= SENT_LATE)
+                cost = np.where(fits, SENT_LAG_COST * off * (1 + off / 100) - SENT_SURE * np.array([e["sure"] for e in S]), 1e3)
+                pairs = [(idx[r], S[c]) for r, c in zip(*linear_sum_assignment(cost)) if fits[r, c]]
             alone = sorted(set(idx) - {i for i, _ in pairs}, key=lambda i: actions[i]["conf"])
             for i in alone[:max(0, len(idx) - official)]:
                 actions[i]["extra"] = True  # more scores read than there were
@@ -1567,8 +1567,7 @@ class Reefscape2025(GamePlugin):
         """Use each observed net shot for one decoded net score, never a processor. A shot is a robot that
         let go of the algae it held up beside its side of the BARGE; without piece sightings, an algae
         seen flying from a robot."""
-        if self._match_sent(ctx, alliance, actions):
-            return
+        sent = self._match_sent(ctx, alliance, actions)
         teams = list(ctx.match.teams(alliance))
         released = self.algae_releases(ctx) if ALGAE_HOLD else None
         if released is not None:
@@ -1581,9 +1580,12 @@ class Reefscape2025(GamePlugin):
                     continue
                 team = ctx.team_at(e["slot"], e["t"])
                 if team in teams:
+                    if sent and any(A.get("sent", {}).get("by") == team and abs(A["t_place"] - e["t"]) <= RELEASE_NEAR
+                                    for A in actions):
+                        continue  # that algae was followed into a goal
                     far = max(0.0, abs(e["x"] - mid) - HOLD_NET_AT)
                     candidates.append({"t": e["t"], "team": team, "launch": None, "cost": HOLD_FAR_COST * far})
-            idx = [i for i, action in enumerate(actions) if action["cat"] == "net"]
+            idx = [i for i, A in enumerate(actions) if A["cat"] == "net" and "t_place" not in A and "extra" not in A]
             for i, shot in self._pair(actions, idx, candidates, late=NET_LAG_MAX):
                 A, team = actions[i], shot["team"]
                 base = A["p"] or {tm: 1 / len(teams) for tm in teams}
