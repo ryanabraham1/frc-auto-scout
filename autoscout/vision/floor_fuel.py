@@ -104,18 +104,26 @@ class Finder:
         h, w = img.shape[:2]
         with torch.inference_mode():
             x = torch.from_numpy(np.ascontiguousarray(img)).to(self.device).permute(2, 0, 1)[None]
-            x = F.pad((x.half() if self.half else x.float()) / 255, (0, -w % 16, 0, -h % 16))
-            q = self.net(x.to(memory_format=torch.channels_last)).float().sigmoid()
-            peak = (q == F.max_pool2d(q, 3, 1, 1)) & (q > sure)
-            _, _, ys, xs = torch.nonzero(peak, as_tuple=True)
-            # to a part of a pixel, from the marks beside the highest one
-            p = F.pad(q, (1, 1, 1, 1), mode="replicate")[0, 0]
-            around = lambda dy, dx: p[ys + 1 + dy, xs + 1 + dx].clamp_min(1e-4).log()  # noqa: E731
-            mid = around(0, 0)
-            part = lambda a, b: ((a - b) / (2 * (a + b - 2 * mid)).clamp(max=-1e-3)).clamp(-0.5, 0.5)  # noqa: E731
-            dx, dy = part(around(0, -1), around(0, 1)), part(around(-1, 0), around(1, 0))
-            out = torch.stack([(xs + 0.5 + dx) * 2, (ys + 0.5 + dy) * 2, q[0, 0, ys, xs]], 1).cpu().numpy()
+            _, xs, ys, s = self.peaks(F.pad(x, (0, -w % 16, 0, -h % 16)), sure)
+            out = torch.stack([xs, ys, s], 1).cpu().numpy()
         return out[(out[:, 0] < w) & (out[:, 1] < h)]
+
+    def peaks(self, x, sure: float = SURE):
+        """The marks in a batch of pictures of one size (a tensor, sides a multiple of 16): which picture, x, y, how sure."""
+        import torch
+        import torch.nn.functional as F
+
+        x = (x.half() if self.half else x.float()) / 255
+        q = self.net(x.to(memory_format=torch.channels_last)).float().sigmoid()
+        peak = (q == F.max_pool2d(q, 3, 1, 1)) & (q > sure)
+        n, _, ys, xs = torch.nonzero(peak, as_tuple=True)
+        # to a part of a pixel, from the marks beside the highest one
+        p = F.pad(q, (1, 1, 1, 1), mode="replicate")[:, 0]
+        around = lambda dy, dx: p[n, ys + 1 + dy, xs + 1 + dx].clamp_min(1e-4).log()  # noqa: E731
+        mid = around(0, 0)
+        part = lambda a, b: ((a - b) / (2 * (a + b - 2 * mid)).clamp(max=-1e-3)).clamp(-0.5, 0.5)  # noqa: E731
+        dx, dy = part(around(0, -1), around(0, 1)), part(around(-1, 0), around(1, 0))
+        return n, (xs + 0.5 + dx) * 2, (ys + 0.5 + dy) * 2, q[n, 0, ys, xs]
 
 
 def ball_width(cam, spots: np.ndarray) -> np.ndarray:

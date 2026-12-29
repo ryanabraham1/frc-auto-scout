@@ -28,6 +28,7 @@ R = 0.075  # m, a ball's radius
 
 # ---------------------------------------------------------------------------------------------- 1. marks into pieces
 FAR = 1000.0  # px between two pictures in the search tree: marks of another picture are never near
+WORKERS = 4  # threads of a search; more only wait for each other when the computer is busy
 
 
 def tree_of(M: np.ndarray) -> cKDTree:
@@ -39,7 +40,7 @@ def moving(M: np.ndarray, near: float = 1.6, steps=(-6, -3, 3, 6)) -> np.ndarray
     if not len(M):
         return np.zeros(0, bool)
     tree = tree_of(M)
-    seen = [np.isfinite(tree.query(np.c_[M[:, 1:3], (M[:, 0] + s) * FAR], distance_upper_bound=near, workers=-1)[0]) for s in steps]
+    seen = [np.isfinite(tree.query(np.c_[M[:, 1:3], (M[:, 0] + s) * FAR], distance_upper_bound=near, workers=WORKERS)[0]) for s in steps]
     return ~(((seen[0] | seen[1]) & (seen[2] | seen[3])) | (seen[0] & seen[1]) | (seen[2] & seen[3]))
 
 
@@ -53,9 +54,9 @@ def link(Q: np.ndarray, fastest: float, fall: float, gate: float = 3.5, first: f
     tree, xy, f = tree_of(Q), Q[:, 1:3].astype(np.float64), Q[:, 0].astype(np.float64)
 
     def at(uv, ff, r):
-        d, i = tree.query(np.c_[uv, ff * FAR], distance_upper_bound=float(np.max(r)) if len(uv) else 1.0, workers=-1)
+        d, i = tree.query(np.c_[uv, ff * FAR], distance_upper_bound=float(np.max(r)) if len(uv) else 1.0, workers=WORKERS)
         return np.where(d < r, i, -1)
-    d, j = tree.query(np.c_[xy, (f + 1) * FAR], k=close, distance_upper_bound=fastest, workers=-1)
+    d, j = tree.query(np.c_[xy, (f + 1) * FAR], k=close, distance_upper_bound=fastest, workers=WORKERS)
     i, k = np.nonzero(np.isfinite(d))
     A, B = i, j[i, k]
     g = np.array([0.0, fall])
@@ -111,6 +112,8 @@ PX = 2.0  # px, how far marks are off (some of it the same way all along an arc)
 OWN = (11.319 - 0.45, 5.222 + 0.45)  # m: red robots right of the first, blue ones left of the second may shoot at their HUB
 AIM, AIM_SOFT = 0.3, 0.8  # m, how close to the middle of its HUB a robot's shots come, and from where on that is no longer asked
 NOT_THEIRS = 12.0  # chi2: robots do not shoot at the other alliance's HUB
+SIDE = np.array([0, 0, 0, 1, 1, 1, 0, 1])  # alliance of each robot, and of the human players
+THROWN_FROM, THROWN_SD, THROWN_Z = np.array([(18.6, 7.9), (-2.1, 0.15)]), 0.6, 1.75  # m; under THROWN_Z a thrown ball was not there yet
 DOWN = np.array([0.0, 0.0, -G])
 UNIT = np.eye(3) * 1e-3
 
@@ -118,9 +121,17 @@ UNIT = np.eye(3) * 1e-3
 @dataclass
 class Robots:
     """Where the robots are, picture by picture: xy (n, 6, 2) m and sd (n, 6) m, how far a launch may be from there.
-    Robots 0-2 are red, 3-5 blue."""
+    Robots 0-2 are red, 3-5 blue. Two more are added, 6 red and 7 blue: the human players, who throw over the wall at
+    their OUTPOST. They let go at 1.9 m, not at a shooter's height: they stand here where a robot's ball would have come
+    from to pass that point as theirs do."""
     xy: np.ndarray
     sd: np.ndarray
+
+    def __post_init__(self):
+        if self.xy.shape[1] == 6:
+            n = len(self.xy)
+            self.xy = np.concatenate([self.xy, np.broadcast_to(THROWN_FROM, (n, 2, 2))], 1)
+            self.sd = np.concatenate([self.sd, np.full((n, 2), THROWN_SD)], 1)
 
     def at(self, f):
         i = np.clip(np.round(f).astype(int), 0, len(self.xy) - 1)
@@ -179,8 +190,8 @@ def guess(cam, F, UV, W, fps: float, robots: Robots, best: int = 2):
     S[..., 2, 2] += RELEASE_SZ ** 2
     S[..., 3, 3] += RISE_S ** 2
     XY, SD = robots.at((f0[:, None] - LEADS).ravel())
-    XY, SD = XY.reshape(n, len(s), 6, 2), SD.reshape(n, len(s), 6)
-    S = np.repeat(S[:, :, None], 6, 2)
+    XY, SD = XY.reshape(n, len(s), -1, 2), SD.reshape(n, len(s), -1)
+    S = np.repeat(S[:, :, None], XY.shape[2], 2)
     S[..., 0, 0] += SD ** 2
     S[..., 1, 1] += SD ** 2
     e = np.empty(S.shape[:4])
@@ -188,7 +199,7 @@ def guess(cam, F, UV, W, fps: float, robots: Robots, best: int = 2):
     e[..., 2:] = np.array([RELEASE_Z, RISE]) - mu[:, :, None, 2:]
     y = np.linalg.solve(S, e[..., None])[..., 0]
     chi = np.nan_to_num((e * y).sum(-1), nan=1e9)
-    lead = chi.argmin(1)  # (n, 6) best lead of each robot
+    lead = chi.argmin(1)  # (n, robots) best lead of each robot
     cb = np.take_along_axis(chi, lead[:, None], 1)[:, 0]
     r = np.argsort(cb, 1)[:, :best]
     i = np.arange(n)[:, None]
@@ -296,7 +307,7 @@ LONG = 46  # pictures an arc is followed at most, from its launch
 GATE = 3.6  # px, a mark this close to the arc is its ball (more for near, large balls)
 MISS, LATE, AGAINST = 0.75, 0.8, 0.10  # cost of a picture that lacks the ball, more before its first mark; of the launch point's chi2
 SURE_TOTAL = 3.0  # least score of a flight
-FEWEST = 6  # marks nobody else has
+FEWEST, SHORTEST = 6, 4  # marks nobody else has; and for a ball that is in the picture only for a moment
 SPREAD, FULL = 1.6, 7.0  # px, a ball's marks off its arc; what a mark all by itself says (log of its odds), which counts as 1
 
 
@@ -310,7 +321,7 @@ class Marks:
         # what a mark is worth: little where many lie about it by chance (40 px around)
         self.worth = np.zeros(len(Q) + 1)
         if len(Q):
-            d, _ = self.tree.query(self.tree.data, k=13, distance_upper_bound=40.0, workers=-1)
+            d, _ = self.tree.query(self.tree.data, k=13, distance_upper_bound=40.0, workers=WORKERS)
             about = np.isfinite(d[:, 1:]).sum(1)
             self.worth[:-1] = np.minimum(-np.log(2 * np.pi * SPREAD ** 2 * (about + 0.3) / (np.pi * 40.0 ** 2)) / FULL, 1.0)
 
@@ -319,7 +330,7 @@ class Marks:
         d, i = np.full(f.shape, np.inf), np.full(f.shape, -1)
         if self.tree is None or not on.any():
             return i, d
-        dd, ii = self.tree.query(np.c_[uv[on], f[on] * FAR], distance_upper_bound=float(gate[on].max()), workers=-1)
+        dd, ii = self.tree.query(np.c_[uv[on], f[on] * FAR], distance_upper_bound=float(gate[on].max()), workers=WORKERS)
         hit = dd < gate[on]
         i[on], d[on] = np.where(hit, ii, -1), np.where(hit, dd, np.inf)
         return i, d
@@ -327,7 +338,7 @@ class Marks:
     def twins(self, apart: float = 8.0) -> np.ndarray:
         """The other mark that lies this close (px) in the same picture, -1 when there is none."""
         if not hasattr(self, "_twins"):
-            d, i = self.tree.query(self.tree.data, k=2, distance_upper_bound=apart, workers=-1)
+            d, i = self.tree.query(self.tree.data, k=2, distance_upper_bound=apart, workers=WORKERS)
             self._twins = np.where(np.isfinite(d[:, 1]), i[:, 1], -1)
         return self._twins
 
@@ -395,10 +406,12 @@ def way(cam, X, f0, fps, area, robots: Robots | None = None, who=None):
     if robots is not None:
         k = 7
         at, _ = robots.at(F[:, :k].ravel())
-        at = at.reshape(len(X), k, 6, 2)
+        at = at.reshape(len(X), k, -1, 2)
         hid = _behind(c, p[:, :k, None], at, 0.42, 0.55)
         hid[np.arange(len(X)), :, who] = False
-        seen[:, :k] &= ~hid.any(2)
+        seen[:, :k] &= ~hid[..., :6].any(2)
+        up = np.arange(LONG) < 12
+        seen &= ~((who >= 6)[:, None] & up & (p[..., 2] < THROWN_Z))
     uv = show(cam, p)
     x0, y0, x1, y1 = area
     on &= (uv[..., 0] > x0 + 3) & (uv[..., 0] < x1 - 3) & (uv[..., 1] > y0 + 3) & (uv[..., 1] < y1 - 3)
@@ -441,10 +454,10 @@ def grow(cam, marks: Marks, robots: Robots, who, X, f0, fps, area, first, last, 
             j = np.where(marks.used[j], -1, j)
         h = j >= 0
         n = h.sum(1)
-        X, _, chi = refine(cam, F, marks.Q[np.maximum(j, 0), 1:3].astype(float), h & (n >= 4)[:, None], fps, X, f0, xy, sd, who // 3, rounds=3)
+        X, _, chi = refine(cam, F, marks.Q[np.maximum(j, 0), 1:3].astype(float), h & (n >= 4)[:, None], fps, X, f0, xy, sd, SIDE[who], rounds=3)
         first = np.where(n >= 4, np.minimum(first, np.where(h, F, 1e9).min(1)), first)
         last = np.where(n >= 4, np.maximum(last, np.where(h, F, -1).max(1)), last)
-    chi = chi + NOT_THEIRS * ((hub >= 0) & (hub != who // 3))
+    chi = chi + NOT_THEIRS * ((hub >= 0) & (hub != SIDE[who]))
     seen = on & (seen | (j >= 0))
     return Arcs(who, X, f0, start, stop, hub, F, j, d, seen, chi, points(j, d, seen, chi, marks.worth))
 
@@ -475,7 +488,7 @@ def seeds(cam, marks: Marks, robots: Robots, T: np.ndarray, fps: float, area, be
             continue
         X, who, F, W = X[i, b], r[i, b], F[i], W[i]
         q = np.arange(len(i))
-        X, off, chi = refine(cam, F, UV[i], W, fps, X, F[:, 0], lambda f: robots.at(f)[0][q, who], lambda f: robots.at(f)[1][q, who], who // 3, rounds=3)
+        X, off, chi = refine(cam, F, UV[i], W, fps, X, F[:, 0], lambda f: robots.at(f)[0][q, who], lambda f: robots.at(f)[1][q, who], SIDE[who], rounds=3)
         rms = np.sqrt((np.where(W, off, 0) ** 2).sum(1) / W.sum(1))
         ok = (rms < 2.2) & (chi < 25) & np.isfinite(X).all(1) & (rise(X) > LEAST_RISE)
         if ok.any():
@@ -503,7 +516,7 @@ def choose(arcs: Arcs, marks: Marks, least: float = SURE_TOTAL) -> list[int]:
         free = hit & ~marks.used[j]
         now = float(points(j[None], d[None], arcs.seen[i][None], arcs.chi[i][None], marks.worth, free[None])[0])
         n = int(free.sum())
-        if now <= least or n < FEWEST or n < 0.5 * hit.sum():
+        if now <= least or n < min(FEWEST, max(SHORTEST, 0.8 * arcs.seen[i].sum())) or n < 0.5 * hit.sum():
             continue
         if now < -s - 1e-9:
             heapq.heappush(heap, (-now, i))
@@ -516,23 +529,28 @@ def choose(arcs: Arcs, marks: Marks, least: float = SURE_TOTAL) -> list[int]:
 
 
 BEFORE, STEP = 15, 0.5  # pictures before and after a robot's launch in which it is searched for more, and how finely
+BESIDE, TOGETHER = (-0.33, -0.165, 0.165, 0.33), 3.0  # m to the side, pictures before and after: the balls of one volley
 
 
 def between(cam, marks: Marks, robots: Robots, got: Arcs, fps: float, area) -> Arcs | None:
     """More launches from what each robot is known to shoot: its arcs, moved in time, laid over the marks left over."""
-    k = np.nonzero((got.j >= 0).sum(1) >= 10)[0]
+    k = np.nonzero(((got.j >= 0).sum(1) >= 10) & (got.who < 6))[0]
     if not len(k):
         return None
     back = release(got.X[k])
     p, v = fly(got.X[k], -back[:, None])
     who, at = got.who[k], got.start[k]
     off = p[:, 0, :2] - robots.at(at)[0][np.arange(len(k)), who]
-    shift = np.arange(-BEFORE, BEFORE + STEP / 2, STEP)
-    i, t = np.repeat(np.arange(len(k)), len(shift)), np.tile(shift, len(k))
+    # earlier and later ones out of the same outlet, and those that left beside it: a ball's width or two over
+    shift = np.array([(t, 0.0) for t in np.arange(-BEFORE, BEFORE + STEP / 2, STEP) if abs(t) > 0.6]
+                     + [(t, a) for a in BESIDE for t in np.arange(-TOGETHER, TOGETHER + STEP / 2, STEP)])
+    i, (t, over) = np.repeat(np.arange(len(k)), len(shift)), np.tile(shift, (len(k), 1)).T
     f0 = at[i] + t
-    ok = (np.abs(t) > 0.6) & (f0 > 0) & (f0 < len(robots.xy) - 8)
-    i, f0 = i[ok], f0[ok]
-    X = np.c_[robots.at(f0)[0][np.arange(len(i)), who[i]] + off[i], np.full(len(i), RELEASE_Z), v[i, 0]]
+    ok = (f0 > 0) & (f0 < len(robots.xy) - 8)
+    i, f0, over = i[ok], f0[ok], over[ok]
+    out = v[:, 0, :2] / np.maximum(np.hypot(*v[:, 0, :2].T), 0.3)[:, None]
+    side = over[:, None] * np.c_[-out[i, 1], out[i, 0]]
+    X = np.c_[robots.at(f0)[0][np.arange(len(i)), who[i]] + off[i] + side, np.full(len(i), RELEASE_Z), v[i, 0]]
     F = np.ceil(f0)[:, None] + np.arange(1, 15)
     q, _ = fly(X, (F - f0[:, None]) / fps)
     uv = show(cam, q)
@@ -542,7 +560,7 @@ def between(cam, marks: Marks, robots: Robots, got: Arcs, fps: float, area) -> A
     j, d = marks.near(F, uv, on, 5.0 + 0.3 * STEP * step)
     hit = (j >= 0) & ~marks.used[j]
     n = hit.sum(1)
-    good = (n >= 5) & (n >= 0.6 * on.sum(1))
+    good = ((n >= 5) & (n >= 0.6 * on.sum(1))) | ((n >= SHORTEST) & (n >= 0.8 * on.sum(1)))
     if not good.any():
         return None
     # of the arcs that say the same (one robot, the same moment) the two that fit best
@@ -583,4 +601,135 @@ def find(M: np.ndarray, cam, robots: Robots, fps: float, area, say=None) -> Arcs
         if not len(k):
             break
         got.append(A.take(k))
-    return Arcs.join(got)
+    out = Arcs.join(got)
+    out = settle(cam, out, marks.Q[np.maximum(out.j, 0), 1:3].astype(float), robots, fps, area)
+    say("settled whose they are")
+    return out
+
+
+TWIN, PER_TWIN = 1.18, 0.42  # yellow area over one ball's: from here on somebody flies beside it, and what each one adds
+
+
+def lumps(arcs: Arcs, uv, blobs: np.ndarray, cam, fps: float) -> np.ndarray:
+    """How many balls each flight stands for. Two that leave side by side can look like one, with one mark, but they show
+    more yellow than one ball at that distance. uv: (n, k, 2) the marks of the arcs; blobs: (m, 6) picture number, x, y,
+    area, width, height of the yellow that moved (trajectories.LaunchDetector), sorted by picture."""
+    n = np.ones(len(arcs))
+    i, k = np.nonzero(arcs.j >= 0)
+    if not len(blobs) or not len(i):
+        return n
+    f, at = arcs.F[i, k], uv[i, k]
+    p, _ = fly(arcs.X, (arcs.F - arcs.f0[:, None]) / fps)
+    r = cam.f * R / np.maximum(cam.depth(p[i, k]), 1.0)
+    # the blob each mark lies in, or at most 3 px beside it
+    lo, hi = np.searchsorted(blobs[:, 0], f), np.searchsorted(blobs[:, 0], f + 1)
+    q = np.repeat(np.arange(len(i)), hi - lo)
+    b = np.arange(len(q)) - np.repeat(np.cumsum(hi - lo) - (hi - lo), hi - lo) + np.repeat(lo, hi - lo)
+    d = np.abs(blobs[b, 1:3] - at[q])
+    out = np.hypot(*np.maximum(d - blobs[b, 4:6] / 2, 0).T)
+    ok = out < 3
+    q, b, rank = q[ok], b[ok], (out + 0.05 * np.hypot(*d.T))[ok]
+    o = np.lexsort((rank, q))
+    q, b = q[o], b[o]
+    first = np.r_[True, q[1:] != q[:-1]] if len(q) else np.zeros(0, bool)
+    q, b = q[first], b[first]
+    share = np.bincount(b, minlength=len(blobs))
+    v = blobs[b, 3] / (np.pi * r[q] ** 2) / share[b]
+    who = i[q]
+    o = np.lexsort((v, who))
+    who, v = who[o], v[o]
+    a, z = np.searchsorted(who, np.arange(len(n))), np.searchsorted(who, np.arange(len(n)), side="right")
+    some = z - a >= 4
+    if not some.any():
+        return n
+    mid = np.full(len(n), np.nan)
+    mid[some] = 0.5 * (v[(a[some] + z[some] - 1) // 2] + v[(a[some] + z[some]) // 2])
+    v = mid / np.nanmedian(mid)  # one ball's area as this video shows it
+    more = np.nan_to_num(v) > TWIN
+    n[more] += np.clip((v[more] - 1) / PER_TWIN, 0, 2)
+    return n
+
+
+NEIGHBOUR = 2.4  # m between robots: a ball of one may be the other's
+OUTLET_SD, OUTLETS = 0.16, 12  # m, launches around a robot's own usual place of release; flights needed to know it
+FIRING_S = 0.6  # s around a flight in which the same robot's others count for it
+
+
+def _chi(cam, arcs: Arcs, uv, X, fps, xy, sd, red):
+    """What the marks, the launch point and the aim at the HUB say against arcs X for the balls of `arcs`."""
+    hit = arcs.j >= 0
+    X, off, chi = refine(cam, arcs.F, uv, hit, fps, X, arcs.f0, xy, sd, red, rounds=4)
+    t, at = comes_down(X, HUB_Z)
+    back = release(X)
+    p, v = fly(X, -back[:, None])
+    home = np.where(red == 0, p[:, 0, 0] > OWN[0], p[:, 0, 0] < OWN[1]) & np.isfinite(t)
+    miss = ((np.nan_to_num(at, nan=99.0) - HUBS[red]) ** 2).sum(1)
+    aim = np.where(home, (AIM_SOFT / AIM) ** 2 * np.log1p(np.minimum(miss, 9.0) / AIM_SOFT ** 2), 3.0)
+    marks = np.where(hit, np.minimum(off / PX, 3.0) ** 2, 0).sum(1)
+    return X, chi + aim + marks, p[:, 0], v[:, 0]
+
+
+def settle(cam, arcs: Arcs, uv, robots: Robots, fps: float, area, rounds: int = 2) -> Arcs:
+    """Whose each ball is, once all are known. Beside the launch point each robot's own habits count: its shooter lets go
+    at the same place of it, and a robot that fires sends many. Only robots close to the one it was given to are asked."""
+    n = len(arcs)
+    who = arcs.who.copy()
+    X0 = arcs.X
+    for _ in range(rounds):
+        back = release(X0)
+        p, v = fly(X0, -back[:, None])
+        p, v = p[:, 0], v[:, 0]
+        at = arcs.f0 - back * fps
+        dirs = v[:, :2] / np.maximum(np.hypot(v[:, 0], v[:, 1]), 0.3)[:, None]
+        turn = np.stack([dirs, np.c_[-dirs[:, 1], dirs[:, 0]]], 1)  # field -> along the shot, across it
+        here = robots.at(at)[0]
+        off = np.einsum("nab,nb->na", turn, p[:, :2] - here[np.arange(n), who])
+        use = np.zeros((robots.xy.shape[1], 2))
+        sure = np.full(robots.xy.shape[1], RELEASE_SXY)
+        for r in range(6):
+            k = who == r
+            if k.sum() >= OUTLETS:
+                use[r] = np.clip(np.median(off[k], 0), -0.35, 0.35)
+                sure[r] = np.clip(1.48 * np.median(np.abs(off[k] - use[r])), OUTLET_SD, RELEASE_SXY)
+        far = np.hypot(*(here - here[np.arange(n), who][:, None]).transpose(2, 0, 1))
+        i, r = np.nonzero(((far < NEIGHBOUR) & (who < 6)[:, None] & (np.arange(far.shape[1]) < 6)) | (np.arange(far.shape[1]) == who[:, None]))
+        alone = np.bincount(i, minlength=n) == 1
+        i, r = i[~alone[i]], r[~alone[i]]
+        if not len(i):
+            break
+        shift = np.einsum("nba,nb->na", turn[i], use[r])
+        xy = lambda f: robots.at(f)[0][np.arange(len(f)), r] + shift  # noqa: E731
+        sd = lambda f: np.hypot(sure[r], np.maximum(robots.at(f)[1][np.arange(len(f)), r] ** 2 - RELEASE_SXY ** 2, 0) ** 0.5)  # noqa: E731
+        X, chi, _, _ = _chi(cam, arcs.take(i), uv[i], X0[i], fps, xy, sd, SIDE[r])
+        chi = chi + 4 * np.log(sure[r] / RELEASE_SXY)
+        # others of that robot around the same moment
+        near = np.zeros(len(i))
+        for q in range(6):
+            t = np.sort(at[who == q])
+            k = r == q
+            w = FIRING_S * fps
+            near[k] = np.searchsorted(t, at[i[k]] + w) - np.searchsorted(t, at[i[k]] - w) - (who[i[k]] == q)
+        chi = chi - 2 * np.log(0.5 + near)
+        chi = np.where(np.isfinite(chi), chi, 1e9)
+        o = np.lexsort((chi, i))
+        best = o[np.r_[True, i[o][1:] != i[o][:-1]]]
+        new = who.copy()
+        new[i[best]] = r[best]
+        X0 = X0.copy()
+        X0[i[best]] = np.where(np.isfinite(X[best]).all(1)[:, None], X[best], X0[i[best]])
+        same = (new == who).all()
+        who = new
+        if same:
+            break
+    start, stop, hub, F, uvs, on, seen, size = way(cam, X0, arcs.f0, fps, area, robots, who)
+    out = arcs.take(np.arange(n))
+    out.who, out.X, out.start, out.stop, out.hub = who, X0, start, stop, hub
+    # the marks stay with their pictures; the pictures now begin at the new launch
+    move = np.round(F[:, 0] - arcs.F[:, 0]).astype(int)
+    col = np.arange(LONG)[None] + move[:, None]
+    ok = (col >= 0) & (col < LONG)
+    c = np.clip(col, 0, LONG - 1)
+    out.j = np.where(ok, np.take_along_axis(arcs.j, c, 1), -1)
+    out.d = np.where(ok, np.take_along_axis(arcs.d, c, 1), np.inf)
+    out.F, out.seen = F, on & (seen | (out.j >= 0))
+    return out
