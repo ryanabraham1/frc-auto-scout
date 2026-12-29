@@ -35,12 +35,12 @@ from pathlib import Path
 import requests
 
 from . import config, streams
-from .integration import MATCH, MatchSkipped, Queue, cached_result, export_result, process_match
+from .integration import MatchSkipped, Queue, cached_result, export_result, process_match
+from .seasons import EVENT, MATCH, names as season_names
 from .tba import TBA
 
 log = logging.getLogger("autoscout.bridge")
 
-EVENT = re.compile(r"(?:2025|2026)[a-z0-9]+\Z")
 MIN_FREE_GB = 10  # below this, refuse new work: a full disk takes the whole queue down with it
 # A clip only matters until its match is processed, so this just leaves room for re-runs.
 CLIP_CACHE_GB = 5
@@ -332,7 +332,7 @@ class Commands:
         report = {"id": command["id"], "status": "done", "result": {}, "error": None}
         try:
             if not EVENT.fullmatch(command.get("event_key") or ""):
-                raise ValueError("Auto-Scout supports 2025 and 2026 events")
+                raise ValueError(f"Auto-Scout supports {season_names()} events")
             action = {"capture_frame": self.capture_frame, "save_calibration": self.save_calibration}.get(command["kind"])
             report["result"] = action(command) if action else self.match_op(command)
         except (ValueError, TypeError, streams.StreamError, subprocess.SubprocessError, requests.RequestException) as e:
@@ -450,7 +450,7 @@ class Bridge:
     def reject_reason(self, job: dict) -> str | None:
         event = job.get("event_key") or ""
         if not EVENT.fullmatch(event):
-            return "Auto-Scout supports 2025 and 2026 events"
+            return f"Auto-Scout supports {season_names()} events"
         if not calibrated(event):
             return f"{event} is not calibrated yet: calibrate it on the Auto-Scout computer first"
         if free_gb() < MIN_FREE_GB:

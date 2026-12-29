@@ -5,7 +5,6 @@ import hashlib
 import hmac
 import json
 import os
-import re
 import sqlite3
 import subprocess
 import sys
@@ -22,8 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from . import config
 from .paths import match_paths
 from .replay import replay_extras
-
-MATCH = re.compile(r"(?:2025|2026)[a-z0-9]+_(?:qm[1-9][0-9]*|(?:ef|qf|sf|f)[1-9][0-9]*m[1-9][0-9]*)\Z")
+from .seasons import MATCH, SUPPORTED_YEARS, names as season_names
 
 
 class JobRequest(BaseModel):
@@ -35,7 +33,7 @@ class JobRequest(BaseModel):
     @classmethod
     def validate_matches(cls, keys):
         if any(not MATCH.fullmatch(k) or len(k) > 100 for k in keys):
-            raise ValueError("Use full 2025/2026 TBA match keys, e.g. 2026txhou_qm11")
+            raise ValueError(f"Use full TBA match keys from {season_names()}, e.g. 2026txhou_qm11")
         return list(dict.fromkeys(keys))
 
 
@@ -301,7 +299,7 @@ def create_app(*, root: Path | None = None, token: str | None = None,
 
     @app.get("/v1/health")
     def health():
-        return {"status": "online", "schema_version": 1, "supported_years": [2025, 2026]}
+        return {"status": "online", "schema_version": 1, "supported_years": SUPPORTED_YEARS}
 
     @app.post("/v1/jobs", status_code=202)
     def submit(body: JobRequest, idempotency_key: str = Header(min_length=1, max_length=128)):

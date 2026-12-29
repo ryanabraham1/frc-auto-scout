@@ -17,7 +17,7 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from .. import config, db, games
+from .. import config, db, games, seasons
 from ..aggregate import team_table
 from ..field import Calibration, FieldModel
 
@@ -661,8 +661,8 @@ def _training_status():
 def _event_key(key: str):
     if not re.fullmatch(r"20\d{2}[a-z0-9]+", key):
         raise HTTPException(400, "Enter an event key such as 2026txhou")
-    if int(key[:4]) not in (2025, 2026):
-        raise HTTPException(400, "Supported seasons are 2025 and 2026")
+    if int(key[:4]) not in seasons.SUPPORTED_YEARS:
+        raise HTTPException(400, f"Supported seasons are {seasons.names()}")
 
 
 def _start_job(key: str, args: list[str]):
