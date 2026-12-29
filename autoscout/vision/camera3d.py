@@ -51,6 +51,25 @@ def tag_corners(year: int, tid: int, order=CORNER_ORDER) -> np.ndarray:
     return np.array([pt[k] for k in order])
 
 
+def _fish_bend(fish: tuple, a):
+    return a * (1 + sum(k * a ** (2 * i) for i, k in enumerate(fish, start=1)))
+
+
+@lru_cache(maxsize=256)
+def _fish_table(fish: tuple) -> tuple:
+    """(the angle up to which this fisheye bend keeps growing, the bent angle there, 400 angles up to it, those bent).
+    Worked out once per lens: it is asked for with every point put through the lens, and doing it anew each time was
+    most of the time spent placing robots and FUEL on a 2026 match."""
+    a = np.linspace(0, 1.5, 1501)
+    bent = _fish_bend(fish, a)
+    down = np.flatnonzero(np.diff(bent) <= 0)
+    i = int(down[0]) if len(down) else len(a) - 1
+    grid = np.linspace(0, float(a[i]), 400)
+    on_grid = _fish_bend(fish, grid)
+    grid.flags.writeable = on_grid.flags.writeable = False  # shared by every caller
+    return float(a[i]), float(bent[i]), grid, on_grid
+
+
 @dataclass
 class Camera:
     f: float
@@ -80,14 +99,10 @@ class Camera:
 
     def _fish_top(self) -> tuple[float, float]:
         """(the angle up to which the fisheye bend keeps growing, the bent angle there)."""
-        a = np.linspace(0, 1.5, 1501)
-        bent = self._fish_bend(a)
-        down = np.flatnonzero(np.diff(bent) <= 0)
-        i = int(down[0]) if len(down) else len(a) - 1
-        return float(a[i]), float(bent[i])
+        return _fish_table(tuple(self.fish))[:2]
 
     def _fish_bend(self, a):
-        return a * (1 + sum(k * a ** (2 * i) for i, k in enumerate(self.fish, start=1)))
+        return _fish_bend(self.fish, a)
 
     @property
     def reach(self) -> float:
@@ -108,11 +123,10 @@ class Camera:
         `reach` the direction stops at the last one the model has."""
         d = (np.asarray(px, np.float64).reshape(-1, 2) - (self.cx, self.cy)) / (self.f, self.f * self.aspect)
         if self.fish:
-            top, last = self._fish_top()
+            top, last, grid, on_grid = _fish_table(tuple(self.fish))
             r = np.linalg.norm(d, axis=1, keepdims=True)
             want = np.minimum(r, last)
-            grid = np.linspace(0, top, 400)
-            a = np.interp(want, self._fish_bend(grid), grid)
+            a = np.interp(want, on_grid, grid)
             for _ in range(6):  # Newton from a table look-up
                 slope = 1 + sum((2 * i + 1) * k * a ** (2 * i) for i, k in enumerate(self.fish, start=1))
                 a = np.clip(a - (self._fish_bend(a) - want) / np.maximum(slope, 1e-6), 0.0, top)

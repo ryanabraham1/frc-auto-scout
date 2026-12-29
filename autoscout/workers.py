@@ -8,6 +8,7 @@ same as running the steps back to back.
 """
 from __future__ import annotations
 
+import queue
 import threading
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -57,6 +58,48 @@ class InOrder:
         """Stop without running what has not started (after an error, or when all is done)."""
         self.pool.shutdown(wait=True, cancel_futures=True)
         self.jobs.clear()
+
+
+def ahead(items, room: int = 0):
+    """`items` in order, worked out on a thread of their own as fast as they come, `room` of them waiting at most
+    (0: any number). An error in them is raised where the item was due; stopping early stops them too."""
+    ready: queue.Queue = queue.Queue(room)
+    stop, end = threading.Event(), object()
+
+    def hand(what) -> bool:
+        while not stop.is_set():
+            try:
+                ready.put(what, timeout=0.2)
+                return True
+            except queue.Full:
+                pass
+        return False
+
+    def run():
+        try:
+            for item in items:
+                if not hand((item, None)):
+                    return
+            hand((end, None))
+        except BaseException as e:
+            hand((end, e))
+        finally:
+            if hasattr(items, "close"):
+                items.close()
+
+    worker = threading.Thread(target=run, name="ahead", daemon=True)
+    worker.start()
+    try:
+        while True:
+            item, error = ready.get()
+            if error is not None:
+                raise error
+            if item is end:
+                return
+            yield item
+    finally:
+        stop.set()
+        worker.join()
 
 
 class InBatches:

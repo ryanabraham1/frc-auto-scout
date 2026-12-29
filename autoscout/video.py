@@ -117,6 +117,7 @@ def ensure_decodable(path: Path) -> Path:
     return final
 
 
+SPARSE = 4  # fewer than one frame in this many wanted: the frames in between are left undecoded where they can be
 CONVERTERS = 4  # threads that turn decoded pictures into BGR, for each sequential read
 
 
@@ -127,15 +128,18 @@ class _Sequence:
     picture to BGR on the thread that asked for it. Here PyAV decodes, and the pictures somebody wants are
     converted a few at a time on threads of their own, by the same FFmpeg routine with the same settings
     (bicubic chroma, BT.601 whatever the file's tag says), so they come out bit for bit the same.
-    `iter` yields (index, frame) for the indices `wanted` says yes to."""
+    `iter` yields (index, frame) for the indices `wanted` says yes to.
 
-    def __init__(self, path: str, first: int, fps: float):
+    `sparse`: for a reader that wants few of the frames. Those that no other frame is made from and nobody asked for
+    are then not decoded at all: a third to two thirds of the work, on 2026 broadcasts."""
+
+    def __init__(self, path: str, first: int, fps: float, sparse: bool = False):
         import av
 
         self.box = av.open(path)
         self.stream = self.box.streams.video[0]
         self.stream.thread_type = "AUTO"
-        self.first, self.fps = first, fps
+        self.first, self.fps, self.sparse = first, fps, sparse
         self.start = float((self.stream.start_time or 0) * self.stream.time_base)
         self.local = threading.local()
         if first:
@@ -154,18 +158,47 @@ class _Sequence:
         rows = np.frombuffer(plane, np.uint8).reshape(out.height, plane.line_size)
         return rows[:, :out.width * 3].reshape(out.height, out.width, 3).copy()  # writable, and its own memory
 
+    def _index(self, pts: int) -> int:
+        return int(round((float(pts * self.stream.time_base) - self.start) * self.fps))
+
+    def _pictures(self, wanted) -> Iterator[tuple[int, object]]:
+        """(index, decoded picture) from the first index on, in order: every one, or with `sparse` at least the wanted."""
+        expect = None
+        if not self.sparse:
+            for picture in self.box.decode(self.stream):
+                idx = self._index(picture.pts)
+                if idx < self.first:
+                    continue
+                if expect is not None and idx != expect:
+                    raise _Irregular(f"frame {idx} came where {expect} was due")
+                expect = idx + 1
+                yield idx, picture
+            return
+        codec, fed, expect = self.stream.codec_context, set(), self.first
+        for packet in self.box.demux(self.stream):
+            if packet.pts is not None:
+                idx = self._index(packet.pts)
+                if idx in fed:
+                    raise _Irregular(f"two frames {idx}")
+                fed.add(idx)
+                codec.skip_frame = "DEFAULT" if idx >= self.first and wanted(idx) else "NONREF"
+            for picture in packet.decode():
+                idx = self._index(picture.pts)
+                if idx < self.first:
+                    continue
+                # frames come out in order, so the packets of all before this one have gone in: each index once,
+                # and none of those left out was asked for
+                if idx < expect or any(j not in fed or wanted(j) for j in range(expect, idx)):
+                    raise _Irregular(f"frame {idx} came where {expect} was due")
+                fed = {j for j in fed if j >= idx}
+                expect = idx + 1
+                yield idx, picture
+
     def iter(self, wanted, last: int | None = None) -> Iterator[tuple[int, np.ndarray]]:
         waiting: deque = deque()
-        expect = None
         with ThreadPoolExecutor(CONVERTERS, thread_name_prefix="video-bgr") as pool:
             try:
-                for picture in self.box.decode(self.stream):
-                    idx = int(round((float(picture.pts * self.stream.time_base) - self.start) * self.fps))
-                    if idx < self.first:
-                        continue
-                    if expect is not None and idx != expect:
-                        raise _Irregular(f"frame {idx} came where {expect} was due")
-                    expect = idx + 1
+                for idx, picture in self._pictures(wanted):
                     if last is not None and idx > last:
                         break
                     if not wanted(idx):
@@ -210,11 +243,11 @@ class Video:
         ok, frame = self.cap.read()
         return frame if ok else None
 
-    def _repaired(self, first: int, wanted, last: int | None, rows: tuple) -> Iterator[tuple[int, np.ndarray]]:
+    def _repaired(self, first: int, wanted, last: int | None, rows: tuple, sparse: bool = False) -> Iterator[tuple[int, np.ndarray]]:
         """The wanted frames of a video whose picture is woven from two instants, that undone (interlace.py)."""
         near = {}
         for idx, frame in self._read(max(0, first - 1), lambda i: wanted(i - 1) or wanted(i) or wanted(i + 1),
-                                     None if last is None else last + 1):
+                                     None if last is None else last + 1, sparse):
             near = {k: f for k, f in near.items() if k >= idx - 2}
             near[idx] = frame
             i = idx - 1
@@ -254,12 +287,12 @@ class Video:
                 break
             yield idx / self.fps, frame, fixed
 
-    def _sequence(self, first: int, wanted, last: int | None) -> Iterator[tuple[int, np.ndarray]]:
-        """(index, frame) of the wanted frames from `first` to `last`."""
+    def _sequence(self, first: int, wanted, last: int | None, sparse: bool = False) -> Iterator[tuple[int, np.ndarray]]:
+        """(index, frame) of the wanted frames from `first` to `last`. sparse: they are few (_Sequence)."""
         rows = interlace.rows_of(self.path)
-        return self._repaired(first, wanted, last, rows) if rows else self._read(first, wanted, last)
+        return self._repaired(first, wanted, last, rows, sparse) if rows else self._read(first, wanted, last, sparse)
 
-    def _read(self, first: int, wanted, last: int | None) -> Iterator[tuple[int, np.ndarray]]:
+    def _read(self, first: int, wanted, last: int | None, sparse: bool = False) -> Iterator[tuple[int, np.ndarray]]:
         """(index, frame) of the wanted frames from `first` to `last`, as the file has them. Read by _Sequence once it has shown
         that it starts on the same frame as OpenCV, and by OpenCV from wherever that stops being possible."""
         done = first - 1
@@ -267,7 +300,7 @@ class Video:
             self.cap.set(cv2.CAP_PROP_POS_FRAMES, first)
             ok, check = self.cap.read()
             try:
-                for idx, frame in _Sequence(self.path, first, self.fps).iter(wanted, last) if ok else ():
+                for idx, frame in _Sequence(self.path, first, self.fps, sparse).iter(wanted, last) if ok else ():
                     if check is not None and not (idx == first and np.array_equal(frame, check)):
                         break
                     check = None
@@ -292,7 +325,7 @@ class Video:
         """Yield (time_s, frame) for every `step`-th frame between t0 and t1 (decodes sequentially)."""
         t1 = self.duration if t1 is None else min(t1, self.duration)
         first = int(round(t0 * self.fps))
-        for idx, frame in self._sequence(first, lambda i: (i - first) % step == 0, None):
+        for idx, frame in self._sequence(first, lambda i: (i - first) % step == 0, None, sparse=step >= SPARSE):
             if idx / self.fps > t1:
                 break
             yield idx / self.fps, frame
@@ -305,7 +338,7 @@ class Video:
             want.setdefault(max(0, int(round(t * self.fps))), []).append(t)
         if not want:
             return
-        for idx, frame in self._sequence(min(want), want.__contains__, max(want)):
+        for idx, frame in self._sequence(min(want), want.__contains__, max(want), sparse=(max(want) - min(want)) >= SPARSE * len(want)):
             for t in want[idx]:
                 yield t, frame
 

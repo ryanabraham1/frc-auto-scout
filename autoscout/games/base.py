@@ -24,6 +24,52 @@ REGISTRY: dict[int, type["GamePlugin"]] = {}
 TRACE_MIN_DX = 25.0  # px of sideways travel a flight needs before its arc is run back to a shooter
 
 
+class SlotRows:
+    """One slot's track with what placing it in the picture needs, worked out for all its rows at once. A match asks
+    where a robot's box was some half a million times (every flight run back past every robot), for a few thousand rows."""
+
+    def __init__(self, track: list, ts: np.ndarray, cal: Calibration):
+        self.track, self.ts, self.cal = track, ts, cal
+        self.seen = np.array([bool(r[3]) and r[4] is not None for r in track], bool)  # the wide shot boxed it
+        self.boxes = np.array([r[4] if s else (np.nan,) * 4 for r, s in zip(track, self.seen)], float).reshape(-1, 4)
+        self.last = np.maximum.accumulate(np.where(self.seen, np.arange(len(track)), -1))  # the last row seen up to each
+        xy = np.array([(r[1], r[2]) for r in track], float).reshape(-1, 2)
+        at = cal.to_image(np.stack([xy, np.stack([xy[:, 0] + 0.5, xy[:, 1]], 1)]).reshape(-1, 2)).reshape(2, -1, 2)
+        self.foot = at[0]  # where its spot on the carpet shows, and Calibration.px_per_meter_x there
+        # one at a time, as px_per_meter_x does: numpy sums a lone vector's squares otherwise than a table's
+        self.ppm = np.array([float(np.linalg.norm(v) * 2) for v in at[1] - at[0]])
+        self.in_order = bool(np.all(np.diff(ts) > 0))
+
+    def nearest(self, T: np.ndarray) -> np.ndarray:
+        """The row nearest in time to each of T: the first of equally near ones."""
+        if not self.in_order:
+            return np.array([int(np.argmin(np.abs(self.ts - t))) for t in T], int)
+        k = np.searchsorted(self.ts, T)
+        a, b = np.maximum(k - 1, 0), np.minimum(k, len(self.ts) - 1)
+        return np.where(np.abs(self.ts[a] - T) <= np.abs(self.ts[b] - T), a, b)
+
+    def seen_before(self, t):
+        """The last row the robot was seen in during the second up to t (one time or many), -1 where there is none."""
+        end, start = np.searchsorted(self.ts, t, side="right"), np.searchsorted(self.ts, t - 1.0, side="right")
+        j = np.where(end > 0, self.last[np.maximum(end - 1, 0)], -1)
+        return np.where(j >= start, j, -1)
+
+    def boxes_at(self, T: np.ndarray):
+        """GamePlugin.robot_box and _box_penalty at many times: (known?, x0, y0, x1, y1, penalty), an array each."""
+        i = self.nearest(T)
+        seen, j = self.seen[i], self.seen_before(T)
+        w = 0.95 * self.ppm[i]
+        h = 0.8 * w
+        shape = self.boxes[j]
+        scale = self.ppm[i] / np.maximum(self.ppm[j], 1e-6)
+        w = np.where(j >= 0, (shape[:, 2] - shape[:, 0]) * scale, w)
+        h = np.where(j >= 0, (shape[:, 3] - shape[:, 1]) * scale, h)
+        fx, fy = self.foot[i].T
+        guess = np.stack([fx - w / 2, fy - h, fx + w / 2, fy], 1)
+        box = np.where(seen[:, None], self.boxes[i], guess)
+        return np.abs(self.ts[i] - T) <= 1.0, *box.T, np.where(seen, 0.0, np.where(j >= 0, 0.05, 0.25))
+
+
 @dataclass
 class MatchContext:
     match: MatchInfo
@@ -46,6 +92,7 @@ class MatchContext:
     coral_changes: list = field(default_factory=list)  # coral detected resting on a REEF branch (coral_track.py)
     element_changes: list = field(default_factory=list)  # pieces seen appearing on elements (element_changes.py)
     _ts: dict = field(default_factory=dict, repr=False)  # slot -> track times (lookup cache)
+    _rows: dict = field(default_factory=dict, repr=False)  # slot -> SlotRows (lookup cache, as old as its _ts)
 
     def seen_in_view(self, view: str, t0: float, t1: float) -> dict[int, float]:
         """Teams read in a close-up view (e.g. 'blue_reef') during [t0, t1] -> summed confidence."""
@@ -90,6 +137,18 @@ class MatchContext:
             self._ts[slot] = np.array([r[0] for r in tr])
         return slot_position_at(tr, t, self._ts[slot])
 
+    def rows(self, slot: str) -> SlotRows | None:
+        """The slot's track as SlotRows, None when it is empty. Made again whenever `_ts` was."""
+        tr = self.tracks.get(slot, [])
+        if not tr:
+            return None
+        if slot not in self._ts or len(self._ts[slot]) != len(tr):
+            self._ts[slot] = np.array([r[0] for r in tr])
+        got = self._rows.get(slot)
+        if got is None or got.track is not tr or got.ts is not self._ts[slot] or got.cal is not self.cal:
+            got = self._rows[slot] = SlotRows(tr, self._ts[slot], self.cal)
+        return got
+
     def match_time(self, vt: float) -> tuple[str, float]:
         return self.clock.phase(vt) if self.clock else ("unknown", 0.0)
 
@@ -133,24 +192,19 @@ class GamePlugin:
             return None
         if r[3] is not None:
             return tuple(r[3]), bool(r[2])
-        foot = ctx.cal.to_image([(r[0], r[1])])[0]
-        w = 0.95 * ctx.cal.px_per_meter_x((r[0], r[1]))
+        rows = ctx.rows(slot)
+        i = int(rows.nearest(np.array([t]))[0])  # the row robot_at gave
+        foot = rows.foot[i]
+        w = 0.95 * float(rows.ppm[i])
         h = 0.8 * w
         # Preserve the measured mechanism height during a short detector dropout.
         # Search by elapsed time rather than a fixed number of rows (tracks can have
         # different frame rates, and fused close-up rows have no wide-shot box).
-        tr = ctx.tracks.get(slot, [])
-        ts = ctx._ts[slot]
-        end = int(np.searchsorted(ts, t, side="right"))
-        start = int(np.searchsorted(ts, t - 1.0, side="right"))
-        for j in range(end - 1, start - 1, -1):
-            row = tr[j]
-            if row[3] and row[4] is not None:
-                x0, y0, x1, y1 = row[4]
-                old_scale = ctx.cal.px_per_meter_x(row[1:3])
-                scale = ctx.cal.px_per_meter_x(r[:2]) / max(old_scale, 1e-6)
-                w, h = (x1 - x0) * scale, (y1 - y0) * scale
-                break
+        j = int(rows.seen_before(t))
+        if j >= 0:
+            x0, y0, x1, y1 = rows.track[j][4]
+            scale = float(rows.ppm[i]) / max(float(rows.ppm[j]), 1e-6)
+            w, h = (x1 - x0) * scale, (y1 - y0) * scale
         return (foot[0] - w / 2, foot[1] - h, foot[0] + w / 2, foot[1]), False
 
     @staticmethod
@@ -173,15 +227,22 @@ class GamePlugin:
                      + 0.1 * abs(sy - y0) / max(h, 20))
 
     @staticmethod
+    def _release_distances(x0, y0, x1, y1, sx, sy) -> np.ndarray:
+        """_release_distance of many boxes and spots at once."""
+        w, h = x1 - x0, y1 - y0
+        wide = np.maximum(w, 20)
+        outside = np.hypot(np.maximum(np.maximum(x0 - sx, 0), sx - x1),
+                           np.maximum(np.maximum(y0 - np.maximum(1.5 * h, w) - sy, 0), sy - y1)) / wide
+        d = outside + 0.25 * np.abs(sx - (x0 + x1) / 2) / wide + 0.1 * np.abs(sy - y0) / np.maximum(h, 20)
+        return np.where(sy > y1 + FOOT_MARGIN * h, 9.0, d) if FOOT_MARGIN else d
+
+    @staticmethod
     def _box_penalty(ctx: MatchContext, slot: str, t: float, observed: bool) -> float:
         if observed:
             return 0.0
-        tr = ctx.tracks.get(slot, [])
-        ts = ctx._ts.get(slot)
-        if ts is not None:
-            lo, hi = np.searchsorted(ts, [t - 1.0, t], side="right")
-            if any(r[3] and r[4] is not None for r in tr[lo:hi]):
-                return 0.05  # short dropout anchored by a measured robot shape
+        rows = ctx.rows(slot)
+        if rows is not None and rows.seen_before(t) >= 0:
+            return 0.05  # short dropout anchored by a measured robot shape
         return 0.25  # no recent wide-shot detection
 
     @staticmethod
@@ -248,23 +309,23 @@ class GamePlugin:
         if np.ptp(P[:, 1]) < TRACE_MIN_DX:
             return {}
         dvy = np.polyder(cy)
-        out = {}
-        for dt in np.arange(0.0, -max_back, -0.05):
-            if np.polyval(dvy, dt) >= 0:
-                continue  # falling here: not where it left a shooter
-            sx, sy = np.polyval(cx, dt), np.polyval(cy, dt)
-            for slot in ctx.tracks:
-                if slot[:-1] not in alliances:
-                    continue
-                rb = GamePlugin.robot_box(ctx, slot, P[0, 0] + dt)
-                if rb is None:
-                    continue
-                box, observed = rb
-                d = (GamePlugin._release_distance(box, (sx, sy))
-                     + GamePlugin._box_penalty(ctx, slot, P[0, 0] + dt, observed))
-                if d < out.get(slot, (9.0,))[0]:
-                    out[slot] = (d, P[0, 0] + dt)
-        return out
+        dt = np.arange(0.0, -max_back, -0.05)
+        dt = dt[np.polyval(dvy, dt) < 0]  # falling at the others: not where it left a shooter
+        if not len(dt):
+            return {}
+        T, sx, sy = P[0, 0] + dt, np.polyval(cx, dt), np.polyval(cy, dt)
+        found = []
+        for slot in ctx.tracks:
+            if slot[:-1] not in alliances or (rows := ctx.rows(slot)) is None:
+                continue
+            known, x0, y0, x1, y1, penalty = rows.boxes_at(T)
+            d = GamePlugin._release_distances(x0, y0, x1, y1, sx, sy) + penalty
+            near = known & (d < 9.0)
+            if near.any():
+                k = int(np.argmin(np.where(near, d, np.inf)))
+                found.append((int(np.argmax(near)), slot, (float(d[k]), T[k])))
+        # in the order the robots came within reach on the way back: equal distances go to the first
+        return {slot: got for _, slot, got in sorted(found, key=lambda f: f[0])}
 
     @staticmethod
     def release_time(ctx: MatchContext, launch, slot: str) -> float:
