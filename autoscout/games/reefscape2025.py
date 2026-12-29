@@ -78,7 +78,8 @@ FED_OTHER = 0.5  # closeness of a robot of the other alliance counts this much: 
 SENT_FIT = 3.0  # sightings with a robot / human player that one more piece radius off the goal outweighs
 SENT_FULL = 8.0  # sightings that make sure whose algae it was
 SENT_SHARPEN = 4.0  # power on the shares of robots that could each have sent it
-SENT_LAG, SENT_LAG_COST = 2.5, 0.1  # s a score usually trails its algae, and the cost per s off that
+SENT_LAG, SENT_LAG_COST = 2.5, 0.1  # s a score usually trails its algae, and the cost per s off that (a little
+# more the farther off, so scores keep the order of their algae)
 SENT_SURE = 2.0  # what being sure who sent an algae is worth
 SENT_LATE = 25.0  # s a score may trail its algae (people tap them in)
 SENT_ODD = 4.0  # cost of an algae whose score posted before it went in, or later than that (its kind was misread)
@@ -1520,7 +1521,8 @@ class Reefscape2025(GamePlugin):
             pairs = []
             if idx and S:
                 lag = np.array([[actions[i]["t"] - e["t"] for e in S] for i in idx])
-                cost = np.where((lag >= PLACE_WINDOW[0]) & (lag <= SENT_LATE), SENT_LAG_COST * np.abs(lag - SENT_LAG), SENT_ODD)
+                off = np.abs(lag - SENT_LAG)
+                cost = np.where((lag >= PLACE_WINDOW[0]) & (lag <= SENT_LATE), SENT_LAG_COST * off * (1 + off / 100), SENT_ODD)
                 cost = cost - SENT_SURE * np.array([e["sure"] for e in S])
                 pairs = [(idx[r], S[c]) for r, c in zip(*linear_sum_assignment(cost))]
             alone = sorted(set(idx) - {i for i, _ in pairs}, key=lambda i: actions[i]["conf"])
