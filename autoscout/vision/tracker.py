@@ -59,6 +59,8 @@ APP_WEIGHT = 4.0  # cost scale of appearance evidence for a long tracklet
 # A box that moves less than STEADY_STEP of its own width from one look to the next, with no look missing for more than
 # STEADY_GAP_S seconds, stayed on one robot.
 STEADY_STEP, STEADY_GAP_S = 0.35, 0.45
+# How a close-up's bumper read is kept off the partner of the robot it was read on (add_calibrated_reads)
+READS_JOINT, READS_STEADY = True, True
 MATCH_APP_MARGIN = 0.02  # similarity margin over the next teammate that counts as a confident match
 MATCH_APP_WEIGHT = 8.0
 NEAREST_GALLERY = os.getenv("AUTOSCOUT_NEAREST_GALLERY") == "1"
@@ -594,11 +596,11 @@ class RobotTracker:
         the wide shot before and after while its box never left it (`_steady_as`)."""
         if getattr(self, "calibrated_reads", False):
             return 0  # already in these tracklets' reads (saved tracklets re-labelled)
-        found = self._calibrated_reads(aux_boxes, cams, max_dist, margin)
+        found = self._calibrated_reads(aux_boxes, cams, max_dist, margin, joint=READS_JOINT)
         direct = {tr.id: sorted((t, team) for t, team, v in tr.read_log if v >= 1.0) for tr, *_ in found}
         n = vetoed = 0
         for tr, t, team, conf in found:
-            if self._steady_as(tr, direct[tr.id], t) not in (None, team):
+            if READS_STEADY and self._steady_as(tr, direct[tr.id], t) not in (None, team):
                 vetoed += 1
                 continue
             v = weight * conf
