@@ -1423,7 +1423,10 @@ def _coral_changes(match_key: str, event_key: str, year: int, video: Video, cloc
     from .vision import coral_track
 
     cams = coral_track.load_cameras(config.CONFIG_DIR / "events" / f"{event_key}_reef_cams.json")
-    if year != 2025 or not cams or coral_track.weights() is None or clock is None:
+    if year != 2025 or not cams or clock is None:
+        return []
+    if coral_track.weights() is None:  # it is not in the repo: a fresh checkout once credited coral without it unnoticed
+        print(f"[{match_key}] WARNING: no CORAL detector (models/autoscout-coral-r2.pt): coral credit will be much worse", flush=True)
         return []
     side = RESULTS_DIR / f"{match_key}_coral.json"
     if side.exists():
