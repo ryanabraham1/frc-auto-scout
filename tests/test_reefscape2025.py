@@ -437,3 +437,15 @@ def test_a_late_score_post_is_credited_from_when_its_coral_landed(monkeypatch):
     plugin._credit_spot(None, "red", [1, 2, 3], A, 59.0, {1: 0.9, 2: 0.0, 3: 0.0}, {1: "at", 2: "away", 3: None}, True, 1.0)
     assert asked == [60.0]  # who stood at the REEF around the post says nothing
     assert max(A["p"], key=A["p"].get) == 1 and A["t_place"] == 59.0
+
+
+def test_a_recalibrated_event_is_remapped_as_this_video_is_framed():
+    """2025casj qm1's picture sat 87 px left of the event's: re-mapped without that, its robots were 1.2 m off."""
+    from autoscout.field import Calibration
+    from autoscout.pipeline import _as_framed
+
+    base = Calibration.load("2025casj")
+    here = _as_framed(base, "2025casj_none", {"cam3d_shift": [-87.0, -3.0, 2]})
+    spot = [(6.8, 4.8)]
+    assert np.allclose(here.to_image(spot) - base.to_image(spot), [-87.0, -3.0], atol=0.01)
+    assert _as_framed(base, "2025casj_none", {"cam3d_shift": [0.0, 0.0, 0]}) is base  # not measured
