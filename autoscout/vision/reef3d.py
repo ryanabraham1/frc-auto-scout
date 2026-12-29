@@ -37,6 +37,7 @@ AUTO_SLACK = (1.0, 2.5)  # s before / after the end of AUTO that a coral's landi
 TROUGH_R, TROUGH_Z = 0.72, 0.52  # m from the REEF centre and above the carpet of a coral lying in the trough
 TROUGH_SIGMA = 0.6  # box sizes a trough coral may lie from its trough spot
 TROUGH_SAME_S = 2.5  # s between two views' sightings of one coral landing
+TROUGH_SAME_SPOTS = 1  # trough spots apart two views may put one coral: at a corner of the REEF they disagree on the face
 PANEL_Y, PANEL_SPLIT = 645, 958  # close-up band and where the two REEF panels meet (1080p two-panel layout)
 ALT_COST = 4.0  # how much worse another branch may fit one view's coral and still be a candidate
 ROBOT_REACH = 0.83 + 0.55  # m from the REEF centre to the centre of a robot placing on a face
@@ -281,10 +282,15 @@ def trough_fills(obs: list, cams: dict[str, Camera], alliance: str) -> list[dict
                 found.append({"t": r["t"], "face": i // 2, "branch": LETTERS[i], "views": [view], "fit": float(np.exp(-0.5 * c[i]))})
     out: list[dict] = []
     for f in sorted(found, key=lambda f: f["t"]):
-        same = next((o for o in out if o["face"] == f["face"] and f["t"] - o["t"] <= TROUGH_SAME_S
-                     and f["views"][0] not in o["views"]), None)
+        k = LETTERS.index(f["branch"])
+        apart = [min((k - i) % 12, (i - k) % 12) for i in (LETTERS.index(o["branch"]) for o in out)]
+        same = min((o for o, d in zip(out, apart) if (o["face"] == f["face"] or d <= TROUGH_SAME_SPOTS)
+                    and f["t"] - o["t"] <= TROUGH_SAME_S and f["views"][0] not in o["views"]),
+                   key=lambda o: (o["face"] != f["face"], f["t"] - o["t"]), default=None)
         if same is not None:
             same["views"].append(f["views"][0])
+            if f["fit"] > same["fit"]:
+                same.update({k: f[k] for k in ("face", "branch", "fit")})
         else:
             out.append(f)
     return out

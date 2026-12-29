@@ -951,6 +951,8 @@ def relabel(match_key: str, tba: TBA | None = None) -> dict:
     tracker = RobotTracker.from_dict(json.loads(tp.read_text()), cal=cal, field_model=games.get(old["year"]).field)
     labels = load_labels(match_key)
     cams = closeup_maps(old["event_key"], cal, old.get("closeup_tracked", False)) if CALIBRATED_IDENTITY else {}
+    if cams and old.get("aux_boxes") and tracker.calibrated_reads and not tracker.partners_apart:
+        tracker.rejoin(old["aux_boxes"], cams)
     if cams and old.get("aux_boxes") and tracker.add_calibrated_reads(old["aux_boxes"], cams):
         tracker.split_conflicts()
     bank = ridge.load(RESULTS_DIR / "ridge", match_key, tracker.all_teams) if tracker.ridge_identity else None

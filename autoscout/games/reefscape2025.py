@@ -116,6 +116,12 @@ TROUGH_NODE_S = (3.0, 3.0)
 # "when the coral came to rest". Look back in these steps (s) for the last robot that stood there (2025casj: L1
 # 77.6% -> 80.2%, held-out matches 74.2% -> 80.6%; looking back 9 s starts crediting the robot before).
 TROUGH_PRE = (2.0, 4.0, 6.0)
+TROUGH_FADE = 0.0  # share of its fit a robot loses per s further back it stood there: one there now outranks one that left
+# Which L1 score a trough arrival belongs to is only bookkeeping: people tap L1 in late and in bursts, so how late
+# costs (per s: up to NODE_GAP, beyond it) next to nothing. The arrival itself says when and who.
+TROUGH_LAG_COST = (0.5, NODE_LAG_COST)
+TROUGH_LAG_MAX = NODE_LAG_MAX
+TROUGH_VIEWS_GAIN = 0.0  # a coral both cameras saw land is surer than one only one did
 # Robots the wide shot can't see at a branch (far side of the REEF) are placed from the REEF close-up
 # instead: direction from where the box is in the picture, distance from how wide it is.
 # Branch fill times from the branch-state classifier (vision/spot_state.py, scripts/spot_states.py): each official
@@ -1267,24 +1273,34 @@ class Reefscape2025(GamePlugin):
             return
 
         def last_at(f):
+            pose, got = [reef3d.face_pose(a, f["face"])], None
             for pre in TROUGH_PRE:
-                got = at([reef3d.face_pose(a, f["face"])], f["t"] - pre, f["t"] + NODE_POST)
+                w, where = at(pose, f["t"] - pre, f["t"] + NODE_POST)
+                keep = 1.0 - TROUGH_FADE * (pre - TROUGH_PRE[0])
+                if got is None:
+                    got = dict(w), where
+                else:
+                    got = {tm: max(got[0][tm], keep * w[tm]) for tm in w}, where
                 if max(got[0].values(), default=0.0) >= 0.5:
                     break
             return got
 
         ev = [last_at(f) for f in fills]
         big = 1e6
+        auto_end = ctx.clock.auto_end_vt if ctx.clock is not None else None
         cost = np.full((len(idx), len(fills) + len(idx)), TROUGH_UNPAIRED)  # the extra columns: left unpaired
         for r, i in enumerate(idx):
             for c, f in enumerate(fills):
                 gap = actions[i]["t"] - f["t"]
                 best = max(ev[c][0].values(), default=0.0)
-                if not NODE_GAP[0] <= gap <= NODE_LAG_MAX or best < 0.1:
+                in_phase = auto_end is None or (f["t"] <= auto_end + reef3d.AUTO_SLACK[1] if actions[i]["phase"] == "auto"
+                                                else f["t"] >= auto_end - reef3d.AUTO_SLACK[0])
+                if not NODE_GAP[0] <= gap <= TROUGH_LAG_MAX or best < 0.1 or not in_phase:
                     cost[r, c] = big
                 else:
-                    cost[r, c] = (0.5 * abs(min(gap, NODE_GAP[1]) - 1.0) + NODE_LAG_COST * max(gap - NODE_GAP[1], 0.0)
-                                  - NODE_SPOT_GAIN * best)
+                    near, far = TROUGH_LAG_COST
+                    cost[r, c] = (near * abs(min(gap, NODE_GAP[1]) - 1.0) + far * max(gap - NODE_GAP[1], 0.0)
+                                  - NODE_SPOT_GAIN * best - TROUGH_VIEWS_GAIN * (len(f["views"]) - 1))
         rows_, cols_ = linear_sum_assignment(cost)
         for r, c in zip(rows_, cols_):
             if c >= len(fills) or cost[r, c] >= big:
