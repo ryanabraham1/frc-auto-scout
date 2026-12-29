@@ -185,6 +185,19 @@ def test_a_foot_behind_a_caption_is_placed_by_the_robots_width():
     assert view.robot(Det(300, 900, 400, 1016, 0.9, "blue")) is not None
 
 
+def test_a_hidden_foot_is_followed_to_the_bumpers_lowest_edge_except_in_2025():
+    d = Det(700, 900, 800, 1016, 0.9, "blue")
+    away = lambda low: np.hypot(*(mc.by_width(CLOSE, d, low=low)[0] - CLOSE.centre[:2]))  # noqa: E731
+    end = lambda low: np.hypot(*(CLOSE.floor([d.foot], low)[0] - CLOSE.centre[:2]))  # noqa: E731
+    # the answer is the mean of two distances, and only the one the box's bottom gives comes nearer
+    assert away(mc.BUMPER_LOW) < away(0.0)
+    assert away(0.0) - away(mc.BUMPER_LOW) <= end(0.0) - end(mc.BUMPER_LOW) + 1e-9
+    for event, view, low in (("2025casj", "blue_reef", 0.0), ("2026hop", "blue_hub", mc.BUMPER_LOW)):
+        cam = mc.camera3d.load_event_camera(event, view)
+        aims = {view: [{"t": 0.0, "f": cam.f, "rvec": list(cam.rvec), "tvec": list(cam.tvec)}]}
+        assert mc.load_views(event, {view: (0, 645, 960, 435)}, (1920, 1080), aims)[0].low == low
+
+
 def test_a_robot_only_the_closeup_sees_joins_the_wide_shots_map():
     cal, mid = _bent_map(), (2.6, 5.8)
     view = mc.View("blue_reef", CLOSE, (0, 645, 960, 435))
