@@ -525,11 +525,12 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
             lv = raw[lview[1]: lview[1] + lview[3], lview[0]: lview[0] + lview[2]]
             for name, L in launchers.items():
                 (L if line is None else steps[name]).step(t, lv)
-            if air is not None and i % air_every == 0:
-                if line is not None:
-                    air_marks.append(line.air((t, lv)))
-                else:
-                    air.look([(t, lv)])
+            if air is not None:
+                age = air.see(t, lv)
+                if i % air_every == 0 and line is not None:
+                    air_marks.append(line.air((t, age, lv)))
+                elif i % air_every == 0:
+                    air.look([(t, age, lv)])
             if robots_at(i * launch_step):
                 for finder in finders.values():
                     finder.step(t, frame)

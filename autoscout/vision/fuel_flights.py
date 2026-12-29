@@ -27,6 +27,27 @@ G, DRAG = 9.81, 0.0232  # m/s2; 1/m, air drag of a FUEL (its size and weight; fl
 R = 0.075  # m, a ball's radius
 
 
+class Film(float):
+    """Pictures a second, for a video whose pictures do not all show what their number says: a stream repeats a picture
+    and then goes on where it should be. behind (n,): how old each picture is, in pictures; one that only repeats the
+    picture before it is not there."""
+
+    def __new__(cls, fps, behind=None):
+        self = super().__new__(cls, fps)
+        self.behind = np.asarray(behind, float) if behind is not None and np.any(behind) else None
+        self.there = None if self.behind is None else self.behind < REPEATED
+        return self
+
+
+REPEATED = 0.9  # pictures
+
+
+def when(fps, F):
+    """The moments (in pictures) at which the pictures F were taken."""
+    behind = getattr(fps, "behind", None)
+    return F if behind is None else F - behind[np.clip(np.asarray(F).astype(int), 0, len(behind) - 1)]
+
+
 # ---------------------------------------------------------------------------------------------- 1. marks into pieces
 FAR = 1000.0  # px between two pictures in the search tree: marks of another picture are never near
 WORKERS = 4  # threads of a search; more only wait for each other when the computer is busy
@@ -46,13 +67,15 @@ def moving(M: np.ndarray, near: float = 1.6, steps=(-6, -3, 3, 6)) -> np.ndarray
 
 
 def link(Q: np.ndarray, fastest: float, fall: float, gate: float = 3.5, first: float = 4.5, blur: float = 0.06, least: int = 5,
-         most: int = 14, close: int = 8, rounds: int = 4) -> np.ndarray:
+         most: int = 14, close: int = 8, rounds: int = 4, fps: float = 30.0) -> np.ndarray:
     """Smooth pieces of moving marks: (n, most) indices into Q, -1 after the end. Two marks in neighbouring pictures say
     where the third is; from there each piece is carried on, one picture without its mark allowed at a time. Threes that
     ended up in no piece (a stray mark before them led astray) are tried again as a beginning."""
     if len(Q) < least:
         return np.zeros((0, most), int)
     tree, xy, f = tree_of(Q), Q[:, 1:3].astype(np.float64), Q[:, 0].astype(np.float64)
+
+    w = when(fps, f)
 
     def at(uv, ff, r):
         d, i = tree.query(np.c_[uv, ff * FAR], distance_upper_bound=float(np.max(r)) if len(uv) else 1.0, workers=WORKERS)
@@ -61,7 +84,8 @@ def link(Q: np.ndarray, fastest: float, fall: float, gate: float = 3.5, first: f
     i, k = np.nonzero(np.isfinite(d))
     A, B = i, j[i, k]
     g = np.array([0.0, fall])
-    C = at(2 * xy[B] - xy[A] + g, f[B] + 1, first + blur * d[i, k])
+    one, two = (w[B] - w[A])[:, None], (when(fps, f[B] + 1) - w[B])[:, None]
+    C = at(xy[B] + (xy[B] - xy[A]) * two / one + g * two * (one + two) / 2, f[B] + 1, first + blur * d[i, k])
     ok = C >= 0
     A, B, C = A[ok], B[ok], C[ok]
     m = len(Q)
@@ -79,13 +103,14 @@ def link(Q: np.ndarray, fastest: float, fall: float, gate: float = 3.5, first: f
         while len(live):
             a, b, c = (T[live, n[live] - q] for q in (3, 2, 1))
             # speed from the last three, gravity known
-            v = (xy[c] - xy[a]) / (f[c] - f[a])[:, None]
-            v = v + g * ((f[c] - f[a]) / 2)[:, None]
+            v = (xy[c] - xy[a]) / (w[c] - w[a])[:, None]
+            v = v + g * ((w[c] - w[a]) / 2)[:, None]
             r = gate + blur * np.hypot(v[:, 0], v[:, 1])
-            go = at(xy[c] + v + g / 2, f[c] + 1, r)
+            on = lambda c, v, k: xy[c] + v * (q := when(fps, f[c] + k) - w[c])[:, None] + g * (q ** 2 / 2)[:, None]  # noqa: E731
+            go = at(on(c, v, 1), f[c] + 1, r)
             lost = go < 0
             if lost.any():
-                go[lost] = at(xy[c[lost]] + 2 * v[lost] + 2 * g, f[c[lost]] + 2, r[lost])
+                go[lost] = at(on(c[lost], v[lost], 2), f[c[lost]] + 2, r[lost])
             ok = go >= 0
             live = live[ok]
             T[live, n[live]] = go[ok]
@@ -165,6 +190,7 @@ def guess(cam, F, UV, W, fps: float, robots: Robots, best: int = 2):
     n, k = F.shape
     c, d = cam.rays(UV.reshape(-1, 2))
     d = d.reshape(n, k, 3)
+    F = when(fps, F)
     f0 = F[:, 0]
     t = (F - f0[:, None]) / fps
     lam = np.where(d[..., 2] < -0.02, (1.4 - c[2]) / np.minimum(d[..., 2], -0.02), 14.0).clip(4, 40)
@@ -225,7 +251,7 @@ def refine(cam, F, UV, W, fps: float, X, f0, xy, sd, red, rounds: int = 3, soft:
     with that, as far as the marks do not say otherwise.
     -> X, the marks' distance (px), chi2 of the launch point; with `sure` also the launch point's covariance (n, 2, 2)"""
     n, i = len(X), np.arange(len(X))
-    s = (F - f0[:, None]) / fps
+    s = (when(fps, F) - f0[:, None]) / fps
     Jp = None
     for it in range(rounds + 1):
         p, _ = fly(X, s)
@@ -394,11 +420,12 @@ def way(cam, X, f0, fps, area, robots: Robots | None = None, who=None):
     # one that comes down on the rim goes anywhere from there
     stop = f0 + np.where(into(ph, RIM) >= 0, np.nan_to_num(th), np.nan_to_num(tc)) * fps
     F = np.ceil(start)[:, None] + np.arange(LONG)
-    p, _ = fly(X, (F - f0[:, None]) / fps)
+    p, _ = fly(X, (when(fps, F) - f0[:, None]) / fps)
     # and one that is too short ends at the HUB's side
     on = F <= stop[:, None] + 0.5
     c = cam.centre
-    seen = np.ones(on.shape, bool)
+    there = getattr(fps, "there", None)
+    seen = np.ones(on.shape, bool) if there is None else there[np.clip(F.astype(int), 0, len(there) - 1)]
     for h in HUBS:
         side = (np.abs(p[..., :2] - h).max(-1) < 0.62) & (p[..., 2] < HUB_Z - 0.1) & on
         end = side.any(1)
@@ -490,7 +517,7 @@ def seeds(cam, marks: Marks, robots: Robots, T: np.ndarray, fps: float, area, be
         X, who = X[i, b], r[i, b]
         if short:  # most of these are chance: one look along the guess, before it is worked out
             f = F[i, :1] + np.arange(-AHEAD, 8 + AHEAD)
-            p, _ = fly(X, (f - F[i, :1]) / fps)
+            p, _ = fly(X, (when(fps, f) - when(fps, F[i, :1])) / fps)
             uv = show(cam, p)
             on = (uv[..., 0] > area[0]) & (uv[..., 0] < area[2]) & (uv[..., 1] > area[1]) & (uv[..., 1] < area[3])
             on &= (f >= F[i, 0, None] - release(X)[:, None] * fps) & (p[..., 2] > R)
@@ -500,10 +527,10 @@ def seeds(cam, marks: Marks, robots: Robots, T: np.ndarray, fps: float, area, be
                 return None
         F, W = F[i], W[i]
         q = np.arange(len(i))
-        X, off, chi = refine(cam, F, UV[i], W, fps, X, F[:, 0], lambda f: robots.at(f)[0][q, who], lambda f: robots.at(f)[1][q, who], SIDE[who], rounds=3)
+        X, off, chi = refine(cam, F, UV[i], W, fps, X, when(fps, F[:, 0]), lambda f: robots.at(f)[0][q, who], lambda f: robots.at(f)[1][q, who], SIDE[who], rounds=3)
         rms = np.sqrt((np.where(W, off, 0) ** 2).sum(1) / W.sum(1))
         ok = (rms < 2.2) & (chi < 25) & np.isfinite(X).all(1) & (rise(X) > LEAST_RISE)
-        return grow(cam, marks, robots, who[ok], X[ok], F[ok, 0], fps, area, F[ok, 0], F[ok].max(1)) if ok.any() else None
+        return grow(cam, marks, robots, who[ok], X[ok], when(fps, F[ok, 0]), fps, area, F[ok, 0], F[ok].max(1)) if ok.any() else None
 
     # few at a time, which stay in the processor's cache, and in some threads
     with ThreadPoolExecutor(WORKERS) as pool:
@@ -567,7 +594,7 @@ def between(cam, marks: Marks, robots: Robots, got: Arcs, fps: float, area) -> A
     side = over[:, None] * np.c_[-out[i, 1], out[i, 0]]
     X = np.c_[robots.at(f0)[0][np.arange(len(i)), who[i]] + off[i] + side, np.full(len(i), RELEASE_Z), v[i, 0]]
     F = np.ceil(f0)[:, None] + np.arange(1, 15)
-    q, _ = fly(X, (F - f0[:, None]) / fps)
+    q, _ = fly(X, (when(fps, F) - f0[:, None]) / fps)
     uv = show(cam, q)
     x0, y0, x1, y1 = area
     on = (uv[..., 0] > x0 + 3) & (uv[..., 0] < x1 - 3) & (uv[..., 1] > y0 + 3) & (uv[..., 1] < y1 - 3)
@@ -594,7 +621,7 @@ def find(M: np.ndarray, cam, robots: Robots, fps: float, area, say=None) -> Arcs
     marks = Marks(M[moving(M)])
     say(f"{len(marks.Q)} moving marks")
     near = cam.f / max(cam.depth([[x, y, 1.0] for x in (0, FIELD[0]) for y in (0, FIELD[1])]).min(), 1.0)  # px a metre
-    T = link(marks.Q, min(11.0 * near / fps, 75.0), 0.7 * G / fps ** 2 * near)
+    T = link(marks.Q, min(11.0 * near / fps, 75.0), 0.7 * G / fps ** 2 * near, fps=fps)
     size = (T >= 0).sum(1)
     say(f"{len(T)} pieces, {(size >= 8).sum()} of 8 and more")
     got = []
@@ -634,7 +661,7 @@ def lumps(arcs: Arcs, uv, blobs: np.ndarray, cam, fps: float) -> np.ndarray:
     if not len(blobs) or not len(i):
         return n
     f, at = arcs.F[i, k], uv[i, k]
-    p, _ = fly(arcs.X, (arcs.F - arcs.f0[:, None]) / fps)
+    p, _ = fly(arcs.X, (when(fps, arcs.F) - arcs.f0[:, None]) / fps)
     r = cam.f * R / np.maximum(cam.depth(p[i, k]), 1.0)
     # the blob each mark lies in, or at most 3 px beside it
     lo, hi = np.searchsorted(blobs[:, 0], f), np.searchsorted(blobs[:, 0], f + 1)
@@ -793,8 +820,13 @@ def launches(table: dict, cam, tracks: dict, size, area, blobs=None, say=None) -
         return None
     fps = 1.0 / float(np.median(np.diff(t)))
     at = np.round((t - t[0]) * fps).astype(int)  # pictures left out (camera cuts) keep their numbers
+    if "behind" in table:
+        behind = np.zeros(int(at[-1]) + LONG)
+        behind[at] = np.asarray(table["behind"], float) * fps
+        fps = Film(fps, behind)
     k = cam.size[0] / size[0]
     M = np.c_[np.repeat(at, n), table["marks"][:, :2] * k, table["marks"][:, 2]].astype(np.float64)
+    M = M[when(fps, M[:, 0]) > M[:, 0] - REPEATED]
     robots = tracked(tracks, t[0], int(at[-1]) + 1, fps)
     x, y, w, h = (v * k for v in area)
     arcs = find(M, cam, robots, fps, (x, y, x + w, y + h), say=say)
@@ -820,7 +852,7 @@ def launches(table: dict, cam, tracks: dict, size, area, blobs=None, say=None) -
     out = []
     for i in np.argsort(arcs.start):
         hit = arcs.j[i] >= 0
-        pts = [(t[0] + f / fps, a / k, b / k) for f, (a, b) in zip(arcs.F[i][hit], uv[i][hit])]
+        pts = [(t[0] + f / fps, a / k, b / k) for f, (a, b) in zip(when(fps, arcs.F[i][hit]), uv[i][hit])]
         hub = ALLIANCES[side[i]]
         shot = off[i] < AT_HUB
         end = down[i] if shot else floor[i] if np.isfinite(floor[i]) else (arcs.stop[i] - arcs.f0[i]) / fps
