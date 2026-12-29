@@ -157,9 +157,10 @@ print("CREDIT: %d coral, %.0f%% credited to the robot that placed it (an equal t
 side = pipeline.RESULTS_DIR / f"{KEY}_coral.json"
 if side.exists():
     obs = json.loads(side.read_text()); hit = got_n = want_n = 0
+    scan = pipeline.RESULTS_DIR / f"{KEY}_spots.json"; spots = json.loads(scan.read_text()) if scan.exists() else None
     for a in ("red", "blue"):
         cams = reef3d.views(EVENT, a)
-        got = {(x["branch"], x["level"]) for x in reef3d.read_reef(obs, cams, a) if x["level"] != "L1"}
+        got = {(x["branch"], x["level"]) for x in reef3d.read_reef(obs, cams, a, spots, r["clock"]) if x["level"] != "L1"}
         real = {(k[4:], lv) for lv, row in reef3d.ROWS.items() for k in bd[a]["teleopReef"][row]}
         hit += len(got & real); got_n += len(got); want_n += len(real)
     print("REEF read from the picture alone: %d branches read, %d of the sim's %d filled branches found (recall %.0f%%, precision %.0f%%); coral boxes in %d frames" % (

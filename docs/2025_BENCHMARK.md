@@ -159,11 +159,10 @@ L1 is 74%.
 dead match fell in the reference half. Leave-one-match-out OPR barely moves when credit clearly
 improves, so it is kept only for paired comparisons.
 
-**The REEF read with no node map** finds 74% of filled branches and 83% of what it reports is real;
-the REEF points it adds up to track the official ones at r = 0.94 (before this work: 94% found, 36%
-real, r = 0.72). Coral in the trough or on the carpet next to a branch, and branches that share pixels
-in a view, are what it still gets wrong. The scouter itself is given the node map, so this is a
-check of the geometry, not of the credit.
+**The REEF read with no node map** first used the detector's boxes: 74% of filled branches found, 83% of what
+it reported real. It now uses the branch classifier on every branch, see
+[the REEF from the video alone](#the-reef-from-the-video-alone-december-28). The scouter itself is given the node
+map, so this is a check of the vision, not of the credit.
 
 ## What is still wrong
 
@@ -414,3 +413,43 @@ opponent's PROCESSOR count allows for.
 
 Re-analysing an old result also used to forget where that match's own picture sat (up to 87 px, 1.2 m on the
 floor): `pipeline._as_framed` keeps it.
+
+## The REEF from the video alone (December 28)
+
+`reef3d.read_reef` now reads each of the 72 branches from its own patches: the branch classifier's scan
+(`<match>_spots.json`, both views) already covered every branch, but was only used on the branches the official map
+listed. A branch is filled when "empty, then full to the end" explains its patches better than "empty all along"
+(`spot_state.read_fill`), and the step gives the fill time. No score, breakdown or robot is used.
+
+Split stated first: qm1-44 to develop, qm45-63 read once with the method frozen. Every match is scanned by a model that
+never saw it.
+
+| L2-L4 branches | end of match: found / right | end of AUTO: found / right |
+| --- | --- | --- |
+| qm1-44, boxes (before) | 75.4% / 83.5% | 53.3% / 87.7% |
+| qm1-44, classifier | 99.3% / 98.5% | 99.1% / 99.1% |
+| **qm45-63, boxes (before)** | 72.4% / 84.4% | 51.7% / 96.9% |
+| **qm45-63, classifier (3-fold models)** | 98.2% / 97.0% | 98.3% / 98.3% |
+| qm45-63, classifier taught on qm1-20 only | 96.3% / 96.7% | 95.0% / 95.0% |
+| 7 simulated matches, boxes (before) | 59.9% / 93.3% | 16.7% / 43.8% |
+| 7 simulated matches, classifier (shipped model) | 97.4% / 99.8% | 85.7% / 92.3% |
+
+The 3-fold models never saw the match they read, but did see other matches of qm45-63; the qm1-20 row is the one
+with nothing from that block. On qm45-63 (3-fold), by level: L2 96.9% / 94.0%, L3 97.1% / 94.3%, L4 99.6% / 100%. By view:
+wide shot alone 96.1% / 94.6%, close-up alone 98.5% / 94.9%, both 98.2% / 97.0%.
+
+- **Fill times.** On qm1-44 half of the fills come 0.8 to 1.7 s before the score that posts them. Against the sim's own record
+  84% are within 2 s, but one in twenty is 10 s late or more (worst 57 s): the state is right, the moment is not.
+- **What is still wrong.** L3 on the faces turned away (J, K), where neighbours share pixels in the close-up; L2 behind an
+  ALGAE; coral placed as the match ends. A few "mistakes" look like the official map's: in qm11 both views show red I L2
+  full and H L2 empty, and FMS has them the other way round.
+- **The trough is not better.** Counting arrivals finds 77% of L1 coral with 91% right (counts only), 1.2 off an alliance.
+  A network counting coral on the trough's rim, unrolled from both views and taught with the official counts, was promising in
+  cross-validation on qm1-44 (86% / 94%, 0.7 off against 1.1), but has not been read on held-out matches and gives no face
+  or time yet. It is not in the code.
+- **Cost.** 0.04 s a match on top of the scan the pipeline already makes. Credited results do not change (coral 95.2%, L2-L4
+  97.2%, L1 81.9%): the scouter does not call `read_reef`.
+- **Not checked.** Another real event: every real match here is 2025casj, and its close-up cameras were refined on some of these
+  matches' scored coral.
+
+`--set autoscout.pipeline.SPOTS_NAME=none` gives the old boxes-only read.

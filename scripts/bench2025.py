@@ -175,24 +175,29 @@ def _cams(event: str, key: str, alliance: str) -> dict:
 def _reef_one(args) -> list[dict]:
     key, event, patches = args
     _apply(patches)
+    from autoscout import pipeline
     from autoscout.tba import TBA, MatchInfo
     from autoscout.vision import reef3d
 
     m = MatchInfo.from_tba(TBA().match(key))
     obs = json.loads((RESULTS / f"{key}_coral.json").read_text())
     clock = json.loads((RESULTS / f"{key}.json").read_text())["clock"]
+    scan = RESULTS / f"{key}_{pipeline.SPOTS_NAME}.json"
+    spots = json.loads(scan.read_text()) if scan.exists() else None  # SPOTS_NAME="none": the boxes alone
     rows = []
     for a in ("red", "blue"):
-        seen = reef3d.read_reef(obs, _cams(event, key, a), a)
+        seen = reef3d.read_reef(obs, _cams(event, key, a), a, spots, clock)
         end = {(n["branch"], n["level"]) for n in seen if n["level"] != "L1"}
         auto = {(n["branch"], n["level"]) for n in seen if n["level"] != "L1" and n["t"] <= clock["auto_end_vt"] + 2.0}
         off = reef3d.official_nodes(m.breakdown[a])
         o_end = {(n["branch"], n["level"]) for n in off}
         o_auto = {(n["branch"], n["level"]) for n in off if n["phase"] == "auto"}
+        level = {L: [len({n for n in s if n[1] == L}) for s in (end & o_end, end - o_end, o_end - end)] for L in reef3d.LEVELS}
         pts = lambda full, au: sum(AUTO_PTS[n[1]] if n in au else TELE_PTS[n[1]] for n in full)  # noqa: E731
         rows.append({"match_key": key, "alliance": a, "tp": len(end & o_end), "fp": len(end - o_end),
                      "fn": len(o_end - end), "auto_tp": len(auto & o_auto), "auto_fp": len(auto - o_auto),
                      "auto_fn": len(o_auto - auto), "points": pts(end, auto & end), "official_points": pts(o_end, o_auto),
+                     "level": level,
                      "trough": sum(n["level"] == "L1" for n in seen),
                      "official_trough": m.breakdown[a]["teleopReef"]["trough"] + m.breakdown[a]["autoReef"]["trough"],
                      "wrong": sorted(f"{b}{L[1]}" for b, L in end - o_end), "missed": sorted(f"{b}{L[1]}" for b, L in o_end - end)})
@@ -214,6 +219,9 @@ def reef(keys: list[str], event: str, patches: dict | None = None, workers: int 
             "exact_alliances": float(np.mean([r["fp"] == 0 and r["fn"] == 0 for r in rows])),
             "points_ratio": float(got.sum() / max(off.sum(), 1)), "points_mae": float(np.abs(got - off).mean()),
             "points_r": float(np.corrcoef(got, off)[0, 1]) if got.std() > 0 else 0.0,
+            "level": {L: dict(zip(("precision", "recall"), pr(*np.sum([r["level"][L] for r in rows], 0).tolist()))) for L in ("L2", "L3", "L4")},
+            "trough_found": float(np.minimum(tg, to).sum() / max(to.sum(), 1)),
+            "trough_right": float(np.minimum(tg, to).sum() / max(tg.sum(), 1)),
             "trough_mae": float(np.abs(tg - to).mean()), "trough_ratio": float(tg.sum() / max(to.sum(), 1)),
             "rows": rows}
 
@@ -554,7 +562,8 @@ def show(rep: dict) -> None:
         print(f"    end of AUTO    precision {r['auto_precision']:.1%}  recall {r['auto_recall']:.1%}  "
               f"F1 {r['auto_f1']:.1%}   ({r['auto_branches']} branches)")
         print(f"    REEF points    {r['points_ratio']:.0%} of official, off by {r['points_mae']:.1f} pts an alliance, r={r['points_r']:.3f}")
-        print(f"    L1 trough      {r['trough_ratio']:.0%} of official count, off by {r['trough_mae']:.1f} an alliance")
+        print("    by level       " + "   ".join(f"{L} found {v['recall']:.1%}, right {v['precision']:.1%}" for L, v in r["level"].items()))
+        print(f"    L1 trough      found {r['trough_found']:.0%}, right {r['trough_right']:.0%} (counts), {r['trough_ratio']:.0%} of official count, off by {r['trough_mae']:.1f} an alliance")
     if "timing" in rep:
         t = rep["timing"]
         print(f"  L2-L4 scores ({t['scores']}): paired with a branch {t['paired']:.0%}, timed by its coral "

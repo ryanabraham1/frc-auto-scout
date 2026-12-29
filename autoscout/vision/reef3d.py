@@ -33,6 +33,7 @@ FIT_SIGMA, SIZE_SIGMA = 0.35, 0.35  # box sizes a resting coral's centre may sit
 MIN_BOX_PX = 14.0  # the detector's boxes do not get smaller than this, however far the coral
 MAX_FIT_COST = 9.0  # beyond this a resting coral is not on that node
 BLIND_MAX_COST = 3.0  # read_reef: how squarely a coral must sit on a branch only the close-up shows it on
+READ_AFTER, READ_AUTO = 3.0, 1.0  # branch_reads: s after the match / after AUTO that a coral may still land
 AUTO_SLACK = (1.0, 2.5)  # s before / after the end of AUTO that a coral's landing can still be TELEOP's / AUTO's
 TROUGH_R, TROUGH_Z = 0.72, 0.52  # m from the REEF centre and above the carpet of a coral lying in the trough
 # Which resting coral lie in the trough (trough_fills): put on the trough's height, their distance from the REEF centre
@@ -254,14 +255,37 @@ def node_fills(obs: list, cams: dict[str, Camera], alliance: str, nodes: list[di
     return out
 
 
-def read_reef(obs: list, cams: dict[str, Camera], alliance: str) -> list[dict]:
+def branch_reads(spots: dict, alliance: str, clock: dict) -> list[dict]:
+    """Every branch that ended the match with a coral, and when it got it, from the branch classifier's scan of the
+    video (branch_scan) alone: [{branch, level, phase, t, views, odds}]. No score and no official map."""
+    from . import spot_state
+
+    series: dict[tuple, list] = {}
+    for sp in spots["spots"]:
+        if sp["alliance"] == alliance:
+            series.setdefault((sp["branch"], sp["level"]), []).append(sp)
+    start, auto_end, end = clock["auto_end_vt"] - clock["auto_len"], clock["auto_end_vt"], clock["teleop_end_vt"]
+    out = []
+    for (branch, level), got in series.items():
+        t, odds = spot_state.read_fill(spots["times"], [(sp["p"], sp["cover"]) for sp in got], start - 1.0, end + READ_AFTER)
+        if t is not None:
+            out.append({"branch": branch, "level": level, "phase": "auto" if t <= auto_end + READ_AUTO else "teleop",
+                        "t": t, "views": [sp["view"] for sp in got], "odds": round(odds, 1)})
+    return sorted(out, key=lambda n: n["t"])
+
+
+def read_reef(obs: list, cams: dict[str, Camera], alliance: str, spots: dict | None = None,
+              clock: dict | None = None) -> list[dict]:
     """The REEF as vision alone reads it, with no official node map: [{branch, level, t, ...}] for every
     branch (and trough spot, level "L1") a coral was seen coming to rest on and staying.
     scripts/bench2025.py grades this against FMS.
 
-    Without the node map to say which branches can hold coral, a coral lying in the trough or on the
-    carpet, or held at the REEF, is easily taken for the nearest branch. So a branch counts when both
-    views show a coral on it, or the close-up alone shows one sitting squarely on it."""
+    With the branch classifier's scan (spots) every branch is read by its own patches (branch_reads). Without
+    it only the detector's boxes are left: a coral lying in the trough or on the carpet, or held at the REEF, is
+    easily taken for the nearest branch, so a branch counts when both views show a coral on it, or the close-up
+    alone shows one sitting squarely on it."""
+    if spots and clock:
+        return branch_reads(spots, alliance, clock) + [{**f, "level": "L1"} for f in trough_fills(obs, cams, alliance)]
     every = [{"branch": b, "level": level, "phase": "teleop"} for level in LEVELS + ("L1",) for b in LETTERS]
     out = []
     for n in node_fills(obs, cams, alliance, every):

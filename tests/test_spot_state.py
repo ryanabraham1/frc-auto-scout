@@ -118,3 +118,40 @@ def test_reefscape_picks_the_fill_a_robot_was_there_for():
         at = lambda _pose, t0, t1: ({1: float(t0 <= real <= t1)}, {})  # noqa: E731
         late = [{"cat": "L4", "phase": "teleop", "t": 91.0}]  # the score was entered then either way
         assert abs(R.Reefscape2025._spot_times(ctx, "red", [node], at, late)[0]["t"] - real) <= 0.25
+
+
+def _seen(ts, full, cover=0.0, hi=0.97, lo=0.02):
+    return [hi if f else lo for f in full], [cover] * len(ts)
+
+
+def test_a_spot_nobody_filled_is_not_read_as_filled():
+    ts = np.arange(0.0, 60.0, 0.25)
+    held = (ts > 20) & (ts < 22)  # a coral held in front of the branch, then taken away
+    assert S.read_fill(ts, [_seen(ts, held)], 0.0, 58.0)[0] is None
+    assert S.read_fill(ts, [_seen(ts, held * 0)], 0.0, 58.0)[0] is None
+    assert S.read_fill(ts, [], 0.0, 58.0) == (None, 0.0)
+
+
+def test_a_filled_spot_is_read_with_its_time_though_a_robot_hid_it():
+    ts = np.arange(0.0, 60.0, 0.25)
+    wide, cover = np.where(ts >= 30, 0.97, 0.02), np.zeros(len(ts))
+    hidden = (ts > 35) & (ts < 45)
+    wide[hidden], cover[hidden] = 0.02, 1.0
+    t, odds = S.read_fill(ts, [(wide, cover)], 0.0, 58.0)
+    assert abs(t - 30.0) <= 0.5 and odds > S.FULL_ODDS
+
+
+def test_the_reef_is_read_from_the_scan_with_no_score_or_official_map():
+    from autoscout.vision import reef3d
+
+    ts = np.arange(1.0, 157.0, 0.25)
+    clock = {"auto_end_vt": 17.0, "auto_len": 15, "teleop_end_vt": 154.0}
+    fills = {("red", "A", "L4"): 9.0, ("red", "B", "L2"): 100.0, ("blue", "C", "L3"): 50.0, ("red", "D", "L3"): None}
+    spots = {"times": ts.tolist(), "spots": []}
+    for (alliance, branch, level), t in fills.items():
+        for view in ("wide", "cam"):
+            p, cover = _seen(ts, ts >= (1e9 if t is None else t))
+            spots["spots"].append({"alliance": alliance, "branch": branch, "level": level, "view": view, "p": p, "cover": cover})
+    got = reef3d.read_reef([], {}, "red", spots, clock)
+    assert [(n["branch"], n["level"], n["phase"]) for n in got] == [("A", "L4", "auto"), ("B", "L2", "teleop")]
+    assert abs(got[0]["t"] - 9.0) <= 0.5 and abs(got[1]["t"] - 100.0) <= 0.5
