@@ -19,7 +19,7 @@ import * as LK from "./look.js";
 import { HUB_IN } from "./physics.js";
 import { peopleGeometry } from "./people.js";
 
-export const COLORS = { red: 0xb01f20, blue: 0x1c459c, redDark: 0x6e1a22, blueDark: 0x1a2f6e, fuel: 0xefc03e };
+export const COLORS = { red: 0xb01f20, blue: 0x1c459c, redDark: 0x6e1a22, blueDark: 0x1a2f6e, fuel: 0xf3ea1e };
 export const CARPET = { x: 888 * IN, y: 360 * IN };        // two rolls, past the field's ends and sides [FE-2026-01]
 
 // AprilTags [WPILib 2026-rebuilt-welded.json, as field_geometry.TAGS]: id: [x, y, z, yaw deg]
