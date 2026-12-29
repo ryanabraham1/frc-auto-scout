@@ -264,3 +264,56 @@ results and database are in `data/2026cc_before_merged_rules`.
 Where both sides differed, stream consensus now only fills missing shooters, as origin does.
 That replaces the local protected-release rule. `scripts/replay_current_code.py` reproduces
 the replay without writing production data.
+
+## Half a metre: what the hand marks can and cannot tell (December 28)
+
+Right team within a distance of the Parallax marks, mean of 2026cur_qm8, 2026hop_qm45 and 2026casnd_qm14, in percent:
+
+| Marks | Program | 1 m | 0.75 m | 0.5 m | 0.35 m | Median |
+|---|---|---|---|---|---|---|
+| As given | ours | 96.2 | 92.8 | 70.6 | 45.5 | 0.357 m |
+| As given | FRC Vision Scout | 94.4 | 91.8 | 75.6 | 48.7 | 0.333 m |
+| Clicks through the mean of both programs' cameras | ours | 96.3 | 94.1 | 82.4 | 62.0 | 0.291 m |
+| Clicks through the mean of both programs' cameras | FRC Vision Scout | 94.5 | 92.1 | 83.3 | 67.1 | 0.259 m |
+
+We lose at 0.5 m only on 2026casnd_qm14 (52.8 against 73.9 as given); on the other two we win at every distance.
+Two things make up the gap, and both look to lie mostly in the marks. No side camera was tracked on 2026casnd, so there
+only the bumpers' colour backs that up, and up to 0.04 m of depth may be ours:
+
+- **The marks' floor map on 2026casnd is wrong by 0.33 m.** Our camera and FRC Vision Scout's, solved separately, agree
+  within 3 cm over nearly all of that field, and both put the clicks 0.33 m from where the marks file has them.
+  `scripts/gt_score.py --recast` puts the clicks through our camera; `--limit 0.5` scores at another distance.
+- **The marks sit in front of the robots.** They want a robot's middle about 0.2 m behind the foot of its box. Side cameras
+  looking across the wide shot say 0.31 m (`scripts/fit_centre_depth.py`), the bumpers' colour in the picture 0.38 to 0.50,
+  rendered robots 0.43. We use 0.35; FRC Vision Scout's works out at 0.25 to 0.29, nearer the marks.
+
+Two referees that use no marks. Side cameras, across their own line of sight, 324 looks on 2026cur and 2026hop: median
+distance 0.135 m for us, 0.155 m for FRC Vision Scout, 0.267 m for the marks. The alliance colour in the wide shot,
+spread along the line of sight on 2026cur / 2026hop / 2026casnd: ours 0.08 / 0.12 / 0.08 m, theirs 0.17 / 0.20 / 0.14,
+the marks 0.20 / 0.17 / 0.18 (33, 50 and 75 looks). 2025hop_qm2 has marks too, but the event was never calibrated here.
+
+On the three rendered matches, with exact truth, there was a real error. A robot whose bumpers were behind the banner over
+a side camera was placed up to 1.2 m too far away for seconds at a time (10015 in 2026oncmp1_sf1m1): the bottom of its
+box was followed down to the carpet, though the robot goes on below it. It is now followed to the lowest height a bumper
+may hang (`multicam.BUMPER_LOW`). Saved sightings placed again, without a new run:
+
+| Rendered matches | 1 m | 0.75 m | 0.5 m | 0.35 m | Median |
+|---|---|---|---|---|---|
+| Ours before | 99.1 | 98.7 | 97.9 | 96.4 | 0.124 m |
+| Ours now | 99.2 | 98.9 | 97.9 | 96.5 | 0.124 m |
+| FRC Vision Scout | 99.7 | 99.6 | 98.3 | 94.1 | 0.143 m |
+
+The hand marks move by 0.1 either way. 2025 keeps the old rule, since about half of its side sightings (743 of 1,549 in
+2025casj_qm41) are placed like this and only a fresh run could check it. What is left on 2026oncmp1_sf1m1 is mostly
+stretches of 1 to 3 s with no box at all, drawn as a curve.
+
+Tried, and not kept:
+
+- A smaller `paths.CENTRE_M`. 0.31 gives 72.9 at 0.5 m, 0.25 gives 75.3 and 0.20 gives 78.0, but on rendered matches with
+  exact truth the median error grows from 0.12 m to 0.15 (0.31) and 0.20 (0.25). It follows the marks, not the robots.
+- Giving side-camera sightings back the 0.40 m `multicam` takes off them: nothing on the marks, 0.1 point less at 0.5 m
+  on rendered matches.
+- Path smoothing of 0.1, 0.3 and 0.45 s: 0.2 s is the best of them on rendered matches.
+- A time offset (none: at most 0.02 s) and depth by distance or heading (the slope has the other sign on rendered matches).
+
+Below 0.75 m, score on rendered matches or with the side cameras, not on these marks.
