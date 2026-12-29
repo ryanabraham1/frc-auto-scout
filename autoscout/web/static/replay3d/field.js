@@ -18,8 +18,9 @@ import { IN } from "./sim.js";
 import * as LK from "./look.js";
 import { HUB_IN } from "./physics.js";
 import { peopleGeometry } from "./people.js";
+import { addField } from "./models.js";
 
-export const COLORS = { red: 0xb01f20, blue: 0x1c459c, redDark: 0x6e1a22, blueDark: 0x1a2f6e, fuel: 0xf3ea1e };
+export const COLORS = { red: 0xb01f20, blue: 0x0c56a6, redDark: 0x6e1a22, blueDark: 0x1a2f6e, fuel: 0xf3ea1e };
 export const CARPET = { x: 888 * IN, y: 360 * IN };        // two rolls, past the field's ends and sides [FE-2026-01]
 
 // AprilTags [WPILib 2026-rebuilt-welded.json, as field_geometry.TAGS]: id: [x, y, z, yaw deg]
@@ -40,6 +41,7 @@ const TAGS = {
 export function buildField(geo, opts = {}) {
   const { L, W } = geo;
   const root = new THREE.Group();
+  const shapes = new THREE.Group();                    // what the CAD model replaces (showCad)
   const refs = { hubRim: {}, hubGlow: {}, hubPanels: {} };
   const shadow = opts.shadows !== false;
 
@@ -63,8 +65,11 @@ export function buildField(geo, opts = {}) {
   };
   const lamp = { red: M.lampRed, blue: M.lampBlue }, lineOf = { red: M.lineRed, blue: M.lineBlue };
 
-  const add = (geom, s, x, y, z, parent = root) => {
+  // drawn beside the CAD too: tape, prints and tags, the diamond plate, signs, lamps and nets
+  const keeps = new Set([M.line, M.lineRed, M.lineBlue, M.seam, M.staging, M.art, M.plate, M.sign, M.lampRed, M.lampBlue, M.lampOff]);
+  const add = (geom, s, x, y, z, parent = null) => {
     let mat = s;
+    parent = parent || (keeps.has(s) || s.isMeshBasicMaterial ? root : shapes);
     if (s.m) {
       mat = s.m;
       const n = geom.attributes.position.count, c = new Float32Array(n * 3);
@@ -79,7 +84,7 @@ export function buildField(geo, opts = {}) {
     return m;
   };
   // box by extents (in any order)
-  const boxX = (x0, x1, y0, y1, z0, z1, mat, parent = root) =>
+  const boxX = (x0, x1, y0, y1, z0, z1, mat, parent = null) =>
     add(new THREE.BoxGeometry(Math.abs(x1 - x0), Math.abs(y1 - y0), Math.abs(z1 - z0)), mat, (x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2, parent);
   // a w x h panel at (x, y, z) facing (nx, ny, 0); rect: its part of the atlas
   const plane = (w, h, mat, x, y, z, nx, ny, rect = null) => {
@@ -282,7 +287,7 @@ export function buildField(geo, opts = {}) {
     const roof = new THREE.CylinderGeometry(ROOF_TOP / Math.SQRT2, HUB / Math.SQRT2, ROOF_H - BODY_H, 4, 1, true).toNonIndexed();
     roof.computeVertexNormals(); roof.rotateX(Math.PI / 2); roof.rotateZ(Math.PI / 4);
     add(roof, lit, hx, hy, (BODY_H + ROOF_H) / 2);
-    add(new THREE.TorusGeometry(hexR(FLATS), 0.45 * IN, 5, 6), lit, hx, hy, TOP_H);
+    add(new THREE.TorusGeometry(hexR(FLATS), 0.45 * IN, 5, 6), lit, hx, hy, TOP_H, root);
     // the flat top round the funnel and the funnel's throat, seen from above
     const top = new THREE.MeshLambertMaterial({ color: 0xb9bcc1, emissive: a === "red" ? 0xff2a22 : 0x1c62ff, emissiveIntensity: 0, side: THREE.DoubleSide });
     refs.hubPanels[a] = top;
@@ -450,8 +455,9 @@ export function buildField(geo, opts = {}) {
   }
 
   mergeByMaterial(root);
+  mergeByMaterial(shapes);
   // upright faces darken a little toward the floor (baked into the colours: soft shading for nothing per frame)
-  for (const m of root.children) {
+  for (const m of [...root.children, ...shapes.children]) {
     const c = m.geometry.attributes.color, n = m.geometry.attributes.normal, p = m.geometry.attributes.position;
     if (!c) continue;
     for (let i = 0; i < c.count; i++) if (n.getZ(i) < 0.5) {
@@ -470,8 +476,17 @@ export function buildField(geo, opts = {}) {
   const carpet = new THREE.Mesh(new THREE.PlaneGeometry(CARPET.x, CARPET.y), LK.carpetMaterial(cs, contacts));
   carpet.position.set(L / 2, W / 2, 0);
   carpet.receiveShadow = shadow;
-  root.add(carpet, LK.hallFloor(cs, 13));
-  return { root, refs };
+  root.add(carpet, LK.hallFloor(cs, 13), LK.stands(cs), shapes);
+  // the CAD model (models.js) in place of the shapes built above
+  const showCad = (model) => {
+    const own = {};
+    for (const k of ["hubRim", "hubPanels", "hubGlow"]) for (const a of ["blue", "red"]) own[`${k}.${a}`] = refs[k][a];
+    const made = addField(root, model, { clear, own });
+    shapes.removeFromParent();
+    for (const m of shapes.children) m.geometry.dispose();
+    return made;
+  };
+  return { root, refs, showCad };
 }
 
 // Merge the static meshes under `root` into one mesh per material (and shadow flags), in root's local frame.

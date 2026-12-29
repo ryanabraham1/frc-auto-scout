@@ -13,18 +13,14 @@ frame_size:
 # every robot near a REEF about 1-1.5 m too close to the camera; robots seen placing coral now sit at the
 # reach of a REEF face (median 1.37 m from its centre, was 1.75 m).
 points:
-  blue_reef_center:
-  - 551.0
-  - 482.0
-  red_reef_center:
-  - 1367.0
-  - 494.0
-  center_line_yW:
-  - 962.0
-  - 335.0
-  center_line_y0:
-  - 958.0
-  - 628.0
+  # floor landmarks seen through the 3D camera (scripts/floor_from_cam3d.py)
+  corner_blue_yW: [333.2, 378.0]
+  corner_red_yW: [1586.9, 402.6]
+  center_line_yW: [955.2, 383.8]
+  blue_start_line_yW: [866.2, 382.2]
+  red_start_line_yW: [1044.4, 385.9]
+  blue_reef_center: [557.5, 472.9]
+  red_reef_center: [1360.2, 490.1]
 reference: configs/events/2025casj_ref.jpg
 overlay:
   timer:

@@ -51,13 +51,14 @@ def _camera_xy(result: dict) -> np.ndarray | None:
     return None if cam is None else np.asarray(cam.centre[:2], float)
 
 
-def _middle(x: float, y: float, cam: np.ndarray | None) -> tuple[float, float]:
-    """The robot's middle, from the floor point under the edge of it the camera sees: straight on from the camera."""
+def _middle(x: float, y: float, cam: np.ndarray | None, on: float = CENTRE_M) -> tuple[float, float]:
+    """The robot's middle, from the floor point under the edge of it the camera sees: `on` metres straight on from
+    the camera."""
     if cam is None:
         return x, y
     d = np.array([x, y]) - cam
     n = float(np.hypot(*d))
-    return (x, y) if n < 1e-6 else (x + d[0] / n * CENTRE_M, y + d[1] / n * CENTRE_M)
+    return (x, y) if n < 1e-6 else (x + d[0] / n * on, y + d[1] / n * on)
 
 
 def _reachable(a, b) -> bool:
@@ -202,6 +203,8 @@ def match_paths(result: dict) -> dict | None:
     teleop, end = clock["teleop_end_vt"] - clock["teleop_len"] - start, clock["teleop_end_vt"] - start
     timeline = result.get("identity_timeline") or {}
     cam = _camera_xy(result)
+    # an event with a measured foot depth (vision/tracker.py) has had that much added already
+    on = max(0.0, CENTRE_M - float((result.get("tracker") or {}).get("foot_depth") or 0.0))
     obs: dict[tuple, list] = {}
     read: dict[tuple, list] = {}
 
@@ -217,7 +220,7 @@ def match_paths(result: dict) -> dict | None:
         for vt, x, y in sightings:
             team = team_at(slot, vt)
             t = vt - start
-            x, y = _middle(x, y, cam)
+            x, y = _middle(x, y, cam, on)
             inside = -OUTSIDE_M <= x <= fm.length + OUTSIDE_M and -OUTSIDE_M <= y <= fm.width + OUTSIDE_M
             misread = t < OWN_HALF_S and (x > fm.length / 2) == slot.startswith("blue")
             if team is not None and inside and not misread and -PRE_S <= t <= end + POST_S:

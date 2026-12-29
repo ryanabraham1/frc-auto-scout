@@ -1,11 +1,17 @@
 // The 3D replay's data steps (web/static/replay3d): run with `node --test tests/replay3d.test.mjs`; pytest runs it too
-// (test_replay.py). No browser and no three.js.
+// (test_replay.py). No browser: the CAD models are unpacked and measured, not drawn.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { toReplay, toMatch, broadcastView, FPS, PRE_S } from "../autoscout/web/static/replay3d/replay-data.js";
 import { LOOKS_2025, LOOKS_2026, LOOK_2025 } from "../autoscout/web/static/replay3d/ourlooks.js";
-import { makeGeo, decode, simulate, lookRow, modelOf, shooterOf } from "../autoscout/web/static/replay3d/sim.js";
+import { makeGeo, decode, simulate, simulateInParts, joinParts, lookRow, modelOf, shooterOf } from "../autoscout/web/static/replay3d/sim.js";
 import { FIELD_2026 } from "../autoscout/web/static/replay3d/field2026-data.js";
+import { readFileSync, readdirSync } from "node:fs";
+import { gunzipSync } from "node:zlib";
+import { loadModel, fieldModel, unpack } from "../autoscout/web/static/replay3d/models.js";
+import { FIELDS } from "../autoscout/web/static/replay3d/models/index.js";
+import { REEF, L25, W25 } from "../autoscout/web/static/replay3d/field2025.js";
+import { Matrix4 } from "../autoscout/web/static/replay3d/three.js";
 
 const line = (x, y, n, dx = 20) => Array.from({ length: n }, (_, i) => [x + dx * i, y]).flat();
 const match = (year, events, over = {}) => ({
@@ -95,6 +101,17 @@ test("2026 fuel the camera saw lies where it saw it, and one that vanishes besid
   assert.deepEqual([near.seen, near.end], [1, 6]);                             // the third rolled off and nobody was there
 });
 
+test("the simulation in parts, which the page runs, gives the same balls as the whole one", () => {
+  const fuel = { hz: 5, open: { cell: 0.25, nx: 67, rows: Array.from({ length: 33 }, () => "1".repeat(67)) }, balls: [[0, 700, 600, 200, 700, 600], [50, 900, 200, 55, 1000, 200, 90, 1000, 200]] };
+  const game = () => decode(toMatch(toReplay(match(2026, [], { replay: { fuel } }))), makeGeo(FIELD_2026));
+  const S = simulate(game()), J = joinParts(game());
+  let parts = 0;
+  simulateInParts(game(), 0, (p) => { parts++; J.add(structuredClone(p, { transfer: [p.kf.buffer] })); });
+  assert.ok(parts > 1);
+  const ends = (s) => s.lives.map((l) => [l.id, l.t0, l.t1, l.kf.length]);
+  assert.deepEqual(ends(J.S), ends(S));
+});
+
 test("a robot is low unless the video measured it high and it never drove under a trench", () => {
   const type = (heights, over) => toMatch(toReplay(match(2026, [], { replay: { heights }, ...over }))).robots.R1.type;
   assert.deepEqual([type(undefined), type({ frc254: 0.6 }), type({ frc254: 0.85 })], ["low", "low", "tall"]);
@@ -175,4 +192,53 @@ test("the broadcast view shows what the wide shot shows", () => {
     assert.ok(Math.abs(v.shift[1] * 2 * tv - (t + b) / 2) < 1e-9);
     assert.ok(Math.abs(v.roll) < 0.05 && v.radius > 5);
   }
+});
+
+// ---- the CAD models
+const MODELS = new URL("../autoscout/web/static/replay3d/models/", import.meta.url);
+const model = (name) => { const b = gunzipSync(readFileSync(new URL(`${name}.bin`, MODELS))); return unpack(b.buffer.slice(b.byteOffset, b.byteOffset + b.length)); };
+const names = Object.values(FIELDS);
+// the box round a mesh's points that pass
+const boxOf = (m, ok = () => true) => {
+  const lo = [9e9, 9e9, 9e9], hi = [-9e9, -9e9, -9e9];
+  for (let k = 0; k < m.V; k++) { const p = m.position.subarray(3 * k, 3 * k + 3); if (ok(p, m.pal[m.look[k]][0])) for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], p[a]); hi[a] = Math.max(hi[a], p[a]); } }
+  return { lo, hi, mid: lo.map((v, a) => (v + hi[a]) / 2) };
+};
+const near = (a, b, tol, what) => assert.ok(Math.abs(a - b) <= tol, `${what}: ${a} is not ${b}`);
+
+test("every model in the list is there, credited and small, and nothing else is", () => {
+  const files = readdirSync(MODELS).filter((f) => f.endsWith(".bin")).map((f) => f.slice(0, -4)), credits = readFileSync(new URL("CREDITS.md", MODELS), "utf8");
+  assert.deepEqual(files.sort(), [...names].sort());
+  const credited = [...credits.matchAll(/^\| `([\w-]+)\.bin` \|/gm)].map((x) => x[1]);
+  assert.deepEqual(credited.sort(), [...names].sort());
+  for (const n of names) assert.ok(readFileSync(new URL(`${n}.bin`, MODELS)).length < 1e6, `${n} is over 1 MB`);
+  assert.equal(fieldModel(2024), null);
+});
+
+test("the CAD field lies where the replay has its field", () => {
+  const f = model("field-2026"), geo = makeGeo(FIELD_2026);
+  for (const a of ["blue", "red"]) {
+    const rim = boxOf(f.meshes.find((m) => m.name === `hubRim.${a}`));
+    near(rim.mid[0], geo.hub[a][0], 0.03, `${a} hub x`); near(rim.mid[1], geo.hub[a][1], 0.03, `${a} hub y`);
+  }
+  const g = model("field-2025"), solid = g.meshes.find((m) => m.name === "solid");
+  for (const a of ["blue", "red"]) {
+    const pipes = boxOf(solid, (p, c) => c === "9a52a6" && (p[0] < L25 / 2) === (a === "blue"));
+    near(pipes.mid[0], REEF[a][0], 0.03, `${a} reef x`); near(pipes.mid[1], REEF[a][1], 0.03, `${a} reef y`);
+    near(pipes.hi[2], 1.83, 0.03, "the top branch");
+  }
+  for (const [x, L, W] of [[f, geo.L, geo.W], [g, L25, W25]]) { near(x.L, L, 0.01, "length"); near(x.W, W, 0.01, "width"); }
+});
+
+test("a model that is missing, broken or of another version is null, never an error", async () => {
+  const real = globalThis.fetch, warn = console.warn; console.warn = () => {};
+  try {
+    const good = readFileSync(new URL("field-2026.bin", MODELS));
+    globalThis.fetch = async () => new Response(good); assert.ok((await loadModel("x")).meshes.length > 1);
+    globalThis.fetch = async () => new Response(gunzipSync(good)); assert.ok(await loadModel("x"));   // the server's own gzip, already undone
+    const other = Buffer.from('....{"v":2}'); other.writeUInt32LE(7);
+    for (const f of [async () => new Response("no", { status: 404 }), async () => new Response(good.subarray(0, 9000)), async () => new Response("<html>"), async () => new Response(other), async () => { throw new TypeError("offline"); }]) {
+      globalThis.fetch = f; assert.equal(await loadModel("x"), null);
+    }
+  } finally { globalThis.fetch = real; console.warn = warn; }
 });

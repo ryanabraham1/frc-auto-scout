@@ -26,9 +26,9 @@ from calibrate_camera3d import draw, match_frames  # noqa: E402
 from autoscout.field import FieldModel  # noqa: E402
 from autoscout.vision import camera3d as c3  # noqa: E402
 
-RAIL = 0.508  # m, the 2026 guardrail's top
+RAIL = 0.508  # m, the guardrail's top
 PASSES = ((14, 5.0), (6, 3.0), (3, 2.0))  # (px searched either side, px off the fit that is dropped)
-HIDERS = [("hub", 1.2, 1.83)]  # half width (m) and height of what stands on the floor and hides lines behind it
+HIDERS = [("hub", 1.2, 1.83), ("reef", 1.0, 1.85)]  # half width (m) and height of what stands on the floor and hides lines behind it
 SPACING = 12.0  # px between traced samples
 BEND_AT = np.array([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7])  # rad, where the lens is pulled weakly towards a straight one
 
@@ -39,6 +39,15 @@ def edges(fm, near_low):
     L, W = fm.length, fm.width
     seg = lambda a, b: np.array(a, float) + s * (np.array(b, float) - np.array(a, float))  # noqa: E731
     far = W if near_low else 0.0
+    if fm.year == 2025:
+        # the rails end at the CORAL STATIONS; the BARGE stands on the CENTER LINE; the black STARTING LINES are 2 in of
+        # tape whose inner edge is the landmark's x
+        a, b = 1.75, L - 1.75
+        blue, red = fm.landmarks["blue_start_line_y0"][0] + 0.025, fm.landmarks["red_start_line_y0"][0] - 0.025
+        return {"rail y=0": (seg((a, 0, RAIL), (b, 0, RAIL)), "bright", 25, 1.0),
+                "rail y=W": (seg((a, W, RAIL), (b, W, RAIL)), "bright", 25, 1.0),
+                "blue starting line": (seg((blue, 0, 0), (blue, W, 0)), "dark", 12, 1.0),
+                "red starting line": (seg((red, 0, 0), (red, W, 0)), "dark", 12, 1.0)}
     return {"rail y=0": (seg((0, 0, RAIL), (L, 0, RAIL)), "bright", 25, 1.0),
             "rail y=W": (seg((0, W, RAIL), (L, W, RAIL)), "bright", 25, 1.0),
             "far carpet edge": (seg((0, far, 0), (L, far, 0)), "dark", 12, 1.5),

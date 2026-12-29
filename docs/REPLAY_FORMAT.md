@@ -8,7 +8,7 @@ original). Nothing in it knows about either page. 2025 REEFSCAPE and 2026 REBUIL
 
 The viewer is a port of the replay in [FRC Vision Scout](https://github.com/jonathannorris/frc-vision-scout)
 by Jonathan Norris (MIT, `LICENSE-frc-vision-scout.txt`); our changes in the copied files are marked
-`autoscout:`. FIRST's CAD and logos are not used.
+`autoscout:`. The field is FIRST's CAD (below); no logos are used.
 
 ## From a result to a picture
 
@@ -28,7 +28,7 @@ handle.seek(42); handle.play(); handle.select("R1"); handle.destroy();
 ```
 
 `viewer.js` is small; three.js and the 3D code (about 300 KB compressed) are fetched by the first
-`mountReplay`. Without WebGL it mounts a flat map (`flat.js`) with the same basic handle, or gives
+`mountReplay`, with the field's model (0.4 to 0.7 MB). Without WebGL it mounts a flat map (`flat.js`) with the same basic handle, or gives
 null with `fallback: false` so that a page can show its own. To follow a video, mount with
 `clock: "host"` and `...videoControls(video, toVideoSeconds)`, then
 `followVideo(handle, video, toMatchSeconds)`; a page with another kind of player calls
@@ -129,8 +129,21 @@ team photos and our match video), `teamlooks.js` those of FRC Vision Scout for 2
 2026 (turrets, wide rollers, single hoods), `robots2025.js` 2025 (elevators, arms, towers, trays, ramps).
 A team without a row gets the season's plain robot.
 
+Robots are never drawn from a team's CAD: at an event nobody has it.
+
 Before an event, `python scripts/robot_pictures.py <event>` makes contact sheets of the teams that have
 no row yet. Look at them and add a row for each, copying the nearest one. It is optional.
+
+## The CAD field
+
+`models/` holds each season's field: FIRST's CAD as published for AdvantageScope, reduced to 0.4 and 0.7 MB.
+`models/CREDITS.md` says where it comes from and on what terms; `scripts/replay_models/` makes the files and
+describes them.
+
+- It lies in the same frame as everything else, so it covers the real field in the overlay. Our code
+  still draws what the CAD lacks or what changes: carpet, tape, tags, panels, nets, lamps, team signs, people.
+- The first picture waits for it up to 1.5 s. If it comes later it replaces the built shapes, and if it fails
+  they stay. `models: false` turns it off.
 
 ## Changing it
 

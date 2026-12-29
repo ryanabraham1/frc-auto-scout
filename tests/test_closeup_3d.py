@@ -173,9 +173,15 @@ def test_taller_panels_move_with_a_relaid_out_frame_and_leave_the_panels_alone()
     assert not tall[300:, :90].any() and np.array_equal(tall[300:340, 610:690] * 0, tall[300:340, 610:690])
 
 
-def test_a_foot_behind_a_caption_is_no_position():
+def test_a_foot_behind_a_caption_is_placed_by_the_robots_width():
     view = mc.View("blue_reef", CLOSE, (0, 645, 960, 435), covers=((623, 1015, 674, 50),))
-    assert view.robot(Det(700, 900, 800, 1016, 0.9, "blue")) is None
+    d = Det(700, 900, 800, 1016, 0.9, "blue")
+    bottom, hidden = mc.near_edge(CLOSE, d.foot), view.robot(d)
+    assert hidden is not None and np.allclose(hidden[0], mc.by_width(CLOSE, d)[0])
+    # the caption's edge is not where it stands: it is no farther than that, and trusted less
+    away = lambda p: np.hypot(*(p - CLOSE.centre[:2]))  # noqa: E731
+    assert away(hidden[0]) <= away(bottom[0]) + 1e-6 and hidden[1] > away(hidden[0])
+    assert view.robot(Det(600, 900, 960, 1016, 0.9, "blue")) is None  # cut off at the side as well
     assert view.robot(Det(300, 900, 400, 1016, 0.9, "blue")) is not None
 
 

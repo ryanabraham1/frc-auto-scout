@@ -66,9 +66,9 @@ def test_frame_line_gives_each_frame_its_own_answers(own, batch):
         for t in range(45):  # more than waits at once, and not a whole number of batches
             im = np.full((2, 2, 3), t, np.uint8)
             line.robot_frame(t, im, None, im, "cal", lambda frame, dets, people: (dets[0].x0, people[0].x0),
-                             lambda *a: out.append((a[0], *a[2:])))
+                             lambda *a: out.append((a[0], *a[2:6], a[6][0].x0)))
         line.flush()
         line.tracked.wait()
     finally:
         line.close()
-    assert out == [(t, f"panel{t}", (t, t), f"seen{t}", "cal") for t in range(45)]
+    assert out == [(t, f"panel{t}", (t, t), f"seen{t}", "cal", t) for t in range(45)]
