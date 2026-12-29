@@ -58,8 +58,31 @@ NET_LAUNCH_NEAR = (-0.5, 1.5)  # s from letting go of an algae to the first sigh
 # robot (37 of 70) matched the opponent's PROCESSOR count (35) almost alliance by alliance.
 HP_NET = "all"  # "off" | "unreleased": only NET posts no robot was seen shooting | "all": any, weakest evidence first
 HP_DELAY = 1.0  # s: a thrown algae posts at least this long after the PROCESSOR post that supplied it
+RELEASE_NEAR = 1.5  # s from a robot letting go of an algae to that algae going into a goal
 ALGAE_RADIUS = 0.205  # m (16 in ball)
 NET_BOX = ((8.774 - .35, 0.2, 1.9), (8.774 + .35, 7.85, 2.8))  # where scored algae rest: a piece there is not held
+# Each algae followed into its goal (vision/piece_paths.py). Boxes in field metres: where scored algae rest in
+# each NET, the PROCESSOR openings, and where each human player stands (beside the PROCESSOR they are fed from).
+ALGAE_PATHS = True
+ALGAE_GOALS = {("red", "net"): ((8.55, 0.25, 1.95), (9.0, 3.9, 2.45)),
+               ("blue", "net"): ((8.55, 4.15, 1.95), (9.0, 7.8, 2.45)),
+               ("red", "processor"): ((11.3, 7.95, 0.25), (11.8, 8.7, 0.75)),
+               ("blue", "processor"): ((5.75, -0.65, 0.25), (6.25, 0.1, 0.75))}
+# ...and the floor in front of each, where a robot sends them from ((x0, y0), (x1, y1)). A NET: from either side
+ALGAE_SPOTS = {("red", "net"): ((7.0, 0.15), (10.55, 4.0)), ("blue", "net"): ((7.0, 4.05), (10.55, 7.9)),
+               ("red", "processor"): ((10.75, 7.2), (12.35, 8.2)), ("blue", "processor"): ((5.2, -0.15), (6.8, 0.85))}
+ALGAE_STATIONS = {"red": ((6.6, -1.8, 0.2), (8.5, -0.4, 2.4)), "blue": ((9.05, 8.45, 0.2), (10.95, 9.9, 2.4))}
+FED_WINDOW = (1.5, 2.5)  # s before / after (while it is still there) an algae shows up in the PROCESSOR in which
+# the robot that brought it is closest
+FED_LOST = 0.2  # closeness of a robot of the PROCESSOR's alliance that nobody sees just then
+FED_OTHER = 0.5  # closeness of a robot of the other alliance counts this much: they rarely bring one
+SENT_FIT = 3.0  # sightings with a robot / human player that one more piece radius off the goal outweighs
+SENT_FULL = 8.0  # sightings that make sure whose algae it was
+SENT_SHARPEN = 4.0  # power on the shares of robots that could each have sent it
+SENT_LAG, SENT_LAG_COST = 2.5, 0.1  # s a score usually trails its algae, and the cost per s off that (a little
+# more the farther off, so scores keep the order of their algae)
+SENT_SURE = 2.0  # what being sure who sent an algae is worth
+SENT_LATE = 25.0  # s a score may trail its algae (people tap them in)
 COAST_MIN_SEEN = 3  # sightings in the seconds before a coast needed for it to count
 STALE_S = 3.0  # s a coasting (unseen) position stays usable after a sighting (a robot lost behind a REEF is usually still there)
 PLACE_MIN = 0.3  # a placement only credits robots near its spot (best robot's weight at least this)
@@ -438,6 +461,8 @@ class Reefscape2025(GamePlugin):
                     opp_time[team] += dt
 
         out_teams, alliances = {}, {}
+        # algae robots of the other alliance put in this PROCESSOR
+        fed = {a: sum("opponent" in e and e["alliance"] == a for e in events) for a in ("red", "blue")}
         for a in ("red", "blue"):
             counts = self.official_counts(bd[a]) if bd else None
             split = {ph: {} for ph in ("auto", "teleop")}
@@ -446,6 +471,8 @@ class Reefscape2025(GamePlugin):
                     official = counts[ph][cat] if counts else sum(weights[ph][t][cat] for t in teams[a])
                     if counts and cat == "net" and ph == "teleop":
                         official = max(0, official - hp_net[a])  # the human player's throws are no robot's
+                    if counts and cat == "processor" and ph == "teleop":
+                        official = max(0, official - fed[a])
                     w = {t: weights[ph][t][cat] for t in teams[a]}
                     if ph == "auto" and AUTO_SHRINK > 0 and sum(w.values()) > 0:
                         # in AUTO nearly every robot scores its preloaded coral: the video only tilts the split
@@ -463,7 +490,7 @@ class Reefscape2025(GamePlugin):
             off_total = sum(sum(counts[ph].values()) for ph in counts) if counts else None
             alliances[a] = {"official_actions": off_total, "explained_score_events": int(explained),
                             "coverage": round(explained / off_total, 2) if off_total else None,
-                            "human_player_net": hp_net[a]}
+                            "human_player_net": hp_net[a], "opponent_processor": fed[a]}
             for i, team in enumerate(teams[a]):
                 st = i + 1
                 leave = bd[a].get(f"autoLineRobot{st}") == "Yes" if bd else None
@@ -1438,6 +1465,127 @@ class Reefscape2025(GamePlugin):
         ctx._algae_releases = sorted(out, key=lambda e: e["t"])
         return ctx._algae_releases
 
+    def algae_sent(self, ctx: MatchContext) -> list[dict] | None:
+        """Every algae seen going into a NET or PROCESSOR: [{t, alliance, cat, by, sure, p}] (alliance = whose goal).
+        by: the team that sent it, "human_player", or None when that was not seen. sure: 0..1. p: {team: how
+        likely it was each robot of that alliance}, when it was one of them. None: no piece sightings or no
+        solved 3D camera for this match."""
+        if getattr(ctx, "_algae_sent", None) is not None:
+            return ctx._algae_sent
+        from ..vision import piece_paths
+
+        balls, cam = (getattr(ctx, "balls", None) or {}).get("algae"), getattr(ctx, "cam3d", None)
+        if balls is None or cam is None or not len(balls):
+            return None
+        goals = piece_paths.Boxes(cam, ALGAE_GOALS, ALGAE_RADIUS)
+        stations = piece_paths.Boxes(cam, ALGAE_STATIONS, ALGAE_RADIUS)
+        spots = piece_paths.seen_at(ctx.tracks)
+
+        def where(t):  # by team: robots change slots
+            return {(slot[:-1], ctx.team_at(slot, t)): xy for slot, xy in spots(t).items()}
+
+        # a human player only gets algae from the other alliance's PROCESSOR scores
+        bd = ctx.match.breakdown or {}
+        no_throws = {a for a, b in (("red", "blue"), ("blue", "red")) if bd.get(b) and bd[b].get("wallAlgaeCount") == 0}
+        out = []
+        for e in piece_paths.entries(piece_paths.link(balls, piece_paths.smallest(cam, self.field, ALGAE_RADIUS)), goals,
+                                     through=[g for g in ALGAE_GOALS if g[1] == "processor"]):
+            had = piece_paths.origins(cam, e["back"], where, stations, ALGAE_RADIUS)
+            (a, cat), _ = min(e["goals"].items(), key=lambda g: g[1])
+            by, sure, share = None, 0.0, {}
+            if cat == "processor":  # any robot can put one in, of either alliance
+                near = {}
+                for slot in ctx.tracks:
+                    who = (slot[:-1], ctx.team_at(slot, e["t"]))
+                    d = self._closest(ctx, slot, e["t"] - FED_WINDOW[0], min(e["t_out"], e["t"] + FED_WINDOW[1]),
+                                      ALGAE_SPOTS[a, cat])
+                    w = np.exp(-d / SOFT_SCALE) if d <= NEAR[cat] + 1.0 else 0.0
+                    if who[0] == a and not self._seen(ctx, who[1], e["t"] - 3.0, e["t"] + 0.5):
+                        w = max(w, FED_LOST)
+                    near[who] = w * (1 + min(had.get(who, 0.0) / SENT_FULL, 1.0)) * (1.0 if who[0] == a else FED_OTHER)
+                if near and max(near.values()) > 0:
+                    who = max(near, key=near.get)
+                    by, sure = who[1], near[who] / sum(near.values())
+                    share = {o[1]: w for o, w in near.items() if o[0] == a}
+            else:  # a NET: the alliance's own robots, beside it, or its human player
+                best = min(e["goals"].values())
+                votes = {}
+                for (g, _), miss in e["goals"].items():
+                    for o, n in had.items():
+                        if o == g and g in no_throws:
+                            continue
+                        if o != g:
+                            if o[0] != g:
+                                continue
+                            slot = ctx.slot_of(o[1], e["t"])
+                            n *= np.exp(-self._closest(ctx, slot, e["t"] - FED_WINDOW[0], e["t"], ALGAE_SPOTS[g, cat])
+                                        / SOFT_SCALE)
+                        votes[(g, "human_player" if o == g else o[1])] = n - SENT_FIT * (miss - best)
+                if votes and max(votes.values()) > 0:
+                    (a, by), n = max(votes.items(), key=lambda v: v[1])
+                    sure = min(n / SENT_FULL, 1.0)
+                    share = {o: max(w, 0.0) for (g, o), w in votes.items() if g == a and o != "human_player"}
+            out.append({"t": e["t"], "alliance": a, "cat": cat, "by": by, "sure": float(sure),
+                        "p": {tm: (w / max(share.values())) ** SENT_SHARPEN for tm, w in share.items()} if by in share else {}})
+        ctx._algae_sent = out
+        return out
+
+    def _closest(self, ctx: MatchContext, slot: str, t0: float, t1: float, spot) -> float:
+        """How near (m) a robot came to a piece of floor ((x0, y0), (x1, y1)) in [t0, t1]."""
+        (x0, y0), (x1, y1) = spot
+        return min((float(np.hypot(max(x0 - r[1], 0.0, r[1] - x1), max(y0 - r[2], 0.0, r[2] - y1)))
+                    for r in self._between(ctx, slot, t0, t1)), default=9e9)
+
+    @staticmethod
+    def _between(ctx: MatchContext, slot: str, t0: float, t1: float) -> list:
+        tr = ctx.tracks.get(slot, [])
+        ts = ctx.__dict__.setdefault("_row_times", {}).setdefault(slot, np.array([r[0] for r in tr]))
+        return tr[int(np.searchsorted(ts, t0)):int(np.searchsorted(ts, t1, "right"))]
+
+    def _match_sent(self, ctx: MatchContext, alliance: str, actions: list[dict]) -> bool:
+        """Give each decoded NET and PROCESSOR score the algae it was for, and with it who sent that algae."""
+        from scipy.optimize import linear_sum_assignment
+
+        sent = self.algae_sent(ctx) if ALGAE_PATHS else None
+        if sent is None:
+            return False
+        teams = list(ctx.match.teams(alliance))
+        bd = (ctx.match.breakdown or {}).get(alliance)
+        for cat in ("net", "processor"):
+            idx = [i for i, A in enumerate(actions) if A["cat"] == cat]
+            S = [e for e in sent if (e["alliance"], e["cat"]) == (alliance, cat)]
+            official = self.official_counts(bd)["teleop"][cat] if bd else len(idx)
+            pairs = []
+            if idx and S:
+                lag = np.array([[actions[i]["t"] - e["t"] for e in S] for i in idx])
+                off = np.abs(lag - SENT_LAG)
+                fits = (lag >= PLACE_WINDOW[0]) & (lag <= SENT_LATE)
+                cost = np.where(fits, SENT_LAG_COST * off * (1 + off / 100) - SENT_SURE * np.array([e["sure"] for e in S]), 1e3)
+                pairs = [(idx[r], S[c]) for r, c in zip(*linear_sum_assignment(cost)) if fits[r, c]]
+            alone = sorted(set(idx) - {i for i, _ in pairs}, key=lambda i: actions[i]["conf"])
+            for i in alone[:max(0, len(idx) - official)]:
+                actions[i]["extra"] = True  # more scores read than there were
+            # and scores never read off the overlay, whose algae was seen
+            rest = sorted((e for e in S if e["by"] is not None and not any(e is u for _, u in pairs)), key=lambda e: -e["sure"])
+            for e in rest[:max(0, official - len(idx))]:
+                actions.append({"t": e["t"] + SENT_LAG, "cat": cat, "phase": "teleop", "piece": "algae", "p": {}, "conf": 0.0,
+                                "jump": None})
+                pairs.append((len(actions) - 1, e))
+            for i, e in pairs:
+                A = actions[i]
+                A["t_place"] = e["t"]
+                if e["by"] is None:  # when it went in, but not who sent it
+                    A["p"], A["conf"] = self._credit(ctx, alliance, teams, e["t"] + PLACE_LAG, cat)
+                    continue
+                A["sent"], A["conf"] = {"t": round(e["t"], 2), "by": e["by"]}, 1.0
+                if e["by"] in teams:
+                    base = A["p"] or {tm: 1 / len(teams) for tm in teams}
+                    tot = sum(e["p"].values())
+                    A["p"] = {tm: .15 * base.get(tm, 0) + .85 * e["p"].get(tm, 0) / tot for tm in teams}
+                else:
+                    A["p"], A["nobody"] = {}, e["by"]
+        return True
+
     @staticmethod
     def _shot_counted(L, team: int, paired: list[dict]) -> bool:
         """Did this launch already decide a NET post, by its flight or as the algae its robot let go of?
@@ -1456,6 +1604,7 @@ class Reefscape2025(GamePlugin):
         """Use each observed net shot for one decoded net score, never a processor. A shot is a robot that
         let go of the algae it held up beside its side of the BARGE; without piece sightings, an algae
         seen flying from a robot."""
+        sent = self._match_sent(ctx, alliance, actions)
         teams = list(ctx.match.teams(alliance))
         released = self.algae_releases(ctx) if ALGAE_HOLD else None
         if released is not None:
@@ -1468,9 +1617,12 @@ class Reefscape2025(GamePlugin):
                     continue
                 team = ctx.team_at(e["slot"], e["t"])
                 if team in teams:
+                    if sent and any(A.get("sent", {}).get("by") == team and abs(A["t_place"] - e["t"]) <= RELEASE_NEAR
+                                    for A in actions):
+                        continue  # that algae was followed into a goal
                     far = max(0.0, abs(e["x"] - mid) - HOLD_NET_AT)
                     candidates.append({"t": e["t"], "team": team, "launch": None, "cost": HOLD_FAR_COST * far})
-            idx = [i for i, action in enumerate(actions) if action["cat"] == "net"]
+            idx = [i for i, A in enumerate(actions) if A["cat"] == "net" and "t_place" not in A and "extra" not in A]
             for i, shot in self._pair(actions, idx, candidates, late=NET_LAG_MAX):
                 A, team = actions[i], shot["team"]
                 base = A["p"] or {tm: 1 / len(teams) for tm in teams}
@@ -1586,11 +1738,16 @@ class Reefscape2025(GamePlugin):
         else:
             credit = [A["p"] for A in actions]
         for A, cr in zip(actions, credit):
+            if A.get("extra"):
+                events.append({"t": round(A["t"], 2), "alliance": a, "phase": A["phase"], "points": A["jump"], "kind": "unexplained"})
+                continue
             power = CREDIT_SHARPEN.get(A["piece"], 1.0)
             if power != 1.0 and cr:
                 top = max(cr.values())
                 tot = sum((v / top) ** power for v in cr.values())
                 cr = {who: (v / top) ** power / tot for who, v in cr.items()}
+            if "nobody" in A:  # a human player's throw, or a robot of the other alliance: no credit in this one
+                cr = {}
             # actions the video says little about weigh little in splitting the official counts
             k = A["conf"] if CONF_WEIGHT else 1.0
             for who, share in cr.items():
@@ -1604,6 +1761,9 @@ class Reefscape2025(GamePlugin):
                            "likelihood": {str(k): round(v, 2) for k, v in A["p"].items() if v >= 0.01},
                            **({"launched": A["launched"]} if "launched" in A else {}),
                            **({"released": A["released"]} if "released" in A else {}),
+                           **({"sent": A["sent"]} if "sent" in A else {}),
+                           **({"human_player": True} if A.get("nobody") == "human_player" else {}),
+                           **({"opponent": A["nobody"]} if A.get("nobody", "human_player") != "human_player" else {}),
                            **({"node": A["node"]} if "node" in A else {}),
                            **({"placed": A["placed"], "placed_views": A["placed_views"]} if "placed" in A else {}),
                            **given})
@@ -1623,13 +1783,16 @@ class Reefscape2025(GamePlugin):
             if bd.get(b):
                 supply = supply[:bd[b].get("wallAlgaeCount", len(supply))]
             nets = [e for e in events if e.get("alliance") == a and e.get("kind") == "net"]
+            seen = [e for e in nets if e.get("human_player")]  # throws followed into the NET
+            out[a] = len(seen)
+            nets = [e for e in nets if "sent" not in e]
             if not supply or not nets:
                 continue
             order = sorted(nets, key=lambda e: ("released" in e or "launched" in e,
                                                 max(e.get("shares", {}).values(), default=0.0), e["t"]))
             if HP_NET == "unreleased":
                 order = [e for e in order if "released" not in e and "launched" not in e]
-            chosen: list = []
+            chosen: list = list(seen)
 
             def feasible(posts):
                 # each throw needs its own earlier PROCESSOR post: match in time order, earliest first
@@ -1646,7 +1809,7 @@ class Reefscape2025(GamePlugin):
                     break
                 if feasible(chosen + [e]):
                     chosen.append(e)
-            for e in chosen:
+            for e in chosen[len(seen):]:
                 for who, w in e.get("_w", {}).items():
                     weights[e["phase"]][int(who) if not isinstance(who, int) else who]["net"] -= w
                 e.update({"team": None, "shares": {}, "human_player": True})

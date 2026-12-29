@@ -475,3 +475,15 @@ def test_an_auto_l1_read_when_robots_left_the_line_goes_to_the_coral_that_landed
 def test_a_coral_that_slid_round_a_corner_is_the_robots_beside_it_not_one_that_left(monkeypatch):
     A = {"cat": "L1", "phase": "teleop", "t": 65.0, "p": {1: 0.3, 2: 0.4, 3: 0.3}, "conf": 0.5}
     assert _trough(monkeypatch, [A], [(64.0, 2)], [(1, 2, 58.0, 61.0), (3, 1, 62.5, 64.0)]) == [3]
+
+
+def test_a_recalibrated_event_is_remapped_as_this_video_is_framed():
+    """2025casj qm1's picture sat 87 px left of the event's: re-mapped without that, its robots were 1.2 m off."""
+    from autoscout.field import Calibration
+    from autoscout.pipeline import _as_framed
+
+    base = Calibration.load("2025casj")
+    here = _as_framed(base, "2025casj_none", {"cam3d_shift": [-87.0, -3.0, 2]})
+    spot = [(6.8, 4.8)]
+    assert np.allclose(here.to_image(spot) - base.to_image(spot), [-87.0, -3.0], atol=0.01)
+    assert _as_framed(base, "2025casj_none", {"cam3d_shift": [0.0, 0.0, 0]}) is base  # not measured

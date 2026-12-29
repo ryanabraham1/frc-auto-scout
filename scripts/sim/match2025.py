@@ -139,7 +139,18 @@ for a in ("red", "blue"):
         g = r["teams"][str(tm)]
         print(f"{a} {tm}: coral L1-L4 sim {[want[tm][l] for l in ('L1', 'L2', 'L3', 'L4')]} scouter {[g[f'coral_{l}'] for l in ('L1', 'L2', 'L3', 'L4')]}"
               f" | algae sim {final['robots'].get(str(next(i for i, t in team_of.items() if t == tm)), {}).get('counters', {}).get('algaeScored', 0)} scouter {g['algae_net'] + g['algae_processor']}")
-(out / f"grade_{d.name}.json").write_text(json.dumps({"match": KEY, "coral": total, "right": right / max(total, 1), "equal": eq / max(total, 1), "tracking": {k: tot[k] / n for k in ("right", "other", "off", "missing")}, "robots": [{"team": tm, "sim": [want[tm][l] for l in ("L1", "L2", "L3", "L4")], "ours": [r["teams"][str(tm)][f"coral_{l}"] for l in ("L1", "L2", "L3", "L4")]} for a in ("red", "blue") for tm in teams[a]]}, indent=1))
+# ALGAE: per robot and goal; None = nobody of that alliance (its human player threw it, or a robot of the other one)
+algae_n = collections.Counter(); algae_right = collections.Counter(); id_alliance = {q["id"]: q["alliance"] for q in r0}
+for a in ("red", "blue"):
+    for goal in ("net", "processor"):
+        real = collections.Counter(team_of[e["by"]] if e["by"] is not None and id_alliance[e["by"]] == a else None
+                                   for e in final.get("scored", []) if (e["alliance"], e["category"]) == (a, goal))
+        ours = collections.Counter({tm: r["teams"][str(tm)][f"algae_{goal}"] for tm in teams[a]})
+        ours[None] = max(0, sum(real.values()) - sum(ours.values()))
+        algae_n[goal] += sum(real.values()); algae_right[goal] += sum((real & ours).values())
+        if real: print(f"{a} ALGAE {goal}: sim {dict(real)} scouter { {k: v for k, v in ours.items() if v} }")
+for goal, n_g in algae_n.items(): print("ALGAE %s: %d of %d credited to who scored them" % (goal, algae_right[goal], n_g))
+(out / f"grade_{d.name}.json").write_text(json.dumps({"match": KEY, "coral": total, "algae": {g: [algae_right[g], algae_n[g]] for g in algae_n}, "right": right / max(total, 1), "equal": eq / max(total, 1), "tracking": {k: tot[k] / n for k in ("right", "other", "off", "missing")}, "robots": [{"team": tm, "sim": [want[tm][l] for l in ("L1", "L2", "L3", "L4")], "ours": [r["teams"][str(tm)][f"coral_{l}"] for l in ("L1", "L2", "L3", "L4")]} for a in ("red", "blue") for tm in teams[a]]}, indent=1))
 print("CREDIT: %d coral, %.0f%% credited to the robot that placed it (an equal three-way split would get %.0f%%)" % (total, 100 * right / max(total, 1), 100 * eq / max(total, 1)))
 
 # ---- grade: the REEF read from the picture alone ---------------------------------------------------

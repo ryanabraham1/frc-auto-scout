@@ -224,7 +224,7 @@ def cmd_hold(a):
     for k in keys:
         r = hold_pass(k)
         db.save_result(con, r, str(RESULTS_DIR / f"{k}.json"))
-        print("hold", k, sum(e.get("kind") == "net" and "released" in e for e in r.get("events", [])), "NET shots seen", flush=True)
+        print("hold", k, sum("sent" in e or "released" in e for e in r.get("events", [])), "scores with their piece seen", flush=True)
 
 
 def cmd_calibrate_cams(a):

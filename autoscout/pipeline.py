@@ -890,9 +890,10 @@ def reanalyze(match_key: str, tba: TBA | None = None, save: bool = True) -> dict
     base = Cal.load(m.event_key)
     if _stale_calibration(c, base):
         # the event was re-calibrated since this match was processed: re-map its positions from the boxes
-        tracks = remap_tracks(tracks, base, cal)
-        cal = base
-        old["calibration"] = {"view": list(cal.view), "points": {k: list(map(float, v)) for k, v in cal.points.items()}}
+        now = _as_framed(base, match_key, old)
+        tracks = remap_tracks(tracks, now, cal)
+        cal = now
+        old["calibration"] = _cal_dict(cal, base)
         old.update(_track_fields(tracks))  # saved with the calibration they now match
         if isinstance(old.get("tracker"), dict):
             old["tracker"]["foot_depth"] = 0.0  # re-mapped from the boxes' bottom edges
@@ -1057,6 +1058,15 @@ def _stale_calibration(saved: dict, base: Calibration | None) -> bool:
     pts = {k: tuple(v) for k, v in saved.get("points", {}).items()}
     src = saved.get("aligned_from")
     return pts != base.points and (src is None or {k: tuple(v) for k, v in src.items()} != base.points)
+
+
+def _as_framed(base: Calibration, match_key: str, saved: dict) -> Calibration:
+    """The event's calibration moved to where this video's picture sits, as measured by its AprilTags
+    (`_position_camera`): one event's framing can differ by 90 px (over 1 m) between matches."""
+    shift, cache = saved.get("cam3d_shift"), config.DATA_DIR / "cam3d_shift" / f"{match_key}.json"
+    if shift is None and cache.exists():
+        shift = json.loads(cache.read_text())
+    return base.shifted(*shift[:2]) if shift and shift[2] else base
 
 
 def remap_tracks(tracks: dict, cal: Calibration, old: Calibration | None = None) -> dict:
@@ -1408,7 +1418,7 @@ def calibrate_closeups(event_key: str) -> dict:
         saved = result.get("calibration", {})
         had = float((result.get("tracker") or {}).get("foot_depth", 0.0))
         if _stale_calibration(saved, base):
-            result["raw_tracks"] = remap_tracks(result["raw_tracks"], base)
+            result["raw_tracks"] = remap_tracks(result["raw_tracks"], _as_framed(base, result.get("match_key", ""), result))
             had = 0.0  # re-mapped from the boxes' bottom edges
         # fitted to wide-shot positions at the depth the tracker uses now (fit_foot_depth.py runs first)
         result["raw_tracks"] = at_event_depth(result["raw_tracks"], event_key, had)

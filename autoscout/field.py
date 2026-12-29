@@ -178,6 +178,13 @@ class Calibration:
                                                 *(self.lens[4] * sy / sx if i == 4 else v for i, v in enumerate(self.lens[4:], 4))),
         )
 
+    def shifted(self, dx: float, dy: float) -> "Calibration":
+        """The same camera when a video's picture sits (dx, dy) px from the calibrated one."""
+        import dataclasses
+
+        lens = None if self.lens is None else (self.lens[0], self.lens[1] + dx, self.lens[2] + dy, *self.lens[3:])
+        return dataclasses.replace(self, points={k: (x + dx, y + dy) for k, (x, y) in self.points.items()}, lens=lens, H=None)
+
     def to_field(self, pts) -> np.ndarray:
         a = self._straight(np.asarray(pts, dtype=np.float64).reshape(-1, 1, 2))
         return cv2.perspectiveTransform(a, self.H).reshape(-1, 2)

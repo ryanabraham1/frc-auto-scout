@@ -182,3 +182,16 @@ def test_an_algae_shot_seen_twice_is_credited_once(monkeypatch):
     assert counted(SimpleNamespace(t0=50.0, kind="net_shot"), 1, [])  # its flight was paired itself
     monkeypatch.setattr(r, "NET_LAUNCH", "all")
     assert not counted(SimpleNamespace(t0=50.0, kind="net_shot"), 1, [])
+
+
+def test_pieces_that_touch_in_the_picture_are_told_apart():
+    import cv2
+
+    frame = np.zeros((400, 600, 3), np.uint8)
+    teal = cv2.cvtColor(np.uint8([[[90, 200, 200]]]), cv2.COLOR_HSV2BGR)[0, 0].tolist()
+    for x in (200, 234):
+        cv2.circle(frame, (x, 200), 20, teal, -1)
+    cv2.circle(frame, (400, 100), 20, teal, -1)
+    seen = hp.BallFinder((78, 60, 80), (100, 255, 255)).step(0.0, frame)
+    assert sorted(round(b[1], -1) for b in seen) == [200, 230, 400]
+    assert all(16 <= b[3] <= 22 for b in seen)
