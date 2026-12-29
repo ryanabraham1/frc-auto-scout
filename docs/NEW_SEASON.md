@@ -60,6 +60,9 @@ the 2025 plugin grew them late, on top of older logic that did worse.
     still weakest (L1 about 80%). What helped there: a piece seen landing on a counted-only location at
     the moment a mapped location beside it fills is the mapped one's piece; and a piece is often first
     seen only when its robot backs away, so credit the last robot that stood there, not who is there now.
+  - Run the classifier on every spot, not only those the breakdown lists. In 2025 that alone read the whole REEF with no
+    official data (98% found, 97% right on held-out matches; detector boxes managed 72% and 84%), and 20 matches of
+    labels were enough for 96%. It is a check on the official map too, which people enter and sometimes get wrong.
   - Do not assume one piece per visit to the scoring element. On 2025 the best robots placed two coral
     3 to 4 s apart without leaving the REEF area, and a rule built on that cost 6 points.
 - **Credit the piece, not the score.** Scores entered by people post up to 20 s late and in bursts.
