@@ -102,4 +102,4 @@ def test_a_robot_of_the_other_alliance_earns_nobody_the_processor(monkeypatch):
 @pytest.mark.parametrize("posts, official, credited", [([12.5], 2, [2, 3]), ([12.5, 50.0, 60.0], 2, [2, 3, None])])
 def test_scores_misread_off_the_overlay_are_made_up_for(monkeypatch, posts, official, credited):
     A = _sent(monkeypatch, [_algae(10, 2), _algae(20, 3)], posts, "net", official)
-    assert sorted(max(a["p"], key=a["p"].get) if a["p"] else 9 for a in A) == sorted(c or 9 for c in credited)
+    assert sorted(9 if a.get("extra") else max(a["p"], key=a["p"].get) for a in A) == sorted(c or 9 for c in credited)

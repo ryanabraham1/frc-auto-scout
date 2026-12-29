@@ -1527,7 +1527,7 @@ class Reefscape2025(GamePlugin):
                 pairs = [(idx[r], S[c]) for r, c in zip(*linear_sum_assignment(cost))]
             alone = sorted(set(idx) - {i for i, _ in pairs}, key=lambda i: actions[i]["conf"])
             for i in alone[:max(0, len(idx) - official)]:
-                actions[i].update(p={}, nobody=None)  # more scores read than there were
+                actions[i]["extra"] = True  # more scores read than there were
             # and scores never read off the overlay, whose algae was seen
             rest = sorted((e for e in S if e["by"] is not None and not any(e is u for _, u in pairs)), key=lambda e: -e["sure"])
             for e in rest[:max(0, official - len(idx))]:
@@ -1699,6 +1699,9 @@ class Reefscape2025(GamePlugin):
         else:
             credit = [A["p"] for A in actions]
         for A, cr in zip(actions, credit):
+            if A.get("extra"):
+                events.append({"t": round(A["t"], 2), "alliance": a, "phase": A["phase"], "points": A["jump"], "kind": "unexplained"})
+                continue
             power = CREDIT_SHARPEN.get(A["piece"], 1.0)
             if power != 1.0 and cr:
                 top = max(cr.values())
@@ -1721,7 +1724,7 @@ class Reefscape2025(GamePlugin):
                            **({"released": A["released"]} if "released" in A else {}),
                            **({"sent": A["sent"]} if "sent" in A else {}),
                            **({"human_player": True} if A.get("nobody") == "human_player" else {}),
-                           **({"opponent": A["nobody"]} if A.get("nobody") not in (None, "human_player") else {}),
+                           **({"opponent": A["nobody"]} if A.get("nobody", "human_player") != "human_player" else {}),
                            **({"node": A["node"]} if "node" in A else {}),
                            **({"placed": A["placed"], "placed_views": A["placed_views"]} if "placed" in A else {}),
                            **given})
