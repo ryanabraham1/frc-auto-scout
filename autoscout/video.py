@@ -288,7 +288,7 @@ class Video:
         decoding, so it is done only for the frames `clean` picks, by their number since t0; the others come twice as
         they are. The same picture twice for a video that is not woven."""
         t1 = min(t1, self.duration)
-        first = int(round(t0 * self.fps))
+        first = max(0, int(round(t0 * self.fps)))
         for idx, frame, fixed in self._both(first, lambda i: i >= first and (i - first) % step == 0, lambda i: clean(i - first)):
             if idx / self.fps > t1:
                 break
@@ -331,7 +331,7 @@ class Video:
     def iter_frames(self, t0: float = 0.0, t1: float | None = None, step: int = 1) -> Iterator[tuple[float, np.ndarray]]:
         """Yield (time_s, frame) for every `step`-th frame between t0 and t1 (decodes sequentially)."""
         t1 = self.duration if t1 is None else min(t1, self.duration)
-        first = int(round(t0 * self.fps))
+        first = max(0, int(round(t0 * self.fps)))
         for idx, frame in self._sequence(first, lambda i: (i - first) % step == 0, None, sparse=step >= SPARSE):
             if idx / self.fps > t1:
                 break

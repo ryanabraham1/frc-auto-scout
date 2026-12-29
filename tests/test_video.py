@@ -183,3 +183,9 @@ def test_download_tries_signed_out_last(tmp_path, monkeypatch):
     assert module.download("video", tmp_path).name == "video.mp4"
     assert len(calls) == 5 and "firefox:C:/Profile With Spaces" not in calls[-1]
     assert calls[-1][-1].endswith("v=video")
+
+
+def test_a_start_before_the_video_does_not_shift_its_clock(video):
+    early, whole = list(video.iter_frames(-0.4, 0.5)), list(video.iter_frames(0, 0.5))
+    assert [t for t, _ in early] == [t for t, _ in whole]
+    assert all(np.array_equal(a, b) for (_, a), (_, b) in zip(early, whole))
