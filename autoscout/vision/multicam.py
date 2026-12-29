@@ -296,8 +296,18 @@ def closeup_sightings(views: list[View], dets: dict[str, list[Det]], wide: list[
     return out
 
 
-def detect_panes(detector, panes: list, sizes=SIZES, conf: float = CONF) -> list[list[Det]]:
-    """Robots in each close-up panel (panel pixels), from every size the panel is looked at."""
+def detect_panes(detector, panes: list, sizes=SIZES, conf: float = CONF, by_shape: bool = False) -> list[list[Det]]:
+    """Robots in each close-up panel (panel pixels), from every size the panel is looked at.
+
+    by_shape: panels of different shapes go in separately. Together, each is padded to a full square first (two views
+    ten pixels apart in width: 640 x 640 for a picture of 640 x 256), and most of the work goes into the padding."""
+    if by_shape and len(shapes := list(dict.fromkeys(p.shape for p in panes))) > 1:
+        out: list = [None] * len(panes)
+        for shape in shapes:
+            at = [i for i, p in enumerate(panes) if p.shape == shape]
+            for i, found in zip(at, detect_panes(detector, [panes[i] for i in at], sizes, conf)):
+                out[i] = found
+        return out
     per_size = [detector(panes, conf=conf, imgsz=size) for size in sizes]
     return [nms_merge([d for found in per_size for d in found[i]]) for i in range(len(panes))]
 
@@ -364,6 +374,7 @@ class Closeups:
         # an engine's size is fixed
         self.sizes = (None,) if str(self.detector.weights).endswith(".engine") else SIZES
         self.wide_centre = wide_centre
+        self.by_shape = False  # see detect_panes: 2025 matches are looked at as they always were
         # a HUB's lit top or a banner that passes for a robot sits still all match
         self.static = {v.name: StaticSuppressor(expected_frames=expected_frames) for v in views}
         self.dets: dict[str, list[Det]] = {}
@@ -401,7 +412,7 @@ class Closeups:
                     x, y, w, h = v.rect
                     panes.append(np.ascontiguousarray(frame[y: y + h, x: x + w]))
                     live.append((k, v))
-        found = detect_panes(self.detector, panes, self.sizes) if panes else []
+        found = detect_panes(self.detector, panes, self.sizes, by_shape=self.by_shape) if panes else []
         seen = [{} for _ in frames]
         for (k, v), pane, dets in zip(live, panes, found):
             ghosts = v.ghosts if v.ghosts is not None else self.own_ghosts.get(v.name) or ()
@@ -454,4 +465,5 @@ def match_closeups(event_key: str, rects: dict | None, frame_size, samples, dete
     wide = camera3d.load_event_camera(event_key)
     out = Closeups(views, detector, None if wide is None else wide.centre, expected_frames, [f for _, f in samples], maps)
     out.aims = aims
+    out.by_shape = year > 2025
     return out

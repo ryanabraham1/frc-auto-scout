@@ -357,3 +357,20 @@ def test_wide_shot_moved_mid_match_is_followed():
     name = next(iter(cal.points))
     assert np.allclose(np.subtract(got.points[name], cal.points[name]), (14, -9), atol=1.5)
     assert watch.check(25.0, moved) is None  # and it stays there
+
+
+def test_panels_of_two_shapes_are_looked_at_apart_and_come_back_in_order():
+    calls = []
+
+    def detector(panes, conf, imgsz):
+        calls.append((imgsz, [p.shape for p in panes]))
+        return [[Det(float(p[0, 0, 0]), 0.0, float(p[0, 0, 0]) + 20, 30.0, 0.5, "red")] for p in panes]
+
+    panes = [np.full((30, 94 if i % 2 == 0 else 93, 3), i, np.uint8) for i in range(6)]
+    together = mc.detect_panes(detector, panes)
+    assert [len(shapes) for _, shapes in calls] == [6, 6]
+    calls.clear()
+    apart = mc.detect_panes(detector, panes, by_shape=True)
+    assert [[d.x0 for d in found] for found in apart] == [[d.x0 for d in found] for found in together] == [[float(i)] for i in range(6)]
+    assert [(size, len(shapes), len(set(shapes))) for size, shapes in calls] == [(320, 3, 1), (640, 3, 1)] * 2
+    assert mc.detect_panes(detector, [], by_shape=True) == []
