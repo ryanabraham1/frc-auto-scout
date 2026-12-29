@@ -852,12 +852,13 @@ def reanalyze(match_key: str, tba: TBA | None = None, save: bool = True) -> dict
     base = Cal.load(m.event_key)
     if _stale_calibration(c, base):
         # the event was re-calibrated since this match was processed: re-map its positions from the boxes
-        tracks = remap_tracks(tracks, base)
+        tracks = remap_tracks(tracks, base, cal)
         cal = base
         old["calibration"] = {"view": list(cal.view), "points": {k: list(map(float, v)) for k, v in cal.points.items()}}
         old.update(_track_fields(tracks))  # saved with the calibration they now match
         if isinstance(old.get("tracker"), dict):
             old["tracker"]["foot_depth"] = 0.0  # re-mapped from the boxes' bottom edges
+        old["remapped"] = True
     # positions saved under another FOOT_DEPTH (vision/tracker.py), or re-mapped from boxes above (depth 0)
     from .vision import tracker as _trk
     tracks = _trk.at_event_depth(tracks, m.event_key, float((old.get("tracker") or {}).get("foot_depth", 0.0)))
@@ -899,7 +900,16 @@ def reanalyze(match_key: str, tba: TBA | None = None, save: bool = True) -> dict
     tp = RESULTS_DIR / f"{match_key}_tracklets.json"
     if read_spans is None and tp.exists():  # saved before read spans were kept: rebuild them from the tracklets
         read_spans = saved_read_spans(json.loads(tp.read_text()))
-    solved = _solve_identity(ctx, evidence, m, clock, ov, read_spans)
+    if old.get("remapped") and old.get("identity_timeline") and not _renamed(old, ov):
+        # A new floor map moves the robots; it does not change who they are. The tracker labelled these
+        # tracks under the old map, and re-timing its name swaps on moved positions only made new ones.
+        solved = evidence
+        solved.notes = list(old.get("identity_notes", []))
+        ctx.identity.update(old["identity"])
+        ctx.identity_conf.update(old["identity_conf"])
+        ctx.identity_tl.update({k: [tuple(x) for x in v] for k, v in old["identity_timeline"].items()})
+    else:
+        solved = _solve_identity(ctx, evidence, m, clock, ov, read_spans)
     old["fused_sightings"] = fuse_closeups(ctx, m.event_key)
     old["fused_rows"] = getattr(ctx, "fused_rows", [])
     if faced := match_headings(match_key, m.event_key, tracks, ctx.identity, clock):
@@ -919,6 +929,11 @@ def reanalyze(match_key: str, tba: TBA | None = None, save: bool = True) -> dict
     if save:
         path.write_text(json.dumps(old, default=_json_default))
     return old
+
+
+def _renamed(old: dict, ov: dict) -> bool:
+    """Does a manual name disagree with the names this result was saved with?"""
+    return any(old["identity"].get(k) != v for k, v in ov.items())
 
 
 def relabel(match_key: str, tba: TBA | None = None) -> dict:
@@ -946,6 +961,7 @@ def relabel(match_key: str, tba: TBA | None = None) -> dict:
     old["identity_scores"] = {f"{s.key}:{old[s.alliance][s.index]}": TRACKER_EVIDENCE for s in tracker.all_slots()}
     old["identity_timed"] = []
     old["tracker"], old["read_spans"] = tracker.stats, tracker.read_spans
+    old.pop("identity_timeline", None)  # named afresh: reanalyze solves it again, re-mapped or not
     path.write_text(json.dumps(old, default=_json_default))
     tp.write_text(json.dumps(tracker.to_dict()))
     return reanalyze(match_key, tba)
@@ -966,6 +982,7 @@ def repair_identity(match_key: str) -> list:
         old.update(_track_fields({s.key: s.track for s in tracker.all_slots()}))
         old.setdefault("tracker", {})["anchor_repairs"] = tracker.stats.get("anchor_repairs", 0)
         old["read_spans"] = tracker.read_spans
+        old.pop("identity_timeline", None)  # solved again by reanalyze
         path.write_text(json.dumps(old, default=_json_default))
         tp.write_text(json.dumps(tracker.to_dict()))
     return changed
@@ -1002,27 +1019,33 @@ def _stale_calibration(saved: dict, base: Calibration | None) -> bool:
     return pts != base.points and (src is None or {k: tuple(v) for k, v in src.items()} != base.points)
 
 
-def remap_tracks(tracks: dict, cal: Calibration) -> dict:
+def remap_tracks(tracks: dict, cal: Calibration, old: Calibration | None = None) -> dict:
     """Field positions of saved tracks under another calibration: observed rows from their boxes' ground
-    points; coasting rows move with the observed row before them (or after, at the start)."""
+    points. A row between sightings has no box. With the map the tracks were made with (`old`) it goes back
+    to its pixel through that map and out through the new one, corrected by what the sightings on either
+    side still differ by; without it, it moves as the sighting before it did (or the one after, at the
+    start). Two maps can differ by metres at one end of a gap and not at the other: moved that way, a robot
+    out of sight at its REEF branch once landed 2 m from it."""
     out = {}
     for k, tr in tracks.items():
-        rows, shift = [], None
         obs = [i for i, r in enumerate(tr) if r[3] and r[4] is not None]
-        new = {}
-        if obs:
-            for i, p in zip(obs, cal.to_field(whole_feet([tr[i][4] for i in obs], cal))):
-                new[i] = (float(p[0]), float(p[1]))
-        first = obs[0] if obs else None
-        for i, r in enumerate(tr):
-            if i in new:
-                shift = (new[i][0] - r[1], new[i][1] - r[2])
-                rows.append((r[0], new[i][0], new[i][1], r[3], r[4]))
-            else:
-                d = shift if shift is not None else ((new[first][0] - tr[first][1], new[first][1] - tr[first][2])
-                                                    if first is not None else (0.0, 0.0))
-                rows.append((r[0], r[1] + d[0], r[2] + d[1], r[3], r[4]))
-        out[k] = rows
+        if not obs:
+            out[k] = list(tr)
+            continue
+        was = np.array([r[1:3] for r in tr], float)
+        seen = np.asarray(cal.to_field(whole_feet([tr[i][4] for i in obs], cal)), float)
+        base = was if old is None else np.asarray(cal.to_field(old.to_image(was)), float)
+        far = ~np.isfinite(base).all(axis=1) | (np.hypot(*(base - was).T) > 5.0)  # a map says nothing out there
+        base[far] = was[far]
+        off = seen - base[obs]
+        n = np.arange(len(tr))
+        if old is None:
+            shift = off[np.maximum(np.searchsorted(obs, n, side="right") - 1, 0)]
+        else:
+            shift = np.stack([np.interp(n, obs, off[:, d]) for d in (0, 1)], axis=1)
+        new = base + shift
+        new[obs] = seen
+        out[k] = [(r[0], float(p[0]), float(p[1]), r[3], r[4]) for r, p in zip(tr, new)]
     return out
 
 

@@ -7,6 +7,9 @@ At the REEF, the BARGE, a HUB or behind a referee the detector loses robots a pe
         picture inside the box still looks like the robot did before or after (tile by tile, `still_seen`).
         Where it does not, the box is painted out: neither a robot nor background. Frames with a filled
         box are the hard ones the detector missed; as many ordinary frames of the same match go with them.
+        A match has three robots a side. A frame is used only if exactly three of each are accounted for
+        (labelled or painted out): with fewer, a robot stands there unlabelled and would be taught as
+        background; with more, one of them is a person or a sign.
         Every written frame also gets a copy with things pasted over some of its robots (`cover`).
   sim   simulated matches that come with truth.json (boxes, visible share per robot) and their video.
 
@@ -15,6 +18,7 @@ usage: python scripts/build_robot_dataset_hidden.py real [--per-event 14] [--sto
 """
 import argparse
 import json
+import pickle
 import random
 from pathlib import Path
 
@@ -23,6 +27,7 @@ import numpy as np
 
 from autoscout import config, games
 from autoscout.field import Calibration
+from autoscout.pipeline import _stale_calibration
 from autoscout.train.pseudo_label import link, on_field, is_person, one_label_per_robot, paint_out
 from autoscout.train.sam_label import write_label
 from autoscout.train.train_robots import held_out
@@ -158,8 +163,10 @@ def real(a):
             if [v.width, v.height] != list(c.get("frame_size") or (1920, 1080)):
                 print(key, "skipped: the video is not the size its result was made from", flush=True)
                 continue
-            cal = Calibration(event_key=ev, year=r["year"], view=tuple(c["view"]),
-                              points={k: tuple(q) for k, q in c["points"].items()})
+            cal, base = Calibration(event_key=ev, year=r["year"], view=tuple(c["view"]),
+                                    points={k: tuple(q) for k, q in c["points"].items()}), Calibration.load(ev)
+            if base is not None and _stale_calibration(c, base):  # the event's map was redone since
+                cal = base
             x, y, w, h = cal.view
             t0, t1 = clk["auto_end_vt"] - clk["auto_len"], min(clk["teleop_end_vt"], v.duration)
             step = max(1, round(v.fps / HZ))
@@ -171,10 +178,13 @@ def real(a):
                     raw.append(ds)
                     dets.append([d for d in ds if d.conf >= 0.25])
 
-            batch = []
+            batch, cache = [], out / "detections" / f"{key}.pkl"
+            kept = pickle.loads(cache.read_bytes()) if cache.exists() else None
             for _t, f in v.iter_frames(t0, t1, step=step):
                 f = np.ascontiguousarray(f[y: y + h, x: x + w])
                 frames.append(cv2.imencode(".jpg", f, [cv2.IMWRITE_JPEG_QUALITY, 96])[1])  # memory
+                if kept is not None:
+                    continue
                 batch.append(f)
                 if len(batch) == 8:
                     flush(batch)
@@ -182,6 +192,11 @@ def real(a):
             if batch:
                 flush(batch)
             v.close()
+            if kept is not None:
+                dets, raw, people = kept
+            else:
+                cache.parent.mkdir(exist_ok=True)
+                cache.write_bytes(pickle.dumps((dets, raw, people)))
             pic = lambda k: cv2.imdecode(frames[k], 1)
             trs = tracks_of(dets, people, cal, games.get(r["year"]).field, (x, y))
             hard, lost = {}, {}
@@ -190,8 +205,13 @@ def real(a):
                     now = pic(k)
                     s = max(still_seen(cut(now, boxes[k]), cut(pic(e), boxes[e])) for e in (p, q))
                     (hard if s >= SEEN else lost).setdefault(k, []).append(i)
+            # robots accounted for on each side: labelled, or known to be there and painted out
+            count = lambda k: tuple(len(one_label_per_robot([(al, *b[k]) for al, b, _l in trs if k in b and al == side]))  # noqa: E731
+                                    for side in ("red", "blue"))
+            six = {k for k in range(len(frames)) if count(k) == (3, 3)}
+            hard = {k: i for k, i in hard.items() if k in six}
             pick = sorted(hard, key=lambda k: (k * 7919) % 10007)[: a.per_match]
-            easy = [k for k in range(len(frames)) if k not in hard and k not in lost]
+            easy = [k for k in six if k not in hard and k not in lost]
             pick += rng.sample(easy, min(len(easy), max(a.per_match // 3, len(pick))))
             m = 0
             for k in sorted(set(pick)):
@@ -204,7 +224,7 @@ def real(a):
                 g = cover(f, labels, rng)
                 if g is not None:
                     write_label(g, labels, f"{key}_{k:05d}_cov", out)
-            done[key] = dict(hard=len(hard), unsure=len(lost), written=m)
+            done[key] = dict(frames=len(frames), six=len(six), hard=len(hard), unsure=len(lost), written=m)
             done_file.write_text(json.dumps(done, indent=1))
             print(key, done[key], flush=True)
 

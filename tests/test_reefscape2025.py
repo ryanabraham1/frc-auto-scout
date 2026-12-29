@@ -154,6 +154,30 @@ def test_tracks_are_remapped_when_the_event_is_recalibrated():
     assert abs(out[1][1] - (0.5 + p[0])) < 1e-6  # a coasting row moves with the sighting before it
 
 
+def test_an_unseen_stretch_is_remapped_through_both_maps():
+    """Two maps that agree at one end of a gap and differ by metres at the other: a robot out of sight goes
+    where its own pixel says, not where the last sighting's shift would throw it."""
+    from types import SimpleNamespace
+
+    from autoscout.pipeline import remap_tracks
+
+    bend = lambda p, k: np.asarray(p, float) / 100 + k * (np.asarray(p, float)[:, :1] / 1000) ** 2
+    cal = SimpleNamespace(view=(0, 0, 1280, 720), to_field=lambda p: bend(p, 0.0), px_per_meter_at=lambda p: [100.0] * len(p))
+    old = SimpleNamespace(to_field=lambda p: bend(p, 3.0))
+    px_of = {}
+    old.to_image = lambda pts: np.array([px_of[round(float(p[0]), 6)] for p in pts], float)
+    px = [(500 + 25 * i, 440) for i in range(11)]  # drives across the picture, hidden on the way
+    box = lambda p: [p[0] - 30, p[1] - 60, p[0] + 30, p[1]]
+    px_of.update({round(float(old.to_field([p])[0][0]), 6): p for p in px})
+    tr = [(i * .1, *map(float, old.to_field([p])[0]), i in (0, 10), box(p) if i in (0, 10) else None)
+          for i, p in enumerate(px)]
+    out = remap_tracks({"blue0": tr}, cal, old)["blue0"]
+    want = cal.to_field(px)
+    assert max(np.hypot(r[1] - w[0], r[2] - w[1]) for r, w in zip(out, want)) < 0.05
+    held = remap_tracks({"blue0": tr}, cal)["blue0"]  # without the old map: moved as the sighting before it was
+    assert max(np.hypot(r[1] - w[0], r[2] - w[1]) for r, w in zip(held, want)) > 1.0
+
+
 def test_closeup_reads_fill_missing_reef_dwell_without_extrapolating():
     from types import SimpleNamespace
     from autoscout.games.base import MatchContext
@@ -229,7 +253,11 @@ def test_closeup_fit_uses_the_corrected_wide_calibration(tmp_path, monkeypatch):
         return {}
     monkeypatch.setattr(fusion, 'calibrate_views', fit)
     pipeline.calibrate_closeups('2025casj')
-    assert np.allclose(seen[0]['raw_tracks']['blue0'][0][1:3], cal.to_field([(530, 460)])[0])
+    from autoscout.vision.tracker import at_event_depth
+
+    spot = cal.to_field([(530, 460)])[0]  # and at the depth the tracker places robots at this event
+    want = at_event_depth({'blue0': [(0, *spot, True, None)]}, '2025casj', 0.0)['blue0'][0][1:3]
+    assert np.allclose(seen[0]['raw_tracks']['blue0'][0][1:3], want)
     assert json.loads(path.read_text()) == saved
 
 
