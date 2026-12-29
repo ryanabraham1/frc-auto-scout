@@ -17,8 +17,10 @@ side by side.
 """
 from __future__ import annotations
 
+import math
+
 import numpy as np
-from scipy.optimize import linear_sum_assignment
+from scipy.spatial import cKDTree
 
 from .. import config
 
@@ -34,7 +36,8 @@ STILL = 0.10  # m between two looks: the same ball lying still
 FASTEST = 3.0  # m/s a ball is followed at on the carpet
 LOST = 3  # looks a ball may go unseen in the open before it counts as gone
 HIDDEN = 40  # and behind a robot
-BLOCK = (72 * 0.0254, 206 * 0.0254, 12, 30)  # the FUEL the match starts with in the middle: m along and across, rows
+BLOCK = (12, 30)  # the FUEL the match starts with in the middle: rows along and across
+BLOCK_SIZES = ((12 * 0.152, 30 * 0.151), (72 * 0.0254, 206 * 0.0254))  # m: pushed together, or filling the manual's box
 PITCH = 0.155  # m between FUEL filled into yellow carpet
 ALONE = 0.12  # m, no place is filled this close to a ball
 CELL = 0.25  # m, the grid that says which parts of the carpet the camera sees
@@ -138,25 +141,26 @@ def ball_yellow(img: np.ndarray) -> np.ndarray:
     """1 where a picture has the colour of FUEL, else 0."""
     import cv2
 
-    hue, sat, _ = cv2.split(cv2.cvtColor(img, cv2.COLOR_BGR2HSV))
     b, g, r = cv2.split(img)
-    return ((cv2.subtract(cv2.min(g, r), b) > 28) & (hue >= 17) & (hue <= 42) & (sat >= 70)).astype(np.uint8)
+    strong = cv2.compare(cv2.subtract(cv2.min(g, r), b), 28, cv2.CMP_GT)
+    return cv2.bitwise_and(strong, cv2.inRange(cv2.cvtColor(img, cv2.COLOR_BGR2HSV), (17, 70, 0), (42, 255, 255))) & 1
 
 
-def block() -> np.ndarray:
+def block(size=BLOCK_SIZES[0]) -> np.ndarray:
     """Where the FUEL lies in the block in the middle of the field before the match."""
-    along, across, n, m = BLOCK
+    (along, across), (n, m) = size, BLOCK
     x, y = np.meshgrid((np.arange(n) + 0.5) * along / n - along / 2, (np.arange(m) + 0.5) * across / m - across / 2)
     return np.c_[x.ravel(), y.ravel()] + np.array(FIELD) / 2
 
 
 class Places:
-    """Places FUEL can lie, each with where it shows in the picture: the block's first, then all over the carpet."""
+    """Places FUEL can lie, each with where it shows in the picture: the block's (in each size) first, then all over
+    the carpet."""
 
     def __init__(self, cam):
         n, m = int(FIELD[0] / PITCH), int(FIELD[1] / (PITCH * 0.866))
         i, j = np.meshgrid(np.arange(n), np.arange(m))
-        self.xy = np.r_[block(), np.c_[((i + 0.5 * (j % 2)) * PITCH + 0.1).ravel(), (j * PITCH * 0.866 + 0.1).ravel()]]
+        self.xy = np.r_[tuple(block(b) for b in BLOCK_SIZES) + (np.c_[((i + 0.5 * (j % 2)) * PITCH + 0.1).ravel(), (j * PITCH * 0.866 + 0.1).ravel()],)]
         at = np.c_[self.xy, np.full(len(self.xy), R)]
         self.size = cam.size[0]
         self.px, self.wide = cam.project(at), ball_width(cam, self.xy)
@@ -255,13 +259,15 @@ def link(times: np.ndarray, spots: list[np.ndarray], covered) -> list[list[tuple
                 if not len(i) or not len(j):
                     break
                 go = at[i] if step == 0 else np.array([np.add(live[q]["xy"], np.multiply(live[q]["v"], dt * (1 + live[q]["miss"]))) for q in i])
-                d = np.hypot(*(go[:, None] - now[None, j, :2]).transpose(2, 0, 1))
                 reach = np.full(len(i), STILL) if step == 0 else np.array([
                     0.0 if live[q]["hid"] > LOST else min(FASTEST * dt * (1 + 0.5 * live[q]["miss"]), 0.25 + 0.9 * np.hypot(*live[q]["v"]) * dt + 0.15 * (len(live[q]["p"]) < 3)) for q in i])
-                a, b = linear_sum_assignment(np.where(d < reach[:, None], d, 1e3))
-                for q, r in zip(a, b):
-                    if d[q, r] >= reach[q]:
+                near = cKDTree(go).sparse_distance_matrix(cKDTree(now[j, :2]), float(reach.max()) + 1e-6, output_type="ndarray")
+                near = near[near["v"] < reach[near["i"]]]
+                used = np.zeros((2, max(len(i), len(j))), bool)
+                for _, q, r in sorted(zip(near["v"].tolist(), near["i"].tolist(), near["j"].tolist())):  # the closest first
+                    if used[0, q] or used[1, r]:
                         continue
+                    used[0, q] = used[1, r] = True
                     ball, spot = live[i[q]], now[j[r], :2]
                     gap = dt * (1 + ball["miss"])
                     v = (spot - ball["xy"]) / gap
@@ -286,16 +292,16 @@ def link(times: np.ndarray, spots: list[np.ndarray], covered) -> list[list[tuple
 
 def _tidy(p: list[tuple[int, float, float]], near: float = 0.06) -> list[tuple[int, float, float]]:
     """A ball's way with as few points as say the same: lying still it has one, rolling one a look."""
-    k, xy = np.array([q[0] for q in p]), np.array([q[1:] for q in p])
     out, i = [], 0
-    while i < len(k):
-        j, mid = i + 1, xy[i]
-        while j < len(k) and np.hypot(*(xy[j] - mid)) < near:
-            j += 1
-            mid = np.median(xy[i:j], 0)
-        out.append((int(k[i]), *map(float, mid)))
+    while i < len(p):
+        _, sx, sy = p[i]
+        j = i + 1
+        while j < len(p) and math.hypot(p[j][1] - sx / (j - i), p[j][2] - sy / (j - i)) < near:
+            sx, sy, j = sx + p[j][1], sy + p[j][2], j + 1
+        x, y = sx / (j - i), sy / (j - i)
+        out.append((p[i][0], x, y))
         if j - i > 1:
-            out.append((int(k[j - 1]), *map(float, mid)))
+            out.append((p[j - 1][0], x, y))
         i = j
     return out
 
@@ -353,7 +359,7 @@ def _block_ends(full: np.ndarray, hidden, foot, first: int, near: np.ndarray) ->
             break
         know = ~blind[near]
         share = (gone[near] & know).sum(1) / np.maximum(know.sum(1), 1)
-        end[(end == n) & blind & ((share > 0.5) | on)] = k
+        end[(end == n) & blind & ((share > 0.5) | on | (gone[~blind].mean() > 0.8))] = k
         if k - first > 40 * HZ and (end == n).mean() < 0.02:
             end[end == n] = k
     return end
@@ -361,8 +367,6 @@ def _block_ends(full: np.ndarray, hidden, foot, first: int, near: np.ndarray) ->
 
 def _fill(full: np.ndarray, xy: np.ndarray, hidden, taken) -> list[tuple[int, int, int]]:
     """FUEL in yellow carpet no ball was marked on: (place, first look, last look). taken(k): the balls there are."""
-    from scipy.spatial import cKDTree
-
     n, m = full.shape
     tree, out = cKDTree(xy), []
     around = tree.query_ball_point(xy, 2.2 * PITCH)
@@ -405,12 +409,15 @@ def track(table: dict, cam, start: float, view=None) -> dict | None:
     if "full" in table:
         places = Places(cam)
         full = np.unpackbits(table["full"], axis=1)[:, : len(places.xy)].astype(bool)
-        nb = BLOCK[2] * BLOCK[3]
+        nb = len(block())
+        early = slice(0, max(int(np.searchsorted(t, start)), 1))
+        size = int(np.argmax([full[early, i * nb: (i + 1) * nb].mean() for i in range(len(BLOCK_SIZES))]))
+        mine, nb = slice(size * nb, (size + 1) * nb), nb * len(BLOCK_SIZES)
         behind = lambda q: lambda k: _inside(q, boxes[k]) | _inside(q, people[k])  # noqa: E731
-        mid = block()
+        mid = places.xy[mine]
         near = np.argsort(np.hypot(*(mid[:, None] - mid[None]).transpose(2, 0, 1)), 1)[:, 1:9]
-        px = places.px[:nb]
-        ends = _block_ends(full[:, :nb], behind(px), lambda k: _inside(px, boxes[k], 0.08, 0.55), int(np.searchsorted(t, start)), near)
+        px = places.px[mine]
+        ends = _block_ends(full[:, mine], behind(px), lambda k: _inside(px, boxes[k], 0.08, 0.55), int(np.searchsorted(t, start)), near)
     if ends is not None:
         still += [(0, int(e) - 1, *p) for e, p in zip(ends, mid) if e > 0]
         for k in range(min(int(ends.max()), len(t))):  # what was marked there is the block itself

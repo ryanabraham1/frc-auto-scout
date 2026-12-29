@@ -61,3 +61,31 @@ def test_a_ball_behind_a_robot_is_the_same_ball_when_it_shows_again(cam):
     hid = ff.track(table(cam, looks, [np.zeros((0, 4))] * 10 + [robot] * 12 + [np.zeros((0, 4))] * 10), cam, 100.0)
     bare = ff.track(table(cam, looks), cam, 100.0)
     assert len(hid["balls"]) == 1 and len(bare["balls"]) == 2
+
+
+def test_the_starting_block_goes_ball_by_ball_and_stays_behind_people():
+    n = len(ff.block())
+    near = np.argsort(np.hypot(*(ff.block()[:, None] - ff.block()[None]).transpose(2, 0, 1)), 1)[:, 1:9]
+    full = np.ones((40, n), bool)
+    x = ff.block()[:, 0] - ff.FIELD[0] / 2
+    full[20:, x < 0] = False                       # a robot pushes one half away at look 20
+    person = np.arange(n) % 30 == 0                # one row nobody ever sees
+    full[:, person] = False
+    ends = ff._block_ends(full, lambda k: person, lambda k: np.zeros(n, bool), 10, near)
+    assert set(ends[(x < -0.2) & ~person]) == {21} and set(ends[(x > 0.2) & ~person]) == {40}
+    assert (ends[(x < -0.2) & person] < 25).all() and (ends[(x > 0.2) & person] == 40).all()
+    assert ff._block_ends(np.zeros((40, n), bool), lambda k: person, lambda k: np.zeros(n, bool), 10, near) is None
+
+
+def test_yellow_carpet_is_filled_but_not_where_a_ball_is_or_for_one_ball():
+    i, j = np.meshgrid(np.arange(20), np.arange(20))
+    xy = np.c_[i.ravel(), j.ravel()] * ff.PITCH
+    heap = (xy < 1).all(1)
+    full = np.zeros((30, len(xy)), bool)
+    full[5:20, heap] = True
+    full[:, len(xy) - 1] = True                    # a lone yellow place
+    ball = xy[heap][:1]
+    got = ff._fill(full, xy, lambda k: np.zeros(len(xy), bool), lambda k: ball)
+    where = {g[0] for g in got}
+    assert len(xy) - 1 not in where and np.flatnonzero(heap)[0] not in where
+    assert len(where) >= heap.sum() - 3 and {g[1:] for g in got} == {(5, 19)}
