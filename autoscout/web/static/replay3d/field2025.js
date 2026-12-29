@@ -6,6 +6,7 @@ import * as THREE from "./three.js";
 import * as LK from "./look.js";
 import { peopleGeometry } from "./people.js";
 import { mergeByMaterial, COLORS, CARPET } from "./field.js";
+import { addField } from "./models.js";
 
 const IN = 0.0254;
 export const L25 = 17.548, W25 = 8.052;
@@ -42,7 +43,7 @@ export function makeGeo2025() {
 }
 
 export function buildField2025(geo, { small = false } = {}) {
-  const root = new THREE.Group(), refs = { dsSign: { red: {}, blue: {} }, dsSignAspect: 0.41 / 0.19 }, contacts = [], people = [];
+  const root = new THREE.Group(), refs = { dsSign: { red: {}, blue: {} }, dsSignAspect: 0.41 / 0.19 }, contacts = [], people = [], shapes = new THREE.Group();
   const Std = (o) => new THREE.MeshStandardMaterial({ vertexColors: true, ...o });
   const MT = new THREE.MeshLambertMaterial({ map: LK.atlasTexture(), vertexColors: true }), GL = Std({ roughness: 0.55, metalness: 0 }), ME = Std({ roughness: 0.32, metalness: 0.72 });
   const clear = LK.clearMaterial(), net = new THREE.MeshBasicMaterial({ map: LK.netTexture(), transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true });
@@ -50,8 +51,12 @@ export function buildField2025(geo, { small = false } = {}) {
   const M = { alu: sf(ME, 0xd2d4d8), steel: sf(ME, 0x94979c), dark: sf(MT, 0x33353b), black: sf(MT, 0x1f2024), white: sf(MT, 0xefefeb), grey: sf(GL, 0x6c7178), branch: sf(GL, 0x9b6fc4),
     red: sf(GL, COLORS.red), blue: sf(GL, COLORS.blue), lineRed: sf(MT, 0xc4262e), lineBlue: sf(MT, 0x2359c8), art: sf(MT, 0xffffff) };
   const line = { red: M.lineRed, blue: M.lineBlue };
+  // drawn beside the CAD too (the rest is what the model replaces, useCad): prints, tape and tags, signs, nets, cages
+  const keeps = new Set([M.art, M.white, M.lineRed, M.lineBlue]);
+  let keep = false;
   const add = (g, s, x = 0, y = 0, z = 0) => {
     let mat = s;
+    const parent = keep || keeps.has(s) || s.isMeshBasicMaterial ? root : shapes;
     if (s.m) {
       mat = s.m;
       const n = g.attributes.position.count, c = new Float32Array(n * 3), uv = g.attributes.uv;
@@ -61,7 +66,7 @@ export function buildField2025(geo, { small = false } = {}) {
     const o = new THREE.Mesh(g, mat);
     o.position.set(x, y, z);
     o.castShadow = o.receiveShadow = !mat.transparent;
-    root.add(o);
+    parent.add(o);
     return o;
   };
   const box = (x, y, z, dx, dy, dz, s, yaw = 0) => { const o = add(new THREE.BoxGeometry(dx, dy, dz), s, x, y, z); o.rotation.z = yaw; return o; };
@@ -77,7 +82,7 @@ export function buildField2025(geo, { small = false } = {}) {
     o.up.set(0, 0, 1); o.lookAt(x + nx, y + ny, z);
     return o;
   };
-  const tape = (p, q, w, s, z = 0.003) => { const o = add(new THREE.PlaneGeometry(Math.hypot(q[0] - p[0], q[1] - p[1]), w), s, (p[0] + q[0]) / 2, (p[1] + q[1]) / 2, z); o.rotation.z = Math.atan2(q[1] - p[1], q[0] - p[0]); };
+  const tape = (p, q, w, s, z = 0.003) => { keep = true; const o = add(new THREE.PlaneGeometry(Math.hypot(q[0] - p[0], q[1] - p[1]), w), s, (p[0] + q[0]) / 2, (p[1] + q[1]) / 2, z); keep = false; o.rotation.z = Math.atan2(q[1] - p[1], q[0] - p[0]); };
   const tag = (id, x, y, z, yaw) => {
     const nx = Math.cos(yaw), ny = Math.sin(yaw);
     panel(10.5 * IN, 10.5 * IN, M.white, x + nx * 0.006, y + ny * 0.006, z, nx, ny);
@@ -127,10 +132,12 @@ export function buildField2025(geo, { small = false } = {}) {
       box(wx - o * 0.2, y, 0.92, 0.31, 1.75, 0.025, M.alu);
       for (const s of [-1, 1]) box(wx - o * 0.03, y + (s * w) / 2, 0.99, 0.06, 0.05, 1.984, M.alu);
       const mat = new THREE.MeshBasicMaterial({ color: 0x111111 }), sy = y + o * 0.5;
+      keep = true;
       box(wx - o * 0.045, sy, 1.835, 0.05, 0.41, 0.19, M.black);
       panel(0.39, 0.175, mat, wx - o * 0.012, sy, 1.835, o, 0);
       refs.dsSign[al][n] = mat;
       if (n === 2) { box(wx - o * 0.045, y - o * 0.5, 1.835, 0.05, 0.41, 0.19, M.black); panel(0.39, 0.175, timerMat, wx - o * 0.012, y - o * 0.5, 1.835, o, 0); }
+      keep = false;
       for (const s of [-1, 1]) {
         const u = -0.74 + 0.03 * ((n + (s > 0)) % 3), x = wx + o * u, v = y + s * (0.46 + 0.05 * ((n * 2 + (s > 0)) % 3));
         people.push({ x, y: v, yaw: dir(0), alliance: al, team: n + (al === "red" ? 3 : 0), pose: (n + (s > 0)) % 3 ? "pad" : "sticks", reach: 0.36 });
@@ -190,12 +197,14 @@ export function buildField2025(geo, { small = false } = {}) {
     for (const y of [y0, y1]) { sheet(NET_W, H, qx, y, NET_Z + H / 2, [Math.PI / 2, 0, 0]); for (const z of [NET_Z, NET_Z + H]) pole([x0, y, z], [x1, y, z], 0.016, M[al]); for (const x of [x0, x1]) pole([x, y, NET_Z - 0.1], [x, y, NET_Z + H], 0.016, M.alu); }
     const d = 23 * IN, z0 = al === "blue" ? W / 2 : 0.02, z1 = al === "blue" ? W - 0.02 : W / 2;
     for (const [p, q] of [[[L / 2 - d, z0], [L / 2 - d, z1]], [[L / 2 + d, z0], [L / 2 + d, z1]], [[L / 2 - d, z0 + 0.03], [L / 2 + d, z0 + 0.03]], [[L / 2 - d, z1 - 0.03], [L / 2 + d, z1 - 0.03]]]) tape(p, q, 2 * IN, line[al], 0.005);
+    keep = true;
     for (const n of [1, 2, 3]) {
       const [gx, gy] = cageAt(al, n), b = 0.42, h = 24 * IN, q = 3.4 * IN;
       for (const sx of [-1, 1]) for (const sy of [-1, 1]) pole([gx + sx * q, gy + sy * q, b], [gx + sx * q, gy + sy * q, b + h], 0.014, M[al], 6);
       for (const z of [b, b + h]) box(gx, gy, z, 2 * q + 0.03, 2 * q + 0.03, 0.025, M[al]);
       pole([gx, gy, b + h], [gx, gy, 62 * IN], 0.006, M.black, 5);
     }
+    keep = false;
     for (const s of [-1, 1]) tag(s < 0 ? (al === "blue" ? 14 : 15) : al === "blue" ? 4 : 5, L / 2 + s * 0.46, cageAt(al, 2)[1], 1.88, s < 0 ? Math.PI : 0);
   }
   // ---- the BARGE's truss: two beams on three pairs of legs
@@ -209,8 +218,8 @@ export function buildField2025(geo, { small = false } = {}) {
     for (let k = 0; k < 22; k++) { const a = -0.3 + (k * (W + 0.6)) / 22, b = a + (W + 0.6) / 22; pole([L / 2 + s * 0.4, a, k % 2 ? 1.84 : 1.6], [L / 2 + s * 0.4, b, k % 2 ? 1.6 : 1.84], 0.011, M.alu, 5); }
   }
 
-  mergeByMaterial(root);
-  for (const o of root.children) {                       // upright faces a little darker toward the floor, as the 2026 field
+  mergeByMaterial(root); mergeByMaterial(shapes);
+  for (const o of [...root.children, ...shapes.children]) {                       // upright faces a little darker toward the floor, as the 2026 field
     const c = o.geometry.attributes.color, n = o.geometry.attributes.normal, p = o.geometry.attributes.position;
     if (c) for (let i = 0; i < c.count; i++) if (n.getZ(i) < 0.5) { const k = 0.68 + 0.32 * Math.min(1, p.getZ(i) / 0.6); c.setXYZ(i, c.getX(i) * k, c.getY(i) * k, c.getZ(i) * k); }
   }
@@ -219,6 +228,7 @@ export function buildField2025(geo, { small = false } = {}) {
   const cs = [(L - CARPET.x) / 2, (W - CARPET.y) / 2, (L + CARPET.x) / 2, (W + CARPET.y) / 2], carpet = new THREE.Mesh(new THREE.PlaneGeometry(CARPET.x, CARPET.y), LK.carpetMaterial(cs, contacts));
   carpet.position.set(L / 2, W / 2, 0);
   carpet.receiveShadow = true;
-  root.add(crowd, carpet, LK.hallFloor(cs, 13));
-  return { root, refs };
+  root.add(crowd, carpet, LK.hallFloor(cs, 13), LK.stands(cs), shapes);
+  const useCad = (model) => { const made = addField(root, model, { clear }); shapes.removeFromParent(); for (const o of shapes.children) o.geometry.dispose(); return made; };
+  return { root, refs, useCad };
 }

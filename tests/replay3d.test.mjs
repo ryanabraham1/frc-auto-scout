@@ -1,11 +1,17 @@
 // The 3D replay's data steps (web/static/replay3d): run with `node --test tests/replay3d.test.mjs`; pytest runs it too
-// (test_replay.py). No browser and no three.js.
+// (test_replay.py). No browser: the CAD models are unpacked and measured, not drawn.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { toReplay, toMatch, broadcastView, FPS, PRE_S } from "../autoscout/web/static/replay3d/replay-data.js";
 import { LOOKS_2025, LOOKS_2026, LOOK_2025 } from "../autoscout/web/static/replay3d/ourlooks.js";
 import { makeGeo, decode, simulate, lookRow, modelOf, shooterOf } from "../autoscout/web/static/replay3d/sim.js";
 import { FIELD_2026 } from "../autoscout/web/static/replay3d/field2026-data.js";
+import { readFileSync, readdirSync } from "node:fs";
+import { gunzipSync } from "node:zlib";
+import { loadModel, fieldModel, robotModel, unpack, modelGeometry, movesAt } from "../autoscout/web/static/replay3d/models.js";
+import { FIELDS, ROBOTS } from "../autoscout/web/static/replay3d/models/index.js";
+import { REEF, L25, W25 } from "../autoscout/web/static/replay3d/field2025.js";
+import { Matrix4 } from "../autoscout/web/static/replay3d/three.js";
 
 const line = (x, y, n, dx = 20) => Array.from({ length: n }, (_, i) => [x + dx * i, y]).flat();
 const match = (year, events, over = {}) => ({
@@ -159,4 +165,86 @@ test("the broadcast view shows what the wide shot shows", () => {
     assert.ok(Math.abs(v.shift[1] * 2 * tv - (t + b) / 2) < 1e-9);
     assert.ok(Math.abs(v.roll) < 0.05 && v.radius > 5);
   }
+});
+
+// ---- the CAD models
+const MODELS = new URL("../autoscout/web/static/replay3d/models/", import.meta.url);
+const model = (name) => { const b = gunzipSync(readFileSync(new URL(`${name}.bin`, MODELS))); return unpack(b.buffer.slice(b.byteOffset, b.byteOffset + b.length)); };
+const names = [...Object.values(FIELDS), ...Object.values(ROBOTS).flatMap(Object.values)];
+// the box round a mesh's points that pass
+const boxOf = (m, ok = () => true) => {
+  const lo = [9e9, 9e9, 9e9], hi = [-9e9, -9e9, -9e9];
+  for (let k = 0; k < m.V; k++) { const p = m.position.subarray(3 * k, 3 * k + 3); if (ok(p, m.pal[m.look[k]][0])) for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], p[a]); hi[a] = Math.max(hi[a], p[a]); } }
+  return { lo, hi, mid: lo.map((v, a) => (v + hi[a]) / 2) };
+};
+const near = (a, b, tol, what) => assert.ok(Math.abs(a - b) <= tol, `${what}: ${a} is not ${b}`);
+
+test("every model in the list is there, credited and small, and nothing else is", () => {
+  const files = readdirSync(MODELS).filter((f) => f.endsWith(".bin")).map((f) => f.slice(0, -4)), credits = readFileSync(new URL("CREDITS.md", MODELS), "utf8");
+  assert.deepEqual(files.sort(), [...names].sort());
+  const credited = [...credits.matchAll(/^\| `([\w-]+)\.bin` \|/gm)].map((x) => x[1]);
+  assert.deepEqual(credited.sort(), [...names].sort());
+  for (const n of names) assert.ok(readFileSync(new URL(`${n}.bin`, MODELS)).length < 1e6, `${n} is over 1 MB`);
+  assert.equal(robotModel(2025, "4414"), null);                                    // a team's robot of another season is not its robot
+  assert.equal(robotModel(2026, "99999"), null);
+  assert.equal(fieldModel(2024), null);
+});
+
+test("the CAD field lies where the replay has its field", () => {
+  const f = model("field-2026"), geo = makeGeo(FIELD_2026);
+  for (const a of ["blue", "red"]) {
+    const rim = boxOf(f.meshes.find((m) => m.name === `hubRim.${a}`));
+    near(rim.mid[0], geo.hub[a][0], 0.03, `${a} hub x`); near(rim.mid[1], geo.hub[a][1], 0.03, `${a} hub y`);
+  }
+  const g = model("field-2025"), solid = g.meshes.find((m) => m.name === "solid");
+  for (const a of ["blue", "red"]) {
+    const pipes = boxOf(solid, (p, c) => c === "9a52a6" && (p[0] < L25 / 2) === (a === "blue"));
+    near(pipes.mid[0], REEF[a][0], 0.03, `${a} reef x`); near(pipes.mid[1], REEF[a][1], 0.03, `${a} reef y`);
+    near(pipes.hi[2], 1.83, 0.03, "the top branch");
+  }
+  for (const [x, L, W] of [[f, geo.L, geo.W], [g, L25, W25]]) { near(x.L, L, 0.01, "length"); near(x.W, W, 0.01, "width"); }
+});
+
+test("a robot's model stands on the floor, is a robot's size and has few enough triangles", () => {
+  for (const [year, teams] of Object.entries(ROBOTS)) for (const [team, name] of Object.entries(teams)) {
+    const m = model(name), solid = m.meshes.find((q) => q.name === "solid"), [x0, y0, z0, x1, y1, z1] = m.bumper;
+    assert.deepEqual([m.year, m.team], [+year, +team], name);
+    assert.ok(m.meshes.reduce((n, q) => n + q.I[0] / 3, 0) < 70000, `${name}: too many triangles`);
+    assert.ok(x1 - x0 > 0.6 && x1 - x0 < 1.1 && y1 - y0 > 0.6 && y1 - y0 < 1.1 && z0 > 0 && z1 < 0.25, `${name}: bumpers ${m.bumper}`);
+    assert.ok(Math.abs(x0 + x1) < 0.1 && Math.abs(y0 + y1) < 0.1, `${name} is not in the middle`);
+    assert.ok(m.lo[2] > -0.15 && m.lo[2] < 0.1, `${name} stands at ${m.lo[2]}`);
+    assert.ok(solid.pal.some(([c]) => c === "a11a11"), `${name} has no bumper to colour`);
+    for (const q of m.meshes) { let top = 0; for (const i of q.index) top = Math.max(top, i); assert.ok(top < q.V && q.position.every(Number.isFinite), name); }
+  }
+});
+
+test("a 2025 model's lift goes up with its scoring head and starts where it was made", () => {
+  const with25 = Object.values(ROBOTS[2025]).map(model).filter((m) => m.moves.length);
+  for (const m of with25) {
+    const out = Array.from({ length: 16 }, () => new Matrix4()), top = (z) => { movesAt(m, z, out); return Math.max(...m.moves.map((_, i) => out[i + 1].elements[14])); };
+    near(top(m.at[0]), Math.max(...m.moves.map((g) => g[0][2])), 1e-6, m.name);
+    assert.ok(m.moves.length < 16 && top(1.95) > top(m.at[0]) + 0.2, m.name);
+  }
+});
+
+test("bumpers get the alliance's colour, and a small view gets fewer triangles", () => {
+  const [any] = Object.values(ROBOTS[2026]); if (!any) return;
+  const m = model(any), q = m.meshes.find((x) => x.name === "solid"), k = q.look.findIndex((i) => q.pal[i][0] === "a11a11");
+  const g = modelGeometry(q, { recolour: { a11a11: "ff0000" } }), c = g.attributes.color;
+  assert.ok(c.getX(k) > 0 && c.getY(k) === 0 && c.getZ(k) === 0);
+  assert.deepEqual([g.drawRange.start, g.drawRange.count], [0, q.I[0]]);
+  if (q.I[1]) assert.deepEqual(Object.values(modelGeometry(q, { coarse: true }).drawRange), [q.I[0], q.I[1]]);
+});
+
+test("a model that is missing, broken or of another version is null, never an error", async () => {
+  const real = globalThis.fetch, warn = console.warn; console.warn = () => {};
+  try {
+    const good = readFileSync(new URL("field-2026.bin", MODELS));
+    globalThis.fetch = async () => new Response(good); assert.ok((await loadModel("x")).meshes.length > 1);
+    globalThis.fetch = async () => new Response(gunzipSync(good)); assert.ok(await loadModel("x"));   // the server's own gzip, already undone
+    const other = Buffer.from('....{"v":2}'); other.writeUInt32LE(7);
+    for (const f of [async () => new Response("no", { status: 404 }), async () => new Response(good.subarray(0, 9000)), async () => new Response("<html>"), async () => new Response(other), async () => { throw new TypeError("offline"); }]) {
+      globalThis.fetch = f; assert.equal(await loadModel("x"), null);
+    }
+  } finally { globalThis.fetch = real; console.warn = warn; }
 });

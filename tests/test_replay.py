@@ -82,6 +82,8 @@ def test_dashboard_serves_the_module_and_the_match(monkeypatch):
     module = client.get("/replay3d/viewer.js")
     assert module.status_code == 200 and module.headers["content-type"].startswith("text/javascript")
     assert client.get("/replay3d/../app.py").status_code == 404
+    model = client.get("/replay3d/models/field-2025.bin")
+    assert model.status_code == 200 and model.content[:2] == b"\x1f\x8b"
     assert client.get("/api/match/2025test_qm1/replay").json()["match_key"] == "2025test_qm1"
     assert client.get("/api/match/2025test_qm2/replay").status_code == 404
 
@@ -90,6 +92,7 @@ def test_module_files_keep_their_notices():
     folder = ROOT / "autoscout/web/static/replay3d"
     assert "Jonathan Norris" in (folder / "LICENSE-frc-vision-scout.txt").read_text(encoding="utf-8")
     assert (folder / "vendor/LICENSE-three.txt").exists()
+    assert "Littleton Robotics" in (folder / "models/CREDITS.md").read_text(encoding="utf-8")
     for name in ("replay.js", "sim.js", "robots.js", "field.js", "controls.js"):
         assert "LICENSE-frc-vision-scout.txt" in (folder / name).read_text(encoding="utf-8")[:400], name
 

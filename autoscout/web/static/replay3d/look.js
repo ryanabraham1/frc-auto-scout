@@ -73,7 +73,7 @@ export function carpetMaterial(size, contacts) {
   const [X0, Y0, X1, Y1] = size, w = 1024, h = Math.round((w * (Y1 - Y0)) / (X1 - X0)), k = w / (X1 - X0);
   const map = canvasTex(w, h, (g) => {
     const R = rng(20261), px = (x) => (x - X0) * k, py = (y) => (Y1 - y) * k;
-    g.fillStyle = "#62616a"; g.fillRect(0, 0, w, h);                                  // the slightly violet grey fitted to the videos
+    g.fillStyle = "#636a73"; g.fillRect(0, 0, w, h);                                  // the cool grey it has in the videos
     g.fillStyle = "rgba(255,251,235,0.025)"; g.fillRect(0, 0, w, h / 2);
     // Broad pools under the lighting banks. Keep the variation at match scale, even at the coarsest mip.
     for (const x of [0.24, 0.5, 0.76]) for (const y of [0.25, 0.75]) {
@@ -157,6 +157,53 @@ export function hallFloor(size, reach) {
   }
   g.setAttribute("color", new THREE.BufferAttribute(col, 3));
   return new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false }));
+}
+
+// The stands along both sides, full of people: drawn dim and out of focus, so that the field stands before a hall and not
+// before nothing. One slope a side facing the field, one mesh, one picture. A side is left out while the camera is over
+// it, and both are from high up. mid: the field's middle line (y).
+export function stands(size) {
+  const [X0, Y0, X1, Y1] = size, mid = (Y0 + Y1) / 2, over = 7, near = 2.6, deep = 9, low = 0.25, high = 5.6, nx = 12;
+  const map = canvasTex(512, 256, (g, w, h) => {                         // 14 m of them; few pixels: far off and out of focus
+    const R = rng(4414), rows = 9, dy = h / rows, pick = (l) => l[Math.floor(R() * R() * l.length)];
+    g.fillStyle = "#101216"; g.fillRect(0, 0, w, h);
+    const wear = ["#1a1c21", "#22252c", "#2b2e36", "#16181c", "#383c45", "#1c2f58", "#2a2f3a", "#4a2027", "#254a86", "#23493a", "#7c8088", "#6e2a33", "#8a6f2c", "#b9bcc2"];
+    const skin = ["#a97c62", "#8f6249", "#c09a82", "#6e4a36", "#543628"], hair = ["#15110f", "#2a1d15", "#0f1012", "#4d3521", "#75603c"];
+    for (let r = 0; r < rows; r++) {                                     // from the back row down, each before the one behind it
+      for (let x = -R() * 14; x < w + 10; x += 14 + R() * 9) {
+        if (R() < 0.08) continue;                                        // an empty seat
+        const t = r * dy + (R() - 0.5) * 7, z = 3.5 + R() * 0.8, lean = (R() - 0.5) * 3;
+        g.fillStyle = pick(wear); g.beginPath(); g.roundRect(x - 9 - R(), t + 2 * z, 18 + R() * 3, dy, [7, 7, 0, 0]); g.fill();
+        g.fillStyle = "rgba(8,9,12,0.35)"; g.fillRect(x - 10, t + 2 * z + dy * 0.62, 21, dy * 0.4);
+        g.fillStyle = pick(hair); g.beginPath(); g.arc(x + lean, t + z * 0.9, z * 1.06, 0, 7); g.fill();
+        g.fillStyle = pick(skin); g.beginPath(); g.ellipse(x + lean, t + z * 1.25, z * 0.74, z * 0.86, 0, 0, 7); g.fill();
+      }
+    }
+  }, { repeat: [1, 1] });
+  const p = [], uv = [], col = [], ix = [], a = X0 - over, b = X1 + over, hall = new THREE.Color(HALL);
+  for (const s of [-1, 1]) for (let k = 0; k <= nx; k++) for (const v of [0, 1]) {
+    const u = k / nx, x = a + (b - a) * u, edge = Math.min(1, Math.min(u, 1 - u) * 5), i = p.length / 3;
+    p.push(x, (s < 0 ? Y0 : Y1) + s * (v ? deep : near), v ? high : low);
+    uv.push((s * (x - a)) / 14 + (s < 0 ? 0.37 : 0), v);
+    const lit = edge * (v ? 0.35 : 0.75); col.push(lit, lit, lit * 1.06);
+    if (k < nx && !v) s < 0 ? ix.push(i, i + 1, i + 3, i, i + 3, i + 2) : ix.push(i, i + 3, i + 1, i, i + 2, i + 3);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(p, 3)); g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2)); g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+  g.setIndex(ix);
+  const m = new THREE.MeshBasicMaterial({ map, vertexColors: true, toneMapped: false, side: THREE.DoubleSide });
+  m.onBeforeCompile = (s) => {
+    s.uniforms.hall = { value: hall };
+    s.vertexShader = s.vertexShader.replace("#include <project_vertex>", `#include <project_vertex>
+      float over = (cameraPosition.y - ${mid.toFixed(3)}) * sign(position.y - ${mid.toFixed(3)}) - ${((Y1 - Y0) / 2).toFixed(3)};
+      if (over > 0.0 || cameraPosition.z > 13.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);`);
+    s.fragmentShader = s.fragmentShader.replace("#include <common>", "#include <common>\nuniform vec3 hall;")
+      .replace("#include <color_fragment>", "diffuseColor.rgb = diffuseColor.rgb * vColor + hall * (1.0 - vColor);");
+  };
+  m.customProgramCacheKey = () => `r3d-stands${mid}`;
+  const o = new THREE.Mesh(g, m);
+  o.frustumCulled = false;
+  return o;
 }
 
 // ------------------------------------------------------------------ graphics and tags, one atlas
