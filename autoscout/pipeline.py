@@ -432,7 +432,7 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     masks_job = None
     camera_job = None
     extra3d = {"video": Path(video_path).stem}
-    if early_passes:
+    if config.device() == "cuda" and not opts.debug_video:  # where the wide camera pointed, measured beside the tracking
         work = cleanup.enter_context(ThreadPoolExecutor(2, thread_name_prefix="video-pass"))
 
         def align_camera():
@@ -443,7 +443,7 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
                 source.close()
 
         camera_job = work.submit(align_camera)
-        if plugin.measure_reach:
+        if early_passes and plugin.measure_reach:
             from .vision.lift import prepare
 
             masks_job = work.submit(prepare, Video(video_path), clock.to_dict(), cal.view, _scaled_views(base_cal, video))
