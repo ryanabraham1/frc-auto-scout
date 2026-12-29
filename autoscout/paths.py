@@ -37,7 +37,11 @@ LINK_SPEED = 4.5  # m/s a robot keeps up across a gap; faster and the two runs a
 CARRY_S = 1.0  # a robot out of sight keeps its way for about this long; what it does after that is not known
 WAY_S = 0.4  # its speed at the edge of a gap is taken over this long
 SURE_S = 3.0  # a stretch this long with the robot's number read on it is that robot, even where its neighbours cannot reach it
-CENTRE_M = 0.35  # a robot is placed where its box meets the floor, its near bumper: its middle is this much further on
+# A robot is placed where its box meets the floor, its near bumper: its middle is this much further on. Measured without
+# marked positions: 0.31 m by side cameras looking across the wide shot (scripts/fit_centre_depth.py, three events, 0.28
+# to 0.36), 0.38 to 0.50 by the bumpers' colour in the picture, 0.43 on rendered robots. Hand marks ask for 0.2, but they
+# sit in front of the bumpers (docs/2026_ACCURACY_WORK.md, "Half a metre"): do not tune this to them.
+CENTRE_M = 0.35
 
 
 def _camera_xy(result: dict) -> np.ndarray | None:

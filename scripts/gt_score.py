@@ -16,6 +16,13 @@ stable slot. Optional slot defaults to team. Use a common sampling grid.
 By default include both kinds of path and count gaps, even at the edges,
 against all visible GT marks. --window specifies a fixed processing range
 in seconds relative to the annotated AUTO start, shared by both systems.
+
+--limit scores at another distance than Parallax's 1 m. Below about 0.5 m the
+marks themselves are the larger error: on 2026casnd_qm14 their own floor map is
+0.33 m from two cameras solved separately, and by side cameras the marks of
+2026cur_qm8 and 2026hop_qm45 are 0.27 m off in the middle case, our paths 0.14.
+--recast puts the marks' pixels on the floor with our event camera instead of
+the marks' own map (main view only). Score both programs the same way.
 """
 
 import argparse
@@ -109,9 +116,10 @@ def replay(gs, docs, rows, seen_only=False, window=None):
     return gs.replay_from_meta(meta, src_fps=fps, fingerprint=video["fingerprint"])
 
 
-def score(gs, docs, rows, **options):
+def score(gs, docs, rows, limit=None, **options):
     track = replay(gs, docs, rows, **options)
-    result = gs.score_match(docs, track, match_key=docs[0]["match_key"])
+    result = gs.score_match(docs, track, match_key=docs[0]["match_key"],
+                            **({"match_radius_m": limit} if limit else {}))
     summary = result["headline"]
     marks = summary["n_processed"]
     if not marks:
@@ -135,6 +143,27 @@ def truth_rows(docs, shuffle):
                            state="seen" if k["state"] == "visible" else "filled")
 
 
+def recast(docs):
+    """The marks with their main-view clicks put on the floor by our event camera."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from autoscout.vision import camera3d
+
+    cam = camera3d.load_event_camera(docs[0]["event_key"])
+    if cam is None:
+        raise ValueError(f"No solved camera for {docs[0]['event_key']}")
+    out = []
+    for doc in docs:
+        size = doc["video"]["width"], doc["video"]["height"]
+        marks = []
+        for k in doc["keyframes"]:
+            if k.get("uv") and k.get("field_xy") and k.get("view", "main") == "main":
+                px = [u * c / s for u, c, s in zip(k["uv"], cam.size, size)]
+                k = {**k, "field_xy": cam.floor([px], doc.get("click_height_m") or 0.0)[0][:2].tolist()}
+            marks.append(k)
+        out.append({**doc, "keyframes": marks})
+    return out
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--parallax", required=True, type=Path)
@@ -143,6 +172,8 @@ def main():
     parser.add_argument("--check", action="store_true", help="score truth and cyclically permuted labels")
     parser.add_argument("--seen-only", action="store_true")
     parser.add_argument("--window", nargs=2, type=float, metavar=("FROM", "TO"))
+    parser.add_argument("--limit", type=float, metavar="M", help="farthest a robot may be from its mark (1)")
+    parser.add_argument("--recast", action="store_true", help="put the marks on the floor with our event camera")
     parser.add_argument("inputs", nargs="+", metavar="MATCH[=PATH]")
     args = parser.parse_args()
     sys.path.insert(0, str(args.parallax.resolve()))
@@ -155,7 +186,9 @@ def main():
         docs = [json.loads(f.read_text(encoding="utf-8")) for f in sorted(folder.glob("*.json"))]
         if not docs or any(d["match_key"] != key for d in docs) or key in results:
             parser.error(f"Missing, inconsistent or duplicate match: {key}")
-        options = dict(seen_only=args.seen_only, window=args.window)
+        if args.recast:
+            docs = recast(docs)
+        options = dict(limit=args.limit, seen_only=args.seen_only, window=args.window)
         if args.check:
             for shuffled in (False, True):
                 row = score(gs, docs, truth_rows(docs, shuffled), **options)
