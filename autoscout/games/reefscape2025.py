@@ -1452,6 +1452,9 @@ class Reefscape2025(GamePlugin):
         def where(t):  # by team: robots change slots
             return {(slot[:-1], ctx.team_at(slot, t)): xy for slot, xy in spots(t).items()}
 
+        # a human player only gets algae from the other alliance's PROCESSOR scores
+        bd = ctx.match.breakdown or {}
+        no_throws = {a for a, b in (("red", "blue"), ("blue", "red")) if bd.get(b) and bd[b].get("wallAlgaeCount") == 0}
         out = []
         for e in piece_paths.entries(piece_paths.link(balls, piece_paths.smallest(cam, self.field, ALGAE_RADIUS)), goals,
                                      through=[g for g in ALGAE_GOALS if g[1] == "processor"]):
@@ -1477,6 +1480,8 @@ class Reefscape2025(GamePlugin):
                 votes = {}
                 for (g, _), miss in e["goals"].items():
                     for o, n in had.items():
+                        if o == g and g in no_throws:
+                            continue
                         if o != g:
                             if o[0] != g:
                                 continue

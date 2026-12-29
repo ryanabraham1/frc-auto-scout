@@ -405,6 +405,8 @@ lower. Blind looks together: NET 78/86 -> 81/86 (94%), PROCESSOR 30/34 -> 32/34 
 were then fixed (a score paired with an algae 70 s away; releases ignored when no algae was seen going in),
 which makes held-out NET 48/50; a NET scored from the far side of the BARGE, seen in the fresh look, makes that 36/36.
 Neither is blind any more.
+A human player is also no longer an answer when the other alliance put nothing in its PROCESSOR (found on a
+simulated match). On all 198 the final code has NET 131/134 and PROCESSOR 60/64.
 
 What is still wrong: two robots side by side at a PROCESSOR; three robots shooting at one NET together while
 few of the balls are seen going in (Einstein); a robot nobody tracked; more human player throws than the

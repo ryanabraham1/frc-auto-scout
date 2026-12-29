@@ -108,3 +108,13 @@ def test_scores_misread_off_the_overlay_are_made_up_for(monkeypatch, posts, offi
 def test_an_algae_that_went_in_long_before_or_after_is_not_the_scores(monkeypatch):
     [A] = _sent(monkeypatch, [_algae(10, 2), _algae(140, 3)], [56.0], "net", 1)
     assert "sent" not in A and A["p"] == {1: 1.0}
+
+
+@pytest.mark.parametrize("processed, by", [(1, "human_player"), (0, 2)])
+def test_a_human_player_throws_only_when_the_other_alliance_processed_one(processed, by):
+    cam = _camera()  # an algae held in front of blue's human player, by a robot, then put in blue's NET
+    P = _seen(cam, [(9.3, 8.6, 1.5)] * 10 + _throw((9.3, 8.6, 1.5), (8.8, 7.0, 2.2)) + [(8.8, 7.0, 2.2)] * 10)
+    ctx = SimpleNamespace(balls={"algae": P}, cam3d=cam, tracks={"blue1": _track(9.3, 7.9)}, team_at=lambda slot, t: 2,
+                          slot_of=lambda team, t: "blue1", match=SimpleNamespace(breakdown={"red": {"wallAlgaeCount": processed}}))
+    [e] = r25.Reefscape2025().algae_sent(ctx)
+    assert (e["alliance"], e["cat"], e["by"]) == ("blue", "net", by)
