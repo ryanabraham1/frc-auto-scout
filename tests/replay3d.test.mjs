@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { toReplay, toMatch, broadcastView, FPS, PRE_S } from "../autoscout/web/static/replay3d/replay-data.js";
 import { LOOKS_2025, LOOKS_2026, LOOK_2025 } from "../autoscout/web/static/replay3d/ourlooks.js";
-import { makeGeo, decode, simulate, lookRow, modelOf, shooterOf } from "../autoscout/web/static/replay3d/sim.js";
+import { makeGeo, decode, simulate, simulateInParts, joinParts, lookRow, modelOf, shooterOf } from "../autoscout/web/static/replay3d/sim.js";
 import { FIELD_2026 } from "../autoscout/web/static/replay3d/field2026-data.js";
 import { readFileSync, readdirSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
@@ -83,6 +83,17 @@ test("2026 fuel the camera saw lies where it saw it, and one that vanishes besid
   assert.equal(S.hop.R1[i(3.5)] - S.hop.R1[i(3)], 1);                          // robot 254 drove over the second at 3 s
   const near = S.lives.find((l) => l.x === 10);
   assert.deepEqual([near.seen, near.end], [1, 6]);                             // the third rolled off and nobody was there
+});
+
+test("the simulation in parts, which the page runs, gives the same balls as the whole one", () => {
+  const fuel = { hz: 5, open: { cell: 0.25, nx: 67, rows: Array.from({ length: 33 }, () => "1".repeat(67)) }, balls: [[0, 700, 600, 200, 700, 600], [50, 900, 200, 55, 1000, 200, 90, 1000, 200]] };
+  const game = () => decode(toMatch(toReplay(match(2026, [], { replay: { fuel } }))), makeGeo(FIELD_2026));
+  const S = simulate(game()), J = joinParts(game());
+  let parts = 0;
+  simulateInParts(game(), 0, (p) => { parts++; J.add(structuredClone(p, { transfer: [p.kf.buffer] })); });
+  assert.ok(parts > 1);
+  const ends = (s) => s.lives.map((l) => [l.id, l.t0, l.t1, l.kf.length]);
+  assert.deepEqual(ends(J.S), ends(S));
 });
 
 test("a robot is low unless the video measured it high and it never drove under a trench", () => {

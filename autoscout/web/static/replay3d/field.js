@@ -41,7 +41,7 @@ const TAGS = {
 export function buildField(geo, opts = {}) {
   const { L, W } = geo;
   const root = new THREE.Group();
-  const shapes = new THREE.Group();                    // what the CAD model replaces (useCad)
+  const shapes = new THREE.Group();                    // what the CAD model replaces (showCad)
   const refs = { hubRim: {}, hubGlow: {}, hubPanels: {} };
   const shadow = opts.shadows !== false;
 
@@ -478,7 +478,7 @@ export function buildField(geo, opts = {}) {
   carpet.receiveShadow = shadow;
   root.add(carpet, LK.hallFloor(cs, 13), LK.stands(cs), shapes);
   // the CAD model (models.js) in place of the shapes built above
-  const useCad = (model) => {
+  const showCad = (model) => {
     const own = {};
     for (const k of ["hubRim", "hubPanels", "hubGlow"]) for (const a of ["blue", "red"]) own[`${k}.${a}`] = refs[k][a];
     const made = addField(root, model, { clear, own });
@@ -486,7 +486,7 @@ export function buildField(geo, opts = {}) {
     for (const m of shapes.children) m.geometry.dispose();
     return made;
   };
-  return { root, refs, useCad };
+  return { root, refs, showCad };
 }
 
 // Merge the static meshes under `root` into one mesh per material (and shadow flags), in root's local frame.

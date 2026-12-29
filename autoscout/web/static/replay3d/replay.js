@@ -753,10 +753,10 @@ export async function mount(rootEl, opts = {}) {
   sun.shadow.normalBias = 0.02;
   scene.add(sun, sun.target);
 
-  const { root: fieldRoot, refs, useCad } = (is25 ? buildField2025 : buildField)(geo, { small });
+  const { root: fieldRoot, refs, showCad } = (is25 ? buildField2025 : buildField)(geo, { small });
   scene.add(fieldRoot);
-  if (cad) useCad(cad);
-  else if (coming) coming.then((x) => { if (x && !dead) { useCad(x); redraw(); } });
+  if (cad) showCad(cad);
+  else if (coming) coming.then((x) => { if (x && !dead) { showCad(x); redraw(); } });
 
   // ------------------------------------------------------------------ robots
   // fine: rounder parts and more small ones; left out in a phone-size view, where they are not seen
