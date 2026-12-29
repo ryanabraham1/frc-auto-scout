@@ -204,6 +204,31 @@ def resolved_fill(times, series, lo, hi, threshold):
     return t, sharp
 
 
+FULL_ODDS = 1.0  # log-odds (pooled over views and frames) above which a spot is read as filled
+
+
+def read_fill(times, series, lo: float, hi: float, max_cover: float = 0.35) -> tuple[float | None, float]:
+    """Did this spot fill in [lo, hi], and when, from its patches alone: (time or None, log-odds that it did).
+
+    Nothing says beforehand which spots were filled. A piece once placed stays, so a spot is either empty
+    throughout or full from its one step on: the best step's evidence for "full from here to the end" is
+    weighed against "empty all along". The step is then dated by `fill_candidates`, which lets one view be wrong."""
+    ts = np.asarray(times, float)
+    ok = (ts >= lo) & (ts <= hi)
+    if not series or not ok.any():
+        return None, 0.0
+    odds = np.zeros(len(ts))
+    for p, cover in series:
+        p = np.clip(np.asarray(p, float), CLIP, 1 - CLIP)
+        odds += np.where(np.asarray(cover, float) > max_cover, OCC_WEIGHT, 1.0) * np.log(p / (1 - p))
+    since = CORR * np.cumsum(odds[ok][::-1])[::-1]
+    k = int(np.argmax(since))
+    if since[k] <= FULL_ODDS:
+        return None, float(since[k])
+    seen = fill_candidates(times, series, lo, hi, max_cover=max_cover)
+    return seen[0][0] if seen else float(ts[ok][k]), float(since[k])
+
+
 VIEW_WRONG = 0.15  # chance that one view's step is not this spot filling (it sees the spot behind, a light, a reveal)
 STEP_RISE = 0.35  # a view saw a spot fill only if its full-probability rose at least this much there
 PEAK_APART = 1.0  # s between two candidate fill times
