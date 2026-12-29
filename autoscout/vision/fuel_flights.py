@@ -733,3 +733,97 @@ def settle(cam, arcs: Arcs, uv, robots: Robots, fps: float, area, rounds: int = 
     out.d = np.where(ok, np.take_along_axis(arcs.d, c, 1), np.inf)
     out.F, out.seen = F, on & (seen | (out.j >= 0))
     return out
+
+
+# ---------------------------------------------------------------------------------------------- 5. a match
+CLEAR, SLOPE = 0.50, 0.06  # m from a HUB's middle: half of the balls that come down there go in, and how sharply that changes
+AT_HUB = 1.6  # m from its middle: a ball that comes down this close was shot at it
+UNSEEN = 0.5  # m a second: how much less sure a robot's place is while it is not seen, up to a metre
+
+
+def tracked(tracks: dict, t0: float, n: int, fps: float) -> Robots:
+    """Robots from the tracker's rows (t, x, y, seen, ...) under "red0" ... "blue2"."""
+    t = t0 + np.arange(n) / fps
+    xy, sd = np.full((n, 6, 2), -50.0), np.full((n, 6), RELEASE_SXY)
+    for i, slot in enumerate(f"{a}{k}" for a in ALLIANCES for k in range(3)):
+        rows = tracks.get(slot) or []
+        if not rows:
+            continue
+        T, P = np.array([r[0] for r in rows], float), np.array([[r[1], r[2]] for r in rows], float)
+        for a in range(2):
+            xy[:, i, a] = np.interp(t, T, P[:, a])
+        seen = T[[bool(r[3]) for r in rows]]
+        if len(seen):
+            k = np.searchsorted(seen, t)
+            away = np.minimum(np.abs(t - seen[np.clip(k - 1, 0, len(seen) - 1)]), np.abs(seen[np.clip(k, 0, len(seen) - 1)] - t))
+            sd[:, i] = np.hypot(RELEASE_SXY, np.clip(UNSEEN * (away - 0.2), 0, 1.0))
+    return Robots(xy, sd)
+
+
+def goes_in(X, side) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Seconds after X's moment at which each ball comes down to its own HUB's height, m from the HUB's middle there, and
+    how likely it went in."""
+    t, at = comes_down(X, HUB_Z)
+    d = np.where(np.isfinite(t), np.hypot(*(np.nan_to_num(at, nan=99.0) - HUBS[side]).T), 99.0)
+    return t, d, 1 / (1 + np.exp(np.clip((d - CLEAR) / SLOPE, -50, 50)))
+
+
+def launches(table: dict, cam, tracks: dict, size, area, blobs=None, say=None) -> list | None:
+    """Every launch of a match, as trajectories.Launch with its measured arc. table: air_fuel.AirFuel.table(); cam: the
+    solved camera, put where this video has it; size: (width, height) of the video; area: the part looked at, in its px."""
+    from .trajectories import Launch
+
+    t, n = np.asarray(table["t"], float), np.asarray(table["n"], int)
+    if len(t) < 30 or not n.sum():
+        return None
+    fps = 1.0 / float(np.median(np.diff(t)))
+    at = np.round((t - t[0]) * fps).astype(int)  # pictures left out (camera cuts) keep their numbers
+    k = cam.size[0] / size[0]
+    M = np.c_[np.repeat(at, n), table["marks"][:, :2] * k, table["marks"][:, 2]].astype(np.float64)
+    robots = tracked(tracks, t[0], int(at[-1]) + 1, fps)
+    x, y, w, h = (v * k for v in area)
+    arcs = find(M, cam, robots, fps, (x, y, x + w, y + h), say=say)
+    if arcs is None:
+        return []
+    Q = M[moving(M)]
+    uv = Q[np.maximum(arcs.j, 0), 1:3]
+    many = np.ones(len(arcs))
+    if blobs is not None and len(blobs):
+        B = np.asarray(blobs, float).copy()
+        B[:, 0] = (B[:, 0] - t[0]) * fps
+        near = np.abs(B[:, 0] - np.round(B[:, 0])) < 0.26  # blobs may come at twice the rate
+        B = B[near]
+        B[:, 0] = np.round(B[:, 0])
+        B[:, 1:3] *= k
+        B[:, 4:6] *= k
+        B[:, 3] *= k * k
+        many = lumps(arcs, uv, B[np.argsort(B[:, 0], kind="stable")], cam, fps)
+    side = SIDE[arcs.who]
+    down, off, sure = goes_in(arcs.X, side)
+    p, v = fly(arcs.X, ((arcs.start - arcs.f0) / fps)[:, None])
+    floor, _ = comes_down(arcs.X, R)
+    out = []
+    for i in np.argsort(arcs.start):
+        hit = arcs.j[i] >= 0
+        pts = [(t[0] + f / fps, a / k, b / k) for f, (a, b) in zip(arcs.F[i][hit], uv[i][hit])]
+        hub = ALLIANCES[side[i]]
+        shot = off[i] < AT_HUB
+        end = down[i] if shot else floor[i] if np.isfinite(floor[i]) else (arcs.stop[i] - arcs.f0[i]) / fps
+        q, _ = fly(arcs.X[i][None], np.array([[end]]))
+        top = min(pts, key=lambda c: c[2])
+        slot = f"HP_{hub}" if arcs.who[i] >= 6 else f"{hub}{arcs.who[i] % 3}"
+        lift = 0.0  # a thrown ball starts in a hand, not at the place it would have come from
+        if arcs.who[i] >= 6:
+            z = np.arange(0, 0.5, 1 / 60)
+            lift = float(z[np.argmin(np.abs(fly(np.r_[p[i, 0], v[i, 0]][None], z[None])[0][0, :, 2] - 1.95))])
+            a, b = fly(np.r_[p[i, 0], v[i, 0]][None], np.array([[lift]]))
+            p[i, 0], v[i, 0] = a[0, 0], b[0, 0]
+        t_out = t[0] + arcs.start[i] / fps + lift
+        out.append(Launch(
+            t0=pts[0][0], t1=pts[-1][0], start=pts[0][1:], end=pts[-1][1:], apex=top[1:], n_pieces=float(many[i]),
+            rises=pts[0][2] - top[2], pts=pts, target=f"{hub}_hub" if sure[i] >= 0.5 else None, rising=True,
+            entry_t=float(t[0] + arcs.f0[i] / fps + down[i]) if shot else None, release_t=float(t_out),
+            arc={"slot": slot, "t": round(float(t_out), 3), "p": np.round(p[i, 0], 2).tolist(), "v": np.round(v[i, 0], 2).tolist(),
+                 "end": round(float(t[0] + arcs.f0[i] / fps + end), 3), "to": np.round(q[0, 0], 2).tolist(),
+                 "at_hub": bool(shot), "in": round(float(sure[i]), 2)}))
+    return out

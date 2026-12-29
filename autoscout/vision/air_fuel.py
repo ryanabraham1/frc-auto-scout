@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .floor_fuel import FIELD, Finder  # noqa: F401  (FIELD: kept beside the flights that use it)
+from .floor_fuel import Finder
 
 HZ = 30.0  # pictures a second that are looked at
 SURE = 0.3
@@ -65,10 +65,6 @@ class AirFuel:
             self.t.append(float(t))
             self.marks.append(got[got[:, 0] == k, 1:])
         return [None] * len(items)
-
-    def cut(self) -> None:
-        """The picture is about to jump (a camera cut): nothing moved, everything changed."""
-        self.last = None
 
     def table(self, corner=(0, 0)) -> dict:
         """What is saved with the match: times of the pictures, and marks in the pixels of the whole picture."""

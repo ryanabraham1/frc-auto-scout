@@ -62,9 +62,11 @@ class Launch:
     rising: bool = True  # first seen moving up (a release); False = only the descent was visible
     entry_t: float | None = None  # estimated time crossing a scoring opening
     release_t: float | None = None  # inferred release, possibly before the first sighting
+    arc: dict | None = None  # the measured flight in metres (fuel_flights.launches)
 
     def to_dict(self):
-        return {"t0": round(self.t0, 3), "t1": round(self.t1, 3), "start": [round(v, 1) for v in self.start],
+        return {**({"arc": self.arc} if self.arc is not None else {}),
+                "t0": round(self.t0, 3), "t1": round(self.t1, 3), "start": [round(v, 1) for v in self.start],
                 "end": [round(v, 1) for v in self.end], "apex": [round(v, 1) for v in self.apex],
                 "n": round(self.n_pieces, 2), "robot": self.robot, "kind": self.kind, "zone": self.zone,
                 "target": self.target, "rising": self.rising,

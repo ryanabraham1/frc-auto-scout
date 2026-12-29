@@ -27,7 +27,7 @@ from .vision.detect import PersonVeto, RobotDetector, StaticSuppressor, alliance
 from .vision.identity import IdentityEvidence, drivable_timeline, identity_timeline
 from .vision.appearance import add_to_bank, load_bank
 from .paths import POST_S, PRE_S
-from .vision import floor_fuel, headings, ridge
+from .vision import air_fuel, floor_fuel, headings, ridge
 from .vision.fused_reads import add_fused_reads
 from .vision.bumper_ocr import reader
 from .vision.tracker import FAINT_CONF, WEAK_CONF, RobotTracker, saved_read_spans, whole_feet
@@ -200,7 +200,7 @@ class _FrameLine:
     from looking at eight frames at once (23.5 to 13.9 ms a frame for the wide shot on an RTX 3060, the same
     robots found). Batches are always the same frames, so two runs of a match agree."""
 
-    def __init__(self, det, veto, look, own_closeups: bool, batch: int = 1):
+    def __init__(self, det, veto, look, own_closeups: bool, batch: int = 1, air=None):
         from .vision.detect import find_many, in_full_batches
 
         # a close-up detector that could not be copied shares the wide shot's model, and so its thread
@@ -213,6 +213,7 @@ class _FrameLine:
         self.wide = InBatches("wide-detector", wide, batch)
         self.people = InBatches("people-detector", lambda views: in_full_batches(batch, veto.people_many, views), batch)
         self.closeups = InBatches("closeup-detector", look, batch) if look is not None and own_closeups else None
+        self.air = InBatches("air-fuel", air.look, batch) if air is not None else None  # balls in the air (2026)
         # more room than a batch: a frame here waits for its batch, and a batch fills from the frames after it
         self.tracked = InOrder("tracker", 3 * batch + 3)
         self.reads = InOrder("bumper-reader", 24)
@@ -233,13 +234,13 @@ class _FrameLine:
 
     def flush(self) -> None:
         """No more frames are coming: look at the ones still waiting for a full batch."""
-        for step in (self.wide, self.people, self.closeups):
+        for step in (self.wide, self.people, self.closeups, self.air):
             if step is not None:
                 step.flush()
 
     def close(self) -> None:
         # the models first: closing them releases a tracker job that waits for a batch that will never fill
-        for step in (self.wide, self.people, self.closeups, self.tracked, self.reads, self.launches):
+        for step in (self.wide, self.people, self.closeups, self.air, self.tracked, self.reads, self.launches):
             if step is not None:
                 step.close()
         self.pieces.shutdown(wait=True, cancel_futures=True)
@@ -432,6 +433,9 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     looks = heading_looks(m)
     look_every = max(1, round(robot_hz / headings.HZ))
     fuel_looks = carpet_fuel(m)
+    # balls in the air, marked in about 30 pictures a second: their flights are worked out in metres after the tracking
+    air = air_fuel.AirFuel(fuel_looks.finder) if fuel_looks is not None else None
+    air_every, air_marks = max(1, int(round(fps / launch_step / air_fuel.HZ))), []
     faint_static = StaticSuppressor(frac=plugin.static_frac, expected_frames=static.expected_frames)  # faint furniture
 
     n_tracked = 0
@@ -475,7 +479,7 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     # gets a thread and a frame moves down the line: the same work on the same frames in the same order,
     # without every frame waiting for all of it. The debug video draws the tracker's state on each frame
     # as it is decoded, so it keeps to one frame at a time.
-    line = None if opts.debug_video else _FrameLine(det, veto, look if closeups is not None else None, own_closeups, batch)
+    line = None if opts.debug_video else _FrameLine(det, veto, look if closeups is not None else None, own_closeups, batch, air)
     if line is not None:
         cleanup.callback(line.close)  # its threads end with the match, however the match ends
         tracker.reads_later = line.reads
@@ -483,7 +487,7 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     # pieces in the air are linked into flights as their frames come in, where the frames are not held up
     extractor = LaunchExtractor(lview, cal, fm, targets=launch_targets(cal, fm))
     linking = {}
-    if line is not None:
+    if line is not None and air is None:
         for name, st in steps.items():
             linking[name] = StreamingExtractor(extractor, fps / launch_step)
             st.each = lambda rows, feed=linking[name].feed: line.launches(feed, rows)
@@ -521,6 +525,11 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
             lv = raw[lview[1]: lview[1] + lview[3], lview[0]: lview[0] + lview[2]]
             for name, L in launchers.items():
                 (L if line is None else steps[name]).step(t, lv)
+            if air is not None and i % air_every == 0:
+                if line is not None:
+                    air_marks.append(line.air((t, lv)))
+                else:
+                    air.look([(t, lv)])
             if robots_at(i * launch_step):
                 for finder in finders.values():
                     finder.step(t, frame)
@@ -552,6 +561,8 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
         for st in steps.values():
             st.finish()
         line.tracked.wait()  # every frame is in the tracker; bumper reads may still be running
+        for f in air_marks:
+            f.result()
     finish_stage("frames")
     if writer is not None:
         writer.release()
@@ -565,7 +576,7 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     if line is not None:
         line.launches.wait()
     launches = {}
-    for name, B in blobs.items():
+    for name, B in ({} if air is not None else blobs).items():  # measured flights take their place (below)
         launches[name] = linking[name].finish(B) if name in linking else extractor.extract(B)
         launchers[name].rejected_ground = extractor.stats.get("not_ballistic", 0)
     log(f"frames {n_frames} (camera cuts skipped {n_cut}); launches " +
@@ -656,7 +667,16 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
     if fuel_looks is not None and fuel_looks.t:
         np.savez_compressed(RESULTS_DIR / f"{match_key}_fuel.npz", **fuel_looks.table())
     ctx.event_matches = _event_matches(tba, m)
+    if air is not None and air.t:
+        np.savez_compressed(RESULTS_DIR / f"{match_key}_air.npz", size=np.array([video.width, video.height]), area=np.array(lview),
+                            **air.table(lview[:2]))
     _attach_3d(ctx, match_key, extra3d, video, camera_job)
+    if air is not None:
+        prog.update("analysis", 0.4, "working out every ball's flight", force=True)
+        launches = measured_flights(match_key, ctx, launches, log)
+        if not launches:  # no solved camera after all, or no marks
+            launches = {name: extractor.extract(B) for name, B in blobs.items()}
+        ctx.launches = launches
     on_carpet = match_fuel(match_key, m.event_key, clock, cal, extra3d.get("cam3d_shift")) if fuel_looks is not None else None
     if (m.year == 2025 and getattr(ctx, "coral_obs", None)
             and not getattr(ctx, "spot_states", None) and SPOTS_NAME == "spots" and (model := _branch_model(m.event_key))):
@@ -811,6 +831,27 @@ def match_fuel(match_key: str, event_key: str, clock, cal: Calibration, shift=No
     return floor_fuel.track(table, cam, clock.auto_end_vt - clock.auto_len, (x, y, x + w, y + h))
 
 
+def measured_flights(match_key: str, ctx, launches: dict, log=None) -> dict:
+    """The match's FUEL launches measured in metres (vision/fuel_flights.py) from the marks saved when its video was
+    processed, in place of the ones found by colour; those stay when there are no marks or no solved camera."""
+    from .vision import fuel_flights
+
+    path = RESULTS_DIR / f"{match_key}_air.npz"
+    if ctx.match.year not in floor_fuel.YEARS or not path.exists() or getattr(ctx, "cam3d", None) is None:
+        return launches
+    with np.load(path) as z:
+        table = {k: z[k] for k in z.files}
+    t0 = time.time()
+    found = fuel_flights.launches(table, ctx.cam3d, ctx.tracks, tuple(int(v) for v in table["size"]),
+                                  tuple(int(v) for v in table["area"]), ctx.blobs.get("fuel"))
+    if not found:
+        return launches
+    if log:
+        log(f"FUEL flights: {len(found)} ({sum(L.n_pieces for L in found):.0f} balls), {time.time() - t0:.1f}s")
+    ctx.launches = {**launches, "fuel": found}
+    return ctx.launches
+
+
 def _json_default(o):
     if isinstance(o, (np.integer,)):
         return int(o)
@@ -869,7 +910,7 @@ def reanalyze(match_key: str, tba: TBA | None = None, save: bool = True) -> dict
                               apex=tuple(d["apex"]), n_pieces=d["n"], rises=0.0,
                               pts=[tuple(p) for p in d["pts"]], target=d.get("target"),
                               rising=d.get("rising", True), entry_t=d.get("entry_t"),
-                              release_t=d.get("release_t")) for d in v]
+                              release_t=d.get("release_t"), arc=d.get("arc")) for d in v]
     ctx = games.MatchContext(match=m, field=plugin.field, cal=cal, clock=clock, timeline=tl, tracks=tracks,
                              identity={}, identity_conf={}, launches=launches)
     ctx.aux_reads = [tuple(x) for x in old.get("aux_reads", [])]
@@ -906,6 +947,8 @@ def reanalyze(match_key: str, tba: TBA | None = None, save: bool = True) -> dict
         old["headings"] = faced
     ctx.event_matches = _event_matches(tba, m)
     _attach_3d(ctx, match_key, old)
+    if not any(L.arc for L in launches.get("fuel", [])):
+        launches = measured_flights(match_key, ctx, launches)
     if on_carpet := match_fuel(match_key, m.event_key, clock, cal, old.get("cam3d_shift")):
         old["floor_fuel"] = on_carpet
     res = plugin.analyze(ctx)
