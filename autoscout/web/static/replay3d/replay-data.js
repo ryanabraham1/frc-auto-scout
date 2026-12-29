@@ -259,10 +259,15 @@ export function toMatch(R) {
     const { cell, nx, rows } = R.fuel.open, step = FPS / R.fuel.hz, balls = [];
     for (const b of R.fuel.balls) {
       const k = [];
-      for (let i = 0; i + 2 < b.length; i += 3) { const f = PRE_S * FPS + b[i] * step; if (f >= 0 && f < N) k.push(f, b[i + 1] / 100, b[i + 2] / 100); }
+      for (let i = 0; i + 2 < b.length; i += 3) {
+        const f = PRE_S * FPS + b[i] * step, x = b[i + 1] / 100, y = b[i + 2] / 100;
+        if (f < 0) k.splice(0, 3, 0, x, y);                    // it lay there before the replay starts
+        else if (f < N) { if (f === 0) k.length = 0; k.push(f, x, y); }
+      }
+      if (PRE_S * FPS + b[b.length - 3] * step < 0) continue;  // and was gone by then
       if (k.length) balls.push(k);
     }
-    m.seenFuel = { balls, cell, nx, ny: rows.length, open: rows.join("") };
+    m.seenFuel = { balls, cell, nx, ny: rows.length, open: rows.join(""), block: !!R.fuel.block };
   }
   m.launches = { fields: ["launch_frame", "end_frame", "src", "attributed", "target", "launch_x_cm", "launch_y_cm", "land_x_cm", "land_y_cm", "conf"], rows };
   // counted fuel, ball by ball, from the running shares: [frame, slot or null]

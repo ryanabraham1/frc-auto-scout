@@ -211,14 +211,14 @@ def text(img, s, x, y, size=1.0, colour=(235, 235, 235), centre=False, thick=2):
     cv2.putText(img, s, (round(x), round(y)), cv2.FONT_HERSHEY_SIMPLEX, size, colour, thick, cv2.LINE_AA)
 
 
-def replay_bar(head, t):
-    """The replay's own clock and score, to compare with the broadcast's above."""
+def replay_bar(head, t, red_left):
+    """The replay's own clock and score, to compare with the broadcast's above: each alliance on the same side."""
     img, mid = np.full((BAR, WIDTH, 3), 22, np.uint8), WIDTH // 2
     timer, red, blue, phase = head["board"]
     text(img, "3D REPLAY", 24, 43, 0.95)
     if red is not None and blue is not None:
-        text(img, str(red), mid - 170, 45, 1.25, COLOURS["red"], True, 3)
-        text(img, str(blue), mid + 170, 45, 1.25, COLOURS["blue"], True, 3)
+        text(img, str(red), mid + (-170 if red_left else 170), 45, 1.25, COLOURS["red"], True, 3)
+        text(img, str(blue), mid + (170 if red_left else -170), 45, 1.25, COLOURS["blue"], True, 3)
     text(img, "0:00" if phase == "post" or timer is None else f"{timer // 60}:{timer % 60:02d}", mid, 45, 1.25, centre=True, thick=3)
     text(img, f"{t:.1f} s", WIDTH - 150, 43, 0.8, (150, 150, 150))
     return img
@@ -281,7 +281,7 @@ def main() -> None:
         try:
             for t, (vt, frame), (head, drawn) in zip(times, video.iter_at([start + t for t in times]), replay):
                 img = (draw_overlay(straight(frame), head, drawn, slots, straight, t) if a.overlay else
-                       np.vstack([board_strip(layout, frame), straight(frame), replay_bar(head, t), drawn]))
+                       np.vstack([board_strip(layout, frame), straight(frame), replay_bar(head, t, layout.red_score[0] < layout.blue_score[0]), drawn]))
                 name = out / f"{result['match_key']}_{'overlay' if a.overlay else 'still'}_{t:05.1f}.png"
                 cv2.imwrite(str(name), img)
                 print(name)
@@ -295,7 +295,7 @@ def main() -> None:
     replay, encoder, began = Replay(match, times, straight.size), None, time.time()
     try:
         for k, (t, (vt, frame), (head, drawn)) in enumerate(zip(times, video.iter_at([start + t for t in times]), replay)):
-            img = np.vstack([board_strip(layout, frame), straight(frame), replay_bar(head, t), drawn])
+            img = np.vstack([board_strip(layout, frame), straight(frame), replay_bar(head, t, layout.red_score[0] < layout.blue_score[0]), drawn])
             img = img[: img.shape[0] // 2 * 2]
             if encoder is None:
                 encoder = subprocess.Popen(

@@ -227,7 +227,7 @@ class _FrameLine:
         def job():
             dets, seen_here = found.result()
             af, seen = (looked.result() if looked is not None else seen_here) or (aux_frame, None)
-            track(t, frame, af, wide_boxes(frame, dets, people.result()), seen, cal_now)
+            track(t, frame, af, wide_boxes(frame, dets, people.result()), seen, cal_now, people.result())
 
         self.tracked(job)
 
@@ -453,14 +453,16 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
         panels = [normalize_aux(frame) if aux_frame is None else aux_frame for frame, aux_frame, _ in items]
         return list(zip(panels, closeups.detect_many([(af, t) for af, (_, _, t) in zip(panels, items)])))
 
-    def track(t, frame, aux_frame, dets, seen, cal_now):
+    def track(t, frame, aux_frame, dets, seen, cal_now, people):
         """One tracked frame. Called in frame order: the tracker and the suppressors count frames."""
         nonlocal n_tracked
         tracker.cal = cal_now
         if looks is not None and n_tracked % look_every == 0:
             looks.add(t, frame, dets, cal_now.view, aux_frame, seen)
         if fuel_looks is not None and n_tracked % look_every == 0:
-            fuel_looks.add(t, frame, cal_now.view, [(d.x0, d.y0, d.x1, d.y1) for d in dets])
+            vx, vy = cal_now.view[:2]
+            fuel_looks.add(t, frame, cal_now.view, [(d.x0, d.y0, d.x1, d.y1) for d in dets],
+                           [(p.x0 + vx, p.y0 + vy, p.x1 + vx, p.y1 + vy) for p in people])
         n_tracked += 1
         # weak ones only extend tracked robots; faint ones only join two sightings of one robot
         firm = [d for d in dets if d.alliance and d.conf >= WEAK_CONF]
@@ -527,7 +529,8 @@ def _process(match_key, opts, tba, video_path, detector, log, t_start, m, plugin
                     if closeups is not None:
                         aux_frame, seen = look([(frame, aux_frame, t)])[0]
                     found = det(view, conf=FAINT_CONF)
-                    track(t, frame, aux_frame, wide_boxes(frame, found, veto.people(view) if found else []), seen, cal_now)
+                    people = veto.people(view) if found else []
+                    track(t, frame, aux_frame, wide_boxes(frame, found, people), seen, cal_now, people)
                 else:
                     line.robot_frame(t, frame, aux_frame, view, cal_now, wide_boxes, track)
             if writer is not None:

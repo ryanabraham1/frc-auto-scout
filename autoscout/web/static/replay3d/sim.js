@@ -1043,7 +1043,8 @@ export function simulate(D, onFrame = null) {
 
   // neutral zone: box 206 in (across) x 72 in (along the field) at the centre [6.3.4.1], 360 FUEL
   const bx = 72 * IN, by = 206 * IN, nx = 12, ny = 30;
-  for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) {
+  // (autoscout: the export has these ball by ball where the camera saw the box: seen.block)
+  for (let i = 0; i < nx; i++) for (let j = 0; j < ny && !(seen && seen.block); j++) {
     const x = g.cx - bx / 2 + (i + 0.5) * (bx / nx) + (rng() - 0.5) * 0.002;
     const y = g.cy - by / 2 + (j + 0.5) * (by / ny) + (rng() - 0.5) * 0.02;
     place(x, y);
