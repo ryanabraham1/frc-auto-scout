@@ -33,6 +33,10 @@ COVER_EDGE = 12  # px: and one ending this near a graphic over the picture
 # mean of that distance and the box bottom's, which is never too near, is 0.44 m off in the middle case and
 # within 1 m 83 times in 100; the box bottom alone 0.67 m and 68.
 LOOKS_WIDE = 1.15
+# Such a robot's box ends above its bumpers' lowest edge, never on the carpet, so the box's bottom is followed only down to
+# that height (m; the rules let bumpers hang no lower than 2.5 in). From a camera 0.7 m up that is a tenth nearer. 2025
+# keeps the carpet: its tracks were measured with that, and side cameras place half of their sightings this way there.
+BUMPER_LOW = 0.064
 HIDDEN_FOOT_SLACK = 1.5  # m added to such a sighting's range: it is trusted like one from farther off
 CONF = 0.15  # weakest close-up box worth passing on (the tracker only lets it extend a tracked robot)
 # The detector learned robots as the wide shot shows them, 60-100 px across. A robot near a close-up
@@ -59,6 +63,7 @@ class View:
     ghosts: list | None = None  # the event's empty-field boxes (panel px), None when never measured
     plan: list | None = None  # [(from t, camera or None, ghosts)] when the camera was moved during the match
     covers: tuple = ()  # broadcast graphics over the picture (x, y, w, h, full-frame px)
+    low: float = 0.0  # height (m) the bottom of a box with hidden feet is followed down to
 
     def at(self, t: float) -> None:
         """Use the camera as it stood at video time t (None while its tags are lost)."""
@@ -75,7 +80,7 @@ class View:
         if d.y1 >= y + h - EDGE or self._foot_covered(d):
             if d.x0 <= x + EDGE or d.x1 >= x + w - EDGE:
                 return None  # cut off at the side too: its width says nothing
-            return by_width(self.cam, d, wide_centre, MAX_RANGE)
+            return by_width(self.cam, d, wide_centre, MAX_RANGE, self.low)
         return near_edge(self.cam, d.foot, wide_centre, MAX_RANGE)
 
     def _foot_covered(self, d: Det) -> bool:
@@ -100,7 +105,7 @@ def near_edge(cam: camera3d.Camera, foot, wide_centre=None, max_range: float = M
     return _wide_edge(a + ROBOT_HALF * (a - c) / rng, wide_centre), rng
 
 
-def by_width(cam: camera3d.Camera, d: Det, wide_centre=None, max_range: float = MAX_RANGE):
+def by_width(cam: camera3d.Camera, d: Det, wide_centre=None, max_range: float = MAX_RANGE, low: float = 0.0):
     """`near_edge` for a robot whose box does not reach down to its feet, from how wide it looks."""
     row = (d.y0 + d.y1) / 2
     left, mid, right = (v[:2] / max(np.hypot(*v[:2]), 1e-9) for v in cam.rays([(d.x0, row), (d.foot[0], row), (d.x1, row)])[1])
@@ -109,9 +114,9 @@ def by_width(cam: camera3d.Camera, d: Det, wide_centre=None, max_range: float = 
         return None
     c = cam.centre[:2]
     away = LOOKS_WIDE / (2 * np.tan(angle / 2))
-    low = cam.floor([d.foot])[0]
-    if np.all(np.isfinite(low)):  # the robot goes on below its box, so it is no farther than the box's bottom says
-        far = float(np.hypot(*(low - c))) + ROBOT_HALF
+    end = cam.floor([d.foot], low)[0]
+    if np.all(np.isfinite(end)):  # the robot goes on below its box, so it is no farther than the box's bottom says
+        far = float(np.hypot(*(end - c))) + ROBOT_HALF
         away = min((away + far) / 2, far)
     if away > max_range:
         return None
@@ -265,7 +270,8 @@ def load_views(event_key: str, rects: dict, frame_size, aims: dict | None = None
                            rms=aim.get("rms", 0.0), tags=aim.get("tags", []))
             plan.append((aim["t"], cam, None if saved is None else _ghosts_as_aimed(saved, ref, cam, rect)))
         first = next(p for p in plan if p[1] is not None)
-        out.append(View(name, first[1], rect, first[2], plan if len(plan) > 1 else None, covers))
+        out.append(View(name, first[1], rect, first[2], plan if len(plan) > 1 else None, covers,
+                        BUMPER_LOW if int(event_key[:4]) > 2025 else 0.0))
     return out
 
 
