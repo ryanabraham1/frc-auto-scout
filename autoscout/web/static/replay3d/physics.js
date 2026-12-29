@@ -454,18 +454,6 @@ export function createFloor(geo, { R, robotHalf, fps }) {
     if (moves) { M.A[C[NA]++] = i; M.T[C[NT]++] = i; }
     return b;
   }
-  // autoscout: this ball now rolls at (vx, vy) along the carpet (sim.js steers it to where the camera saw it)
-  function roll(b, vx, vy) {
-    const i = b.id, { F, Q } = M;
-    F[i * FS + VX] = vx; F[i * FS + VY] = vy;
-    if (Q[i * QS + FLG] & AWAKE) return;
-    M.A[C[NA]++] = i;
-    if (!(Q[i * QS + FLG] & TOUCHED)) M.T[C[NT]++] = i;
-    Q[i * QS + FLG] |= AWAKE | TOUCHED;
-    if (F[i * FS + LAST] < curF + 1) kf(i, curF + 1);
-  }
-  const velocity = (b) => [M.F[b.id * FS + VX], M.F[b.id * FS + VY]];
-  const shovedAt = (b) => M.Q[b.id * QS + BYF];                    // the last frame a robot's bumper touched it
   const drop = (list, n, i) => { const k = list.subarray(0, C[n]).indexOf(i); if (k >= 0) { list.copyWithin(k, k + 1, C[n]); C[n]--; } };
   function end(b, f, how, by) {
     const i = b.id, q = i * QS, { F, Q } = M, n = Q[q + NXT], p = Q[q + PRV], c = Q[q + CEL];
@@ -534,7 +522,7 @@ export function createFloor(geo, { R, robotHalf, fps }) {
     for (let k = 0; k < C[NX]; k++) { const [f, x, y, z, zg] = M.X.subarray(k * 5, k * 5 + 5); st.clampAt.push([f, +x.toFixed(2), +y.toFixed(2), +z.toFixed(3), +zg.toFixed(3)]); }
     return { keyframes: n, bytes: n * 16 };
   }
-  return { spawn, end, near, nearest, step, finish, lives, stats: st, grounded, hubs, roll, velocity, shovedAt };
+  return { spawn, end, near, nearest, step, finish, lives, stats: st, grounded, hubs };
 }
 
 // ---------------------------------------------------------------------------------------------- through a hub

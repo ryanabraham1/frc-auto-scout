@@ -22,7 +22,6 @@
 // and the ball physics (bounces, rolling, bumpers shoving balls; see physics.js).
 // The simulation conserves fuel: 504 balls all match, none created, none lost.
 import { createFloor, createHubs } from "./physics.js";
-import { createGuide } from "./guide.js";
 import { TEAM_LOOKS, TEAM_TYPES, TYPE_COLOURS, EVENT_TYPES } from "./teamlooks.js";
 import { LOOKS_2026 } from "./ourlooks.js";
 
@@ -1034,17 +1033,18 @@ export function simulate(D, onFrame = null) {
   };
   const endLife = (life, f, end, by) => { floor.end(life, f, end, by); floorN--; };
   // autoscout: the balls the wide camera saw on the carpet
-  const seen = D.raw.seenFuel || null;
+  const seen = D.raw.seenFuel || null, seenLives = [];
   const isOpen = (x, y) => {
     if (!seen) return false;
     const i = Math.floor(x / seen.cell), j = Math.floor(y / seen.cell);
     return i >= 0 && j >= 0 && i < seen.nx && j < seen.ny && seen.open[j * seen.nx + i] === "1";
   };
-  const place = (x, y) => spawn(f0, x, y);                                 // the balls that start on the carpet
+  const place = (x, y) => { if (!isOpen(x, y)) spawn(f0, x, y); };         // the balls that start on the carpet
 
   // neutral zone: box 206 in (across) x 72 in (along the field) at the centre [6.3.4.1], 360 FUEL
   const bx = 72 * IN, by = 206 * IN, nx = 12, ny = 30;
-  for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) {
+  // (autoscout: the export has these ball by ball where the camera saw the box: seen.block)
+  for (let i = 0; i < nx; i++) for (let j = 0; j < ny && !(seen && seen.block); j++) {
     const x = g.cx - bx / 2 + (i + 0.5) * (bx / nx) + (rng() - 0.5) * 0.002;
     const y = g.cy - by / 2 + (j + 0.5) * (by / ny) + (rng() - 0.5) * 0.02;
     place(x, y);
@@ -1078,7 +1078,12 @@ export function simulate(D, onFrame = null) {
   const at = (f, e) => { f = Math.max(0, Math.round(f)); (ev.get(f) || ev.set(f, []).get(f)).push(e); };
   for (const F of launches) at(F.lf, { k: "launch", F });
   for (const u of unseen) at(u.lf, { k: "unseen", u });
-  const guide = seen ? createGuide(seen, floor, { fps, isOpen }) : null;
+  if (seen) seen.balls.forEach((b, i) => {
+    const m = b.length / 3, keys = new Float32Array(4 * m);
+    for (let k = 0; k < m; k++) keys.set([b[3 * k], b[3 * k + 1], b[3 * k + 2], BALL_R + g.groundZ(b[3 * k + 1], b[3 * k + 2])], 4 * k);
+    const life = { id: 2e6 + i, t0: b[0], t1: Infinity, end: 6, by: -1, kf: keys, x: b[3 * m - 2], y: b[3 * m - 1], seen: 1 };
+    at(b[0], { k: "seen", life }); at(b[3 * m - 3] + 1, { k: "gone", life });
+  });
 
   const spec = Object.fromEntries(SLOTS.map((s) => [s, D.robots[s].spec]));
   const hop = {}, tokens = {}, hopArr = {}, feedT = {};
@@ -1097,7 +1102,6 @@ export function simulate(D, onFrame = null) {
   const slotIdx = Object.fromEntries(SLOTS.map((s, i) => [s, i]));
   const wants = (s, f) => hop[s] < Math.min(spec[s].cap, demand(s, f) + 3);
 
-  const botsAt = (i) => SLOTS.flatMap((s, k) => (dnp[s] || D.tracks[s].ns[i] ? [] : [{ k, x: D.tracks[s].x[i], y: D.tracks[s].y[i], h: D.tracks[s].head[i], room: spec[s].cap - hop[s] }]));
   const nearestFloor = (x, y, R) => floor.nearest(x, y, R);
   // a ball leaves the hopper (or the outpost) into the air; it arrives / lands later
   const fly = (F, f) => {
@@ -1129,6 +1133,7 @@ export function simulate(D, onFrame = null) {
           continue;
         }
         if (hop[F.src] > 0) { hop[F.src]--; fly(F, f); continue; }
+        if (seen) { st.uncounted = (st.uncounted || 0) + 1; fly(F, f); continue; }   // it held more than were seen going in
         // empty hopper: the nearest floor ball rolls in, to the robot, or for a robot not seen to the flight's start
         const i = clamp(f - f0, 0, n - 1), T = D.tracks[F.src];
         const cx = F.from ? F.from[0] : T.x[i], cy = F.from ? F.from[1] : T.y[i];
@@ -1138,7 +1143,6 @@ export function simulate(D, onFrame = null) {
           if (F.from) { life.tox = cx; life.toy = cy; }
           fly(F, f); continue;
         }
-        if (seen) { st.uncounted = (st.uncounted || 0) + 1; fly(F, f); continue; }   // autoscout: it held more than were seen going in
         F.ghost = true; st.ghost++; S.flights.push(F);
       } else if (e.k === "unseen") {
         const u = e.u;
@@ -1162,6 +1166,28 @@ export function simulate(D, onFrame = null) {
         if (others) aimFrom(F, twin(others));
         F.inferred = true; F.pre = u.pre;
         fly(F, f);
+      } else if (e.k === "seen") {
+        // a ball comes into sight: one that has just left a hub or landed there is this one
+        const l = e.life, [, x, y] = l.kf;
+        let old = null, bd = 1.0;
+        for (const b of floor.near(x, y, 1.0, false)) { const d = Math.hypot(b.x - x, b.y - y); if (b.t0 > f - 2.5 * fps && d < bd) { bd = d; old = b; } }
+        if (old) endLife(old, f, 6, -1);
+        seenLives.push(l); floorN++;
+      } else if (e.k === "gone") {
+        // out of sight: into the robot beside it, or behind something, or no telling
+        const l = e.life, i = clamp(f - f0, 0, n - 1), m = l.kf.length;
+        let who = null, bd = ROBOT_HALF + 0.4;
+        for (const s of SLOTS) {
+          const T = D.tracks[s];
+          if (dnp[s] || T.ns[i]) continue;
+          const dx = l.x - T.x[i], dy = l.y - T.y[i], c = Math.cos(T.head[i]), sn = Math.sin(T.head[i]), d = Math.max(Math.abs(dx * c + dy * sn), Math.abs(dy * c - dx * sn));
+          if (d < bd) { bd = d; who = s; }
+        }
+        l.t1 = f; floorN--;
+        if (who) { l.end = 1; l.by = slotIdx[who]; hop[who]++; st.pickups++; st.seenPickups = (st.seenPickups || 0) + 1; } else if (m >= 8) {
+          const dt = Math.max(1, l.kf[m - 4] - l.kf[m - 8]) / fps, vx = (l.x - l.kf[m - 7]) / dt, vy = (l.y - l.kf[m - 6]) / dt;
+          if (Math.hypot(vx, vy) > 0.2 && !isOpen(l.x + 0.4 * vx, l.y + 0.4 * vy)) { l.next = spawn(f, l.x, l.y, undefined, vx, vy, 0); if (l.next) l.end = 7; }
+        }
       } else if (e.k === "arrive") {
         if (e.F.ghost) continue;
         airN--; hubN[e.F.al]++;
@@ -1230,13 +1256,6 @@ export function simulate(D, onFrame = null) {
         hopArr[s][i] = hop[s];
       }
     }
-    // autoscout: the balls roll to where the camera saw them (guide.js)
-    if (guide) {
-      const todo = guide.step(f, f >= f0 && f <= fEnd ? botsAt(f - f0) : []);
-      for (const [x, y] of todo.born) { const b = spawn(f, x, y); if (b) b.seen = 1; }
-      for (const b of todo.fade) endLife(b, f, 6, -1);
-      for (const [b, k] of todo.take) { const T = D.tracks[SLOTS[k]]; endLife(b, f, 1, k); b.far = Math.hypot(b.x - T.x[f - f0], b.y - T.y[f - f0]); hop[SLOTS[k]]++; st.pickups++; }
-    }
     // ball physics from f to f + 1 with the robots as moving boxes
     if (f >= f0 && f < fEnd) {
       const i = f - f0;
@@ -1259,13 +1278,15 @@ export function simulate(D, onFrame = null) {
         if (op && b.z < 0.25) { endLife(b, f + 1, 4, -1); stock[op]++; corralIn++; st.absorbed++; }
       }
     } else floor.step(f, [], () => false);
+    // a simulated ball lying where the camera sees the carpet, and saw none
+    if (seen && f % 5 === 0) for (const b of floor.lives) if (b.t1 === Infinity && f - b.t0 > 1.2 * fps && isOpen(b.x, b.y) && floor.grounded(b)) endLife(b, f, 6, -1);
     for (const b of hubs.step(f)) at(f + 1, { k: "exit", b });
     S.chute.red[f] = stock.red; S.chute.blue[f] = stock.blue;
     let hs = 0;
     for (const s of SLOTS) hs += hop[s];
     cnt.floor[f] = floorN; cnt.air[f] = airN; cnt.hub[f] = hubN.red + hubN.blue; cnt.robots[f] = hs;
     cnt.outposts[f] = stock.red + stock.blue;
-    if (onFrame) onFrame(f, S, [floor.lives, hubs.lives]);
+    if (onFrame) onFrame(f, S, [floor.lives, hubs.lives, seenLives]);
   }
   st.corralIn = corralIn;
   // conservation check over the whole match
@@ -1285,10 +1306,9 @@ export function simulate(D, onFrame = null) {
 
   S.flights.sort((a, b) => a.lf - b.lf);
   S.mem = floor.finish();
-  if (guide) S.stats.guide = guide.stats;
   const hubKf = hubs.finish();
   S.mem.keyframes += hubKf; S.mem.bytes += hubKf * 16;
-  S.lives = floor.lives.concat(hubs.lives).sort((p, q) => p.t0 - q.t0 || p.id - q.id);
+  S.lives = floor.lives.concat(hubs.lives, seenLives).sort((p, q) => p.t0 - q.t0 || p.id - q.id);
   const ps = floor.stats;
   Object.assign(S.stats, { shoves: ps.shoves, launchedBounced: ps.bounced, bounces: ps.bounces, clampWall: ps.clampWall,
     clampFloor: ps.clampFloor, clampAt: ps.clampAt, ballHits: ps.ballHits, keyframes: ps.keyframes, maxAwake: ps.maxAwake });
@@ -1368,10 +1388,10 @@ export function simulateInParts(D, start, send) {
     send(part);
   }
 
-  const S = simulate(D, (f, S, [onFloor, inHubs]) => {
+  const S = simulate(D, (f, S, [onFloor, inHubs, inSight]) => {
     if (f < next || f >= N - 1) return;
     next = f + PART_EVERY_S * fps;
-    give(f + 1, S, onFloor.concat(inHubs));
+    give(f + 1, S, onFloor.concat(inHubs, inSight));
   });
   give(N, S, S.lives, { stats: S.stats, mem: S.mem, ms: performance.now() - t0 });
   return S;

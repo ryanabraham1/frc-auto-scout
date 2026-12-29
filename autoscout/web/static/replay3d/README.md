@@ -11,7 +11,6 @@ reads, its options and what is measured or simulated: `docs/REPLAY_FORMAT.md` in
 | `replay-data.js` | result to Replay JSON to the engine's match |
 | `replay.js`, `replay-css.js`, `controls.js` | the view: scene, cameras, scoreboard, robot card, controls |
 | `sim.js`, `physics.js`, `sim-worker.js` | poses, headings and the 2026 fuel simulation |
-| `guide.js` | rolls the simulated fuel on the carpet to where the camera saw fuel |
 | `field.js`, `field2026-data.js`, `field2025.js`, `look.js`, `people.js` | the fields |
 | `models.js`, `models/` | the field of each season from CAD. Sources and terms: `models/CREDITS.md` |
 | `pieces2025.js` | coral and algae |

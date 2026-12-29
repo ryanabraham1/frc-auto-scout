@@ -1466,16 +1466,15 @@ export async function mount(rootEl, opts = {}) {
       // the launch flash at the robot's hood; none for a flight from a robot not seen (it starts at the launch point)
       if (!F.hp && F.kind !== "x" && !F.from && !poses[F.src].ns && tt - F.lf < 4) robots[F.src].flashAt(F.lane, 0.9 * (1 - (tt - F.lf) / 4) * poses[F.src].vis);
     }
-    // floor fuel: the physics' own balls, rolling to where the camera saw them (guide.js). The few that had to be added or
-    // taken away in the open (l.seen, end 6) fade
+    // floor fuel: where the camera saw it (l.seen), simulated elsewhere. Balls that come into sight or go out of it fade
     // loose balls: positions from the physics keyframes (computed once, so any time t gives the same state)
     for (const l of B.lives) {
       if (l.t0 > tt) break;
       if (tt < l.t1) {
         ballAt(l, tt, bp);
-        if (k + ka < MAXB) setBall(k++, bp[0], bp[1], bp[2], l.id, 1, l.seen ? Math.min(1, (tt - l.t0 + 1) / 20) : 1);
-      } else if (l.end === 6 && tt < l.t1 + 20) {
-        if (k + ka < MAXB) setBall(k++, l.x, l.y, ballAt(l, l.t1, bp)[2], l.id, 1, 1 - (tt - l.t1) / 20);
+        if (k + ka < MAXB) setBall(k++, bp[0], bp[1], bp[2], l.id, 1, l.seen ? Math.min(1, (tt - l.t0 + 1) / 6) : 1);
+      } else if (l.end === 6 && tt < l.t1 + 8) {
+        if (k + ka < MAXB) setBall(k++, l.x, l.y, ballAt(l, l.t1, bp)[2], l.id, 1, 1 - (tt - l.t1) / 8);
       } else if (l.end === 1 && tt < l.t1 + (l.far ? Math.max(7, (l.far / 6) * fps) : 7)) {
         // being taken in: move into the robot's intake (from up to 5 m away when it launched with an empty hopper), or
         // for a launch by a robot not seen, to where that flight starts (tox, toy)
