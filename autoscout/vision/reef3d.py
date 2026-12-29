@@ -244,6 +244,7 @@ def node_fills(obs: list, cams: dict[str, Camera], alliance: str, nodes: list[di
             agree = len(ts) > 1 and ts[-1] - ts[0] <= 6.0
             n["t"] = float(ts[0]) if len(ts) == 1 or agree else float(max(got, key=lambda g: g[2])[1]["t"])
             n["views"] = [g[0] for g in got]
+            n["seen"] = [(float(g[1]["t"]), g[2]) for g in got]
             n["fit"] = float(max(g[2] for g in got))
             n["cost"] = float(min(g[4] for g in got))
             n["agree"] = bool(agree)

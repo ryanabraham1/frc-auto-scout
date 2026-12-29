@@ -33,6 +33,23 @@ def test_series_fill_downweights_covered_frames():
     assert abs(t - 20) <= 0.5
 
 
+def test_fill_candidates_offers_what_each_view_saw():
+    ts, clear = np.arange(0, 100, 0.25), np.zeros(400)
+    step = lambda at: np.where(ts < at, 0.05, 0.95)  # noqa: E731
+    got = [t for t, _ in S.fill_candidates(ts, [(step(30.0), clear), (step(70.0), clear)], 5, 95)]
+    assert any(abs(t - 30) <= 0.25 for t in got) and any(abs(t - 70) <= 0.25 for t in got)
+    # a resting box says which of the two
+    assert abs(S.fill_candidates(ts, [(step(30.0), clear), (step(70.0), clear)], 5, 95, [(30.5, 0.75, 0.6)])[0][0] - 30) <= 1.0
+
+
+def test_fill_candidates_ignores_a_view_that_never_saw_it_fill():
+    ts, clear = np.arange(0, 100, 0.25), np.zeros(400)
+    never, step = np.full(400, 0.05), np.where(ts < 40, 0.05, 0.95)
+    assert S.fill_candidates(ts, [(never, clear)], 5, 95) == []
+    best = S.fill_candidates(ts, [(never, clear), (step, clear)], 5, 95)[0]
+    assert abs(best[0] - 40) <= 0.25 and best[1] > 0
+
+
 def test_spot_box_and_crop_shapes():
     class Cam:
         f = 1000.0
@@ -84,3 +101,20 @@ def test_reefscape_times_official_branches_from_spot_states(monkeypatch):
     assert out[0]["t"] == 95.0 and abs(out[1]["t"] - 12.0) <= 0.25
     monkeypatch.setattr(R, "SPOT_MODE", "off")
     assert R.Reefscape2025._spot_times(ctx, "red", nodes) == nodes
+
+
+def test_reefscape_picks_the_fill_a_robot_was_there_for():
+    from types import SimpleNamespace
+
+    from autoscout.games import reefscape2025 as R
+
+    ts = np.arange(0.0, 160.0, 0.25)
+    view = lambda at: {"alliance": "red", "branch": "A", "level": "L4", "p": np.where(ts < at, 0.05, 0.95).tolist(),  # noqa: E731
+                       "cover": [0.0] * len(ts)}
+    ctx = SimpleNamespace(spot_states={"times": ts.tolist(), "spots": [view(50.0), view(90.0)]},
+                          clock=SimpleNamespace(auto_end_vt=18.0, auto_len=15.0, teleop_end_vt=153.0))
+    node = {"branch": "A", "level": "L4", "phase": "teleop"}
+    for real in (50.0, 90.0):
+        at = lambda _pose, t0, t1: ({1: float(t0 <= real <= t1)}, {})  # noqa: E731
+        late = [{"cat": "L4", "phase": "teleop", "t": 91.0}]  # the score was entered then either way
+        assert abs(R.Reefscape2025._spot_times(ctx, "red", [node], at, late)[0]["t"] - real) <= 0.25

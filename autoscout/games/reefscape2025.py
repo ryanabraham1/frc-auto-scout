@@ -128,12 +128,18 @@ TROUGH_VIEWS_GAIN = 0.0  # a coral both cameras saw land is surer than one only 
 # instead: direction from where the box is in the picture, distance from how wide it is.
 # Branch fill times from the branch-state classifier (vision/spot_state.py, scripts/spot_states.py): each official
 # branch is timed by its own patches, not by detector boxes. "off": not used; "fill": only branches the
-# boxes did not time; "replace": wherever the classifier is sure. SPOT_MIN_SHARP: share of the step's
-# posterior within 1.5 s it needs. Matches with no <match>_spots.json are not affected.
+# boxes did not time; "replace": wherever the classifier saw it fill. Matches with no <match>_spots.json are not affected.
 # On 2025casj (62 matches, each scanned by a fold model that never saw it): coral 89.0% -> 93.2%, L2-L4
 # 91.2% -> 95.9%; on the 19 never-tuned matches 88.4% -> 94.6% (docs/2025_BENCHMARK.md).
 SPOT_MODE = "replace"
-SPOT_MIN_SHARP = 0.6
+# The two views of a branch time it differently on one branch in five (a coral behind it, a REEF light, an ALGAE
+# taken away): the moment is chosen among every one either view or the detector's boxes saw, by how surely it was
+# seen, whether a robot stood at the branch then, and (weakly, scores are tapped in late) when a score followed.
+SPOT_ROBOT = 2.0  # a robot at the branch multiplies a moment's odds by up to e^SPOT_ROBOT
+SPOT_ROBOT_T = (1.5, 0.75)  # s before and after the moment the robot may be there
+SPOT_POST = 0.15  # per second a moment's score is late beyond NODE_GAP or early
+SPOT_POST_MAX = 1.0  # and at most this
+SPOT_BOX = (0.75, 0.6)  # s and trust of a resting coral box on the branch
 SPOT_ANY_GAP = True  # a classifier-timed branch keeps its own time whichever score it pairs with
 SPOT_EARLY_COST = 0.5  # pairing cost per s that a score posts before the classifier saw its branch fill
 
@@ -950,14 +956,14 @@ class Reefscape2025(GamePlugin):
         idx = [i for i, A in enumerate(actions) if A["cat"] in reef3d.LEVELS]
         nodes = reef3d.node_fills(obs, cams, a, reef3d.official_nodes(bd),
                                   ctx.clock.auto_end_vt if ctx.clock is not None else None)
-        nodes = self._spot_times(ctx, a, nodes)
+        at = self._spot_evidence(ctx, a, cams)
+        nodes = self._spot_times(ctx, a, nodes, at, [actions[i] for i in idx])
         for n in nodes:
             if "t" in n and n["fit"] < NODE_MIN_FIT:
                 n.pop("t")
         # Trough deduplication compares visual arrival times, before correcting for occlusion.
         ctx.__dict__.setdefault("_node_fills", {})[a] = [dict(n) for n in nodes]
         teams = list(ctx.match.teams(a))
-        at = self._spot_evidence(ctx, a, cams)
 
         def at_spot(node, t0, t1):
             """The branch, or any other official branch one view alone could not tell it from."""
@@ -997,7 +1003,7 @@ class Reefscape2025(GamePlugin):
                 w, where = at_spot(node, moment - .45, moment + .35)
             w[team] = max(w[team], support)
             where[team] = "at"
-            delayed = observed - moment > NODE_PRE and not node.get("consistent_views")
+            delayed = observed - moment > NODE_PRE
             node.update(observed_t=observed, t=moment if delayed else observed,
                         interpolated=bool(interpolated))
             seen_at[branch, level] = w, where
@@ -1089,7 +1095,7 @@ class Reefscape2025(GamePlugin):
         actions[:] = [action for action in actions if action["cat"] not in reef3d.LEVELS or "node" in action]
 
     @staticmethod
-    def _spot_times(ctx: MatchContext, a: str, nodes: list[dict]) -> list[dict]:
+    def _spot_times(ctx: MatchContext, a: str, nodes: list[dict], at=None, scores: list[dict] = ()) -> list[dict]:
         """Nodes timed by the branch-state classifier where SPOT_MODE says so (see SPOT_MODE)."""
         spots = getattr(ctx, "spot_states", None)
         if SPOT_MODE == "off" or not spots or ctx.clock is None:
@@ -1107,31 +1113,19 @@ class Reefscape2025(GamePlugin):
             if got and (SPOT_MODE == "replace" or "t" not in n):
                 lo, hi = ((start - 1.0, auto_end + reef3d.AUTO_SLACK[1]) if n["phase"] == "auto"
                           else (auto_end - reef3d.AUTO_SLACK[0], ctx.clock.teleop_end_vt + 3.0))
-                t, sharp = spot_state.resolved_fill(spots["times"], got, lo, hi, SPOT_MIN_SHARP)
-                if t is not None and sharp >= SPOT_MIN_SHARP:
-                    # A foreground branch can hide a deeper one in a single view. When two
-                    # independent resting-box tracks agree, keep the earlier observation.
-                    individual = [spot_state.series_fill(spots["times"], [view], lo, hi) for view in got]
-                    consistent = len(got) > 1 and all(abs(v - t) <= 1. for v, _ in individual)
-                    if not consistent and n.get("fit", 0) >= .5 and lo <= n["t"] < t - NODE_PRE:
-                        if n.get("agree") or any(abs(v - n["t"]) <= .6 and s > .9 for v, s in individual):
-                            t = n["t"]
-                    n = dict(n, t=t, views=["spots"], fit=1.0, alts=[], spot_sharp=round(sharp, 2),
-                             consistent_views=consistent)
+                pose = [reef3d.node_pose(a, n["branch"])]
+                posts = np.array([s["t"] for s in scores if s["cat"] == n["level"] and s["phase"] == n["phase"]])
+                best = None
+                for t, seen in spot_state.fill_candidates(spots["times"], got, lo, hi,
+                                                          [(s, SPOT_BOX[0], SPOT_BOX[1] * f) for s, f in n.get("seen", [])]):
+                    there = max(at(pose, t - SPOT_ROBOT_T[0], t + SPOT_ROBOT_T[1])[0].values(), default=0.0) if at else 0.0
+                    off = min([max(NODE_GAP[0] - g, g - NODE_GAP[1], 0.0) for g in posts - t], default=0.0)
+                    value = seen + SPOT_ROBOT * there - min(SPOT_POST * off, SPOT_POST_MAX)
+                    if best is None or value > best[0]:
+                        best = (value, t, seen)
+                if best is not None and best[2] > 0:
+                    n = dict(n, t=best[1], views=["spots"], fit=1.0, alts=[], spot_sharp=round(best[2], 2))
             out.append(n)
-        # Removing an algae can uncover several already filled low branches in the same
-        # frame. A single camera's transition then dates the reveal, not the placements.
-        reveals = [n for n in out if n["level"] == "L2" and "spot_sharp" in n and not n["consistent_views"]]
-        for i, n in enumerate(out):
-            if n not in reveals or not any(m is not n and abs(m["t"] - n["t"]) < .25 for m in reveals):
-                continue
-            lo, hi = ((start - 1., auto_end + reef3d.AUTO_SLACK[1]) if n["phase"] == "auto"
-                      else (auto_end - reef3d.AUTO_SLACK[0], ctx.clock.teleop_end_vt + 3.))
-            t, sharp = spot_state.series_fill(spots["times"], series[n["branch"], n["level"]], lo, hi)
-            if sharp >= SPOT_MIN_SHARP:
-                out[i] = dict(n, t=t, spot_sharp=round(sharp, 2))
-            elif "t" in nodes[i]:
-                out[i] = nodes[i]
         return out
 
     def _credit_spot(self, ctx: MatchContext, a: str, teams: list[int], A: dict, tp: float, w: dict, where: dict,
