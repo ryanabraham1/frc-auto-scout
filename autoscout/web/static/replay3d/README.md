@@ -12,6 +12,7 @@ reads, its options and what is measured or simulated: `docs/REPLAY_FORMAT.md` in
 | `replay.js`, `replay-css.js`, `controls.js` | the view: scene, cameras, scoreboard, robot card, controls |
 | `sim.js`, `physics.js`, `sim-worker.js` | poses, headings and the 2026 fuel simulation |
 | `field.js`, `field2026-data.js`, `field2025.js`, `look.js`, `people.js` | the fields |
+| `models.js`, `models/` | the CAD models: the field of each season and the robots of some teams. Sources and terms: `models/CREDITS.md` |
 | `pieces2025.js` | coral and algae |
 | `robots.js`, `robots2025.js`, `ourlooks.js`, `teamlooks.js` | the robots, and what each team's looks like |
 | `flat.js` | the flat map without WebGL |

@@ -201,7 +201,7 @@ const TEMPLATE = `
       <li class="g25 aboutFaced"><b>Facing.</b> Robots point along the way they drive, or at the place they score on. Front and back may be mixed up.</li>
       <li class="g26"><b>Misses.</b> A shot the count does not account for comes off the rim.</li>
       <li class="g26"><b>Added fuel.</b> Fuel credited to a robot with no shot seen is drawn leaving that robot. Fuel credited to nobody only lights the hub.</li>
-      <li><b>Robot models.</b> Put together from standard parts to look like pictures of each team's robot: its kind of mechanism, panels and colours. Not to scale, and details are made up. A plain robot means no picture was at hand.</li>
+      <li><b>Robot models.</b> Put together from standard parts to look like pictures of each team's robot: its kind of mechanism, panels and colours. Not to scale, and details are made up. A plain robot means no picture was at hand. Some teams have a model of their real robot instead, most from the CAD the team published, and the field is FIRST's own CAD.</li>
       <li class="aboutNames" hidden><b>Names.</b> Outlined label: the software is not sure which robot this is.</li>
     </ul>
     <h3 class="g26">Simulated</h3>
@@ -244,6 +244,8 @@ const TEMPLATE = `
  *   followSelected  true (default): selecting a robot after the start (chips, keys, handle.select) also switches to the
  *                 Follow camera, and deselecting it goes back to the preset there was before. false: the camera stays
  *                 (the default with ui "none")
+ *   models        false: no CAD models (models.js), only the shapes built here. Default: a model is used where there is
+ *                 one; the picture waits up to 1.5 s for them and shows the shapes until a late one is there
  *   ui            { scoreBar, timeline, chips, camera, labels }: each true (default) | false | "fullscreen" (hidden
  *                 while embedded, shown in full screen, real or fallback). Hides our score bar / our play-scrub-speed
  *                 row / our team chips / our camera menu / our labels (#) button, e.g. when the host drives time and
