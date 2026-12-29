@@ -106,6 +106,24 @@ def test_a_robot_only_the_closeup_sees_is_passed_on():
     assert len(out) == 1
 
 
+def test_a_wide_box_is_one_robot_of_a_closeup():
+    """Two partners beside each other in the close-up, one of them hidden from the wide shot."""
+    mid, beside = np.array([5.0, 5.0]), np.array([5.75, 5.0])
+    wide_xy = mid - mc.ROBOT_HALF * (mid - WIDE.centre[:2]) / np.linalg.norm(mid - WIDE.centre[:2])
+    pair = {"blue_hub": [_box(CORNER, beside, conf=0.6), _box(CORNER, mid, conf=0.7)]}
+    out = mc.closeup_sightings([CORNER], pair, [Det(900, 400, 980, 460, 0.8, "blue")], np.array([wide_xy]), WIDE.centre)
+    assert len(out) == 1 and np.linalg.norm(out[0].field - beside) < np.linalg.norm(out[0].field - mid)
+    # the same robot boxed twice is not a second one
+    twice = {"blue_hub": [_box(CORNER, mid, conf=0.7), _box(CORNER, mid + 0.1, conf=0.5)]}
+    assert not mc.closeup_sightings([CORNER], twice, [Det(900, 400, 980, 460, 0.8, "blue")], np.array([wide_xy]), WIDE.centre)
+
+
+def test_a_robot_with_hidden_feet_is_matched_closely():
+    c = np.array([0.0, 0.0, 1.0])
+    assert mc.same_robot((5.0, 0.0), (5.5, 0.5), c, 6.5, hidden=True)
+    assert mc.same_robot((5.0, 0.0), (6.4, 0.0), c, 6.5) and not mc.same_robot((5.0, 0.0), (6.4, 0.0), c, 6.5, hidden=True)
+
+
 def test_empty_field_boxes_are_not_robots():
     ghost = Det(100, 100, 200, 160, 0.0, "")
     assert mc.is_ghost(Det(105, 104, 198, 158, 0.4, "red"), [ghost])
@@ -147,6 +165,46 @@ def _chains(tr):
 
 def _spare(t, x, y, conf=0.12, alliance="blue"):
     return (round(t, 1), x, y, (10.0 * t, 0.0, 10.0 * t + 80, 60.0), alliance, None, conf)
+
+
+class _Spot:
+    """A close-up whose boxes say the field point outright: (x, y) in their first two numbers."""
+
+
+def _reads(tr, rows, monkeypatch):
+    from autoscout.vision import fusion
+
+    monkeypatch.setattr(fusion, "place", lambda _view, box: (box[0], box[1]))
+    tr.fm = type("Fm", (), {"in_field": lambda *_a: True, "inside_solid": lambda *_a: False})()
+    return tr.add_calibrated_reads([[t, "reef", x, y, x + 1, y + 1, "blue", team, 0.9] for t, x, y, team in rows], {"reef": _Spot()})
+
+
+def test_a_number_read_where_no_track_stands_is_that_robot_there(monkeypatch):
+    tr = _tracker()
+    partner = _tracklet(tr, None, [(0.1 * i, 8.0, 4.0) for i in range(60)])
+    # 5 stands 0.9 m from its partner 4 and only the close-up sees it; 4 is read in the same pictures
+    _reads(tr, [r for t in (1.0, 1.5, 2.0) for r in ((t, 8.9, 4.0, 5), (t, 8.05, 4.0, 4))], monkeypatch)
+    assert set(partner.reads) == {4}
+    found = [t for t in tr.done if t is not partner]
+    assert len(found) == 1 and set(found[0].reads) == {5}
+    assert [o[0] for o in found[0].obs] == [round(1.0 + 0.1 * i, 1) for i in range(11)]  # seen at each of the video's looks
+    assert all(o[1:3] == (8.9, 4.0) and o[5] == "reef" for o in found[0].obs)
+
+
+def test_one_read_alone_is_no_robot(monkeypatch):
+    tr = _tracker()
+    _tracklet(tr, None, [(0.1 * i, 2.0, 4.0) for i in range(60)])
+    _reads(tr, [(1.0, 8.9, 4.0, 5), (4.0, 8.9, 4.0, 5)], monkeypatch)
+    assert len(tr.done) == 1
+
+
+def test_a_robot_the_wide_shot_reads_throughout_keeps_its_name(monkeypatch):
+    tr = _tracker()
+    own = _tracklet(tr, None, [(0.1 * i, 8.0, 4.0) for i in range(60)])
+    own.read_log = [(t, 4, 1.0) for t in (0.8, 1.4, 2.4)]
+    own.reads = {4: 3.0}
+    _reads(tr, [(1.2, 8.3, 4.0, 5), (1.6, 8.3, 4.0, 5)], monkeypatch)  # its partner behind it, placed a little off
+    assert set(own.reads) == {4} and tr.stats["calibrated_reads_vetoed"] == 2
 
 
 def test_weak_boxes_between_two_sightings_are_the_robot():
