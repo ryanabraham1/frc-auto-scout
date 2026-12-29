@@ -293,7 +293,7 @@ def trough_fills(obs: list, cams: dict[str, Camera], alliance: str) -> list[dict
                 continue
             spot = 2 * face + (along > 0)
             if any(k["t_end"] > r["t"] + 1.0 and np.hypot(k["x"] - r["x"], k["y"] - r["y"]) < TROUGH_TWICE_PX[view]
-                   or k["spot"] == spot and r["t"] - k["t"] < TROUGH_TWICE_S for k in kept):
+                   or (spot - k["spot"] + 1) % 12 <= 2 and r["t"] - k["t"] < TROUGH_TWICE_S for k in kept):
                 continue
             kept.append({**r, "spot": spot})
             if view == "wide" and len(cams) > 1 and face not in TROUGH_WIDE_FACES:

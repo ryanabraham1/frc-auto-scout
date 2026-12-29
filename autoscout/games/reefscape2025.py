@@ -116,14 +116,17 @@ TROUGH_NODE_S = (3.0, 3.0)
 # "when the coral came to rest". Look back in these steps (s) for the last robot that stood there (2025casj: L1
 # 77.6% -> 80.2%, held-out matches 74.2% -> 80.6%; looking back 9 s starts crediting the robot before).
 TROUGH_PRE = (2.0, 4.0, 6.0)
-TROUGH_FADE = 0.0  # share of its fit a robot loses per s further back it stood there: one there now outranks one that left
+# Before that, look at the faces on either side over this many s: a coral let go at a corner slides along the trough.
+TROUGH_BESIDE = 2.0
 # Which L1 score a trough arrival belongs to is only bookkeeping: people tap L1 in late and in bursts, so how late
 # costs (per s: up to NODE_GAP, beyond it) next to nothing. The arrival itself says when and who.
+# In AUTO leaving the line is worth 3 points like an L1, so an AUTO L1 is often read off the live score when robots
+# left: a landing in AUTO takes one of AUTO's official L1 whenever that was read, for at most TROUGH_AUTO_COST. In
+# TELEOP the same freedom let late false landings take scores that were read right (known scorers 69 -> 65 of 87).
 TROUGH_LAG_COST = (0.5, NODE_LAG_COST)
-TROUGH_LAG_MAX = NODE_LAG_MAX
+TROUGH_AUTO_COST = 2.0
 TROUGH_HABIT = 1.0  # L1 without a landing: landings a robot is taken to have before its own are counted (None: off)
 TROUGH_UNSURE = 0.05  # least share such an L1 leaves a robot, whatever was seen when it was entered
-TROUGH_VIEWS_GAIN = 0.0  # a coral both cameras saw land is surer than one only one did
 # Robots the wide shot can't see at a branch (far side of the REEF) are placed from the REEF close-up
 # instead: direction from where the box is in the picture, distance from how wide it is.
 # Branch fill times from the branch-state classifier (vision/spot_state.py, scripts/spot_states.py): each official
@@ -1269,14 +1272,15 @@ class Reefscape2025(GamePlugin):
             return
 
         def last_at(f):
-            pose, got = [reef3d.face_pose(a, f["face"])], None
-            for pre in TROUGH_PRE:
-                w, where = at(pose, f["t"] - pre, f["t"] + NODE_POST)
-                keep = 1.0 - TROUGH_FADE * (pre - TROUGH_PRE[0])
+            pose = lambda *turn: [reef3d.face_pose(a, (f["face"] + k) % 6) for k in turn]  # noqa: E731
+            got = None
+            looks = [(TROUGH_PRE[0], 0)] + ([(TROUGH_BESIDE, 1, -1)] if TROUGH_BESIDE else []) + [(s, 0) for s in TROUGH_PRE[1:]]
+            for pre, *turn in looks:
+                w, where = at(pose(*turn), f["t"] - pre, f["t"] + NODE_POST)
                 if got is None:
                     got = dict(w), where
                 else:
-                    got = {tm: max(got[0][tm], keep * w[tm]) for tm in w}, where
+                    got = {tm: max(got[0][tm], w[tm]) for tm in w}, where
                 if max(got[0].values(), default=0.0) >= 0.5:
                     break
             return got
@@ -1291,12 +1295,13 @@ class Reefscape2025(GamePlugin):
                 best = max(ev[c][0].values(), default=0.0)
                 in_phase = auto_end is None or (f["t"] <= auto_end + reef3d.AUTO_SLACK[1] if actions[i]["phase"] == "auto"
                                                 else f["t"] >= auto_end - reef3d.AUTO_SLACK[0])
-                if not NODE_GAP[0] <= gap <= TROUGH_LAG_MAX or best < 0.1 or not in_phase:
+                auto = actions[i]["phase"] == "auto"
+                if best < 0.1 or not in_phase or not (auto or NODE_GAP[0] <= gap <= NODE_LAG_MAX):
                     cost[r, c] = big
                 else:
                     near, far = TROUGH_LAG_COST
-                    cost[r, c] = (near * abs(min(gap, NODE_GAP[1]) - 1.0) + far * max(gap - NODE_GAP[1], 0.0)
-                                  - NODE_SPOT_GAIN * best - TROUGH_VIEWS_GAIN * (len(f["views"]) - 1))
+                    late = near * abs(min(gap, NODE_GAP[1]) - 1.0) + far * max(gap - NODE_GAP[1], 0.0)
+                    cost[r, c] = (min(late, TROUGH_AUTO_COST) if auto else late) - NODE_SPOT_GAIN * best
         rows_, cols_ = linear_sum_assignment(cost)
         for r, c in zip(rows_, cols_):
             if c >= len(fills) or cost[r, c] >= big:
