@@ -101,6 +101,23 @@
     {"id": "blue@137.6", "alliance": "blue", "post_t": 137.6, "kind": "net", "seen_t": 136.3, "status": "accepted", "team": 1323, "by": "robot"}
    ]
   },
+  "2025casj_qm23": {
+   "half": "fresh",
+   "teams": {
+    "red": [10644, 4990, 6418],
+    "blue": [2643, 766, 6238]
+   },
+   "labels": [
+    {"id": "blue@27.0", "alliance": "blue", "post_t": 27.0, "kind": "net", "seen_t": 22.4, "status": "accepted", "team": 6238, "by": "robot"},
+    {"id": "blue@37.5", "alliance": "blue", "post_t": 37.5, "kind": "net", "seen_t": 35.6, "status": "accepted", "team": 6238, "by": "robot"},
+    {"id": "blue@51.6", "alliance": "blue", "post_t": 51.6, "kind": "net", "seen_t": 50.3, "status": "accepted", "team": 6238, "by": "robot"},
+    {"id": "blue@61.6", "alliance": "blue", "post_t": 61.6, "kind": "net", "seen_t": 60.2, "status": "accepted", "team": 6238, "by": "robot"},
+    {"id": "blue@80.6", "alliance": "blue", "post_t": 80.6, "kind": "net", "seen_t": 78.5, "status": "accepted", "team": 6238, "by": "robot"},
+    {"id": "blue@97.6", "alliance": "blue", "post_t": 97.6, "kind": "net", "seen_t": 92.0, "status": "accepted", "team": 6238, "by": "robot"},
+    {"id": "blue@108.1", "alliance": "blue", "post_t": 108.1, "kind": "net", "seen_t": 106.0, "status": "accepted", "team": 6238, "by": "robot"},
+    {"id": "blue@136.6", "alliance": "blue", "post_t": 136.6, "kind": "net", "seen_t": 130.9, "status": "accepted", "team": 6238, "by": "robot"}
+   ]
+  },
   "2025casj_qm24": {
    "half": "held_out",
    "teams": {
@@ -117,6 +134,26 @@
     {"id": "blue@86.6", "alliance": "blue", "post_t": 86.6, "kind": "processor", "seen_t": 80.6, "status": "accepted", "team": 5940, "by": "robot"},
     {"id": "red@89.1", "alliance": "red", "post_t": 89.1, "kind": "net", "seen_t": 81.0, "status": "accepted", "team": null, "by": "human_player"},
     {"id": "red@92.1", "alliance": "red", "post_t": 92.1, "kind": "net", "seen_t": 90.0, "status": "accepted", "team": null, "by": "human_player"}
+   ]
+  },
+  "2025casj_qm28": {
+   "half": "fresh",
+   "teams": {
+    "red": [2367, 10644, 6238],
+    "blue": [1351, 6814, 10252]
+   },
+   "labels": [
+    {"id": "red@33.0", "alliance": "red", "post_t": 33.0, "kind": "net", "seen_t": 19.3, "status": "accepted", "team": 6238, "by": "robot"},
+    {"id": "red@41.0", "alliance": "red", "post_t": 41.0, "kind": "net", "seen_t": 34.5, "status": "accepted", "team": 6238, "by": "robot"},
+    {"id": "red@48.0", "alliance": "red", "post_t": 48.0, "kind": "net", "seen_t": 45.7, "status": "accepted", "team": 6238, "by": "robot"},
+    {"id": "red@61.6", "alliance": "red", "post_t": 61.6, "kind": "net", "seen_t": 59.9, "status": "accepted", "team": 6238, "by": "robot"},
+    {"id": "red@71.6", "alliance": "red", "post_t": 71.6, "kind": "net", "seen_t": 68.8, "status": "accepted", "team": 6238, "by": "robot"},
+    {"id": "red@85.6", "alliance": "red", "post_t": 85.6, "kind": "net", "seen_t": 83.6, "status": "accepted", "team": 6238, "by": "robot"},
+    {"id": "red@96.6", "alliance": "red", "post_t": 96.6, "kind": "net", "seen_t": 94.2, "status": "accepted", "team": 6238, "by": "robot"},
+    {"id": "red@104.1", "alliance": "red", "post_t": 104.1, "kind": "net", "seen_t": 102.7, "status": "accepted", "team": 6238, "by": "robot"},
+    {"id": "blue@112.1", "alliance": "blue", "post_t": 112.1, "kind": "net", "seen_t": 109.8, "status": "accepted", "team": 1351, "by": "robot"},
+    {"id": "red@140.1", "alliance": "red", "post_t": 140.1, "kind": "net", "seen_t": 137.6, "status": "accepted", "team": 6238, "by": "robot"},
+    {"id": "blue@144.6", "alliance": "blue", "post_t": 144.6, "kind": "net", "seen_t": 143.0, "status": "accepted", "team": 1351, "by": "robot"}
    ]
   },
   "2025casj_qm32": {
@@ -224,6 +261,27 @@
     {"id": "blue@126.6", "alliance": "blue", "post_t": 126.6, "kind": "net", "seen_t": 124.2, "status": "accepted", "team": 6238, "by": "robot"}
    ]
   },
+  "2025casj_qm51": {
+   "half": "fresh",
+   "teams": {
+    "red": [9006, 8751, 6238],
+    "blue": [766, 649, 3045]
+   },
+   "labels": [
+    {"id": "red@30.0", "alliance": "red", "post_t": 30.0, "kind": "net", "seen_t": 19.5, "status": "accepted", "team": 6238, "by": "robot"},
+    {"id": "blue@43.5", "alliance": "blue", "post_t": 43.5, "kind": "processor", "seen_t": 37.7, "status": "accepted", "team": 3045, "by": "robot"},
+    {"id": "blue@53.1", "alliance": "blue", "post_t": 53.1, "kind": "processor", "seen_t": 46.0, "status": "accepted", "team": 3045, "by": "robot"},
+    {"id": "red@57.1", "alliance": "red", "post_t": 57.1, "kind": "net", "seen_t": 56.0, "status": "accepted", "team": null, "by": "human_player"},
+    {"id": "red@57.6", "alliance": "red", "post_t": 57.6, "kind": "net", "seen_t": 56.7, "status": "accepted", "team": 6238, "by": "robot"},
+    {"id": "red@62.1", "alliance": "red", "post_t": 62.1, "kind": "net", "seen_t": 60.1, "status": "accepted", "team": null, "by": "human_player"},
+    {"id": "red@71.1", "alliance": "red", "post_t": 71.1, "kind": "net", "seen_t": 70.4, "status": "accepted", "team": 6238, "by": "robot"},
+    {"id": "red@85.6", "alliance": "red", "post_t": 85.6, "kind": "net", "seen_t": 84.2, "status": "accepted", "team": 6238, "by": "robot"},
+    {"id": "red@97.6", "alliance": "red", "post_t": 97.6, "kind": "net", "seen_t": 96.0, "status": "accepted", "team": 6238, "by": "robot"},
+    {"id": "red@103.1", "alliance": "red", "post_t": 103.1, "kind": "net", "seen_t": 101.9, "status": "accepted", "team": 6238, "by": "robot"},
+    {"id": "red@116.6", "alliance": "red", "post_t": 116.6, "kind": "net", "seen_t": 115.1, "status": "accepted", "team": 6238, "by": "robot"},
+    {"id": "red@129.6", "alliance": "red", "post_t": 129.6, "kind": "net", "seen_t": 126.6, "status": "accepted", "team": 6238, "by": "robot"}
+   ]
+  },
   "2025casj_qm59": {
    "half": "development",
    "teams": {
@@ -246,6 +304,29 @@
     {"id": "red@148.1", "alliance": "red", "post_t": 148.1, "kind": "processor", "seen_t": 147.0, "status": "accepted", "team": 581, "by": "robot"},
     {"id": "blue@151.7", "alliance": "blue", "post_t": 151.7, "kind": "net", "seen_t": 149.2, "status": "accepted", "team": null, "by": "human_player"},
     {"id": "blue@152.7", "alliance": "blue", "post_t": 152.7, "kind": "net", "seen_t": 151.6, "status": "accepted", "team": null, "by": "human_player"}
+   ]
+  },
+  "2025casj_qm62": {
+   "half": "fresh",
+   "teams": {
+    "red": [1700, 6059, 766],
+    "blue": [9143, 7245, 2643]
+   },
+   "labels": [
+    {"id": "blue@66.1", "alliance": "blue", "post_t": 66.1, "kind": "processor", "seen_t": 65.0, "status": "accepted", "team": 2643, "by": "robot"},
+    {"id": "red@72.6", "alliance": "red", "post_t": 72.6, "kind": "net", "seen_t": 70.2, "status": "accepted", "team": null, "by": "human_player"},
+    {"id": "red@74.1", "alliance": "red", "post_t": 74.1, "kind": "processor", "seen_t": 69.4, "status": "accepted", "team": 766, "by": "robot"},
+    {"id": "blue@74.6", "alliance": "blue", "post_t": 74.6, "kind": "processor", "seen_t": 74.0, "status": "accepted", "team": 2643, "by": "robot"},
+    {"id": "red@77.6", "alliance": "red", "post_t": 77.6, "kind": "processor", "seen_t": 74.0, "status": "accepted", "team": 766, "by": "robot"},
+    {"id": "red@80.1", "alliance": "red", "post_t": 80.1, "kind": "net", "seen_t": 77.3, "status": "accepted", "team": null, "by": "human_player"},
+    {"id": "blue@80.1", "alliance": "blue", "post_t": 80.1, "kind": "net", "seen_t": 76.9, "status": "accepted", "team": null, "by": "human_player"},
+    {"id": "blue@81.1", "alliance": "blue", "post_t": 81.1, "kind": "net", "seen_t": 80.8, "status": "accepted", "team": null, "by": "human_player"},
+    {"id": "blue@109.1", "alliance": "blue", "post_t": 109.1, "kind": "processor", "seen_t": 106.0, "status": "accepted", "team": 2643, "by": "robot"},
+    {"id": "red@114.6", "alliance": "red", "post_t": 114.6, "kind": "net", "seen_t": 113.2, "status": "accepted", "team": null, "by": "human_player"},
+    {"id": "blue@125.1", "alliance": "blue", "post_t": 125.1, "kind": "processor", "seen_t": 120.5, "status": "accepted", "team": 2643, "by": "robot"},
+    {"id": "red@127.6", "alliance": "red", "post_t": 127.6, "kind": "net", "seen_t": 125.3, "status": "accepted", "team": null, "by": "human_player"},
+    {"id": "blue@138.6", "alliance": "blue", "post_t": 138.6, "kind": "processor", "seen_t": 135.0, "status": "accepted", "team": 2643, "by": "robot"},
+    {"id": "red@143.6", "alliance": "red", "post_t": 143.6, "kind": "net", "seen_t": 142.0, "status": "accepted", "team": null, "by": "human_player"}
    ]
   },
   "2025cmptx_f1m1": {

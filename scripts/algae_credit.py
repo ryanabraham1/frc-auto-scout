@@ -5,7 +5,7 @@ A score is right when the scouting report counts it for the robot that made it, 
 player threw it or a robot of the other alliance put it in. Counts are compared per alliance and goal, as a
 scouting report shows them, so nothing depends on which of two posts a second apart was which.
 
-usage: python scripts/algae_credit.py [--half development|held_out|all] [--show] [--set module.NAME=value ...]
+usage: python scripts/algae_credit.py [--half development|held_out|fresh|all] [--show] [--set module.NAME=value ...]
 """
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ def grade(result: dict, truth: dict) -> list[dict]:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--half", default="development", choices=("development", "held_out", "all"))
+    ap.add_argument("--half", default="development", choices=("development", "held_out", "fresh", "all"))
     ap.add_argument("--set", action="append", default=[], metavar="MODULE.NAME=VALUE")
     ap.add_argument("--show", action="store_true", help="every alliance and goal with a miss")
     ap.add_argument("--workers", type=int, default=3)
