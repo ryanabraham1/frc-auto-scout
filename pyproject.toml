@@ -25,4 +25,4 @@ autoscout = "autoscout.cli:main"
 include = ["autoscout*"]
 
 [tool.setuptools.package-data]
-autoscout = ["web/static/*", "web/static/replay3d/*", "web/static/replay3d/vendor/*"]
+autoscout = ["web/static/*", "web/static/replay3d/*", "web/static/replay3d/vendor/*", "web/static/replay3d/models/*"]

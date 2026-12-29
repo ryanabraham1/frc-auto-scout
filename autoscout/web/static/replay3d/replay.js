@@ -35,10 +35,12 @@ import { toMatch, broadcastView } from "./replay-data.js";
 import { FIELD_2026 } from "./field2026-data.js";
 import { makeGeo2025, buildField2025 } from "./field2025.js";
 import { buildPieces } from "./pieces2025.js";
+import { loadModel, fieldModel, robotModel } from "./models.js";
 import { CSS } from "./replay-css.js";
 
 const FT = 3.28084;
 const MAXB = 1600;
+const MODEL_WAIT = 1500;      // ms the first picture waits for the CAD models; after that they replace the built shapes as they come
 const SPEEDS = [0.5, 1, 2, 4];
 // containers below these sizes get the compact layout (class "tiny"): height < TINY_H, or width < TINY_W with height
 // < TINY_W_H (so a phone's portrait full screen, 375 x 700+, keeps the normal phone layout)
@@ -604,6 +606,13 @@ export async function mount(rootEl, opts = {}) {
   }
   if (dead) return handle;
   status.matchId = D.id || null;
+  // the CAD models: the field's and those of the robots that play. cad[name]: the model once it is there
+  const cad = {}, wanted = { field: opts.models === false ? null : fieldModel(m.game) };
+  for (const s of SLOTS) wanted[s] = opts.models === false || (D.absent || {})[s] ? null : robotModel(m.game, D.robots[s].team);
+  const coming = Object.fromEntries(Object.entries(wanted).filter(([, name]) => name).map(([k, name]) => [k, loadModel(name, sig.signal).then((x) => (cad[k] = x))]));
+  if (Object.keys(coming).length) await Promise.race([Promise.all(Object.values(coming)), new Promise((done) => { setTimeout(done, MODEL_WAIT); })]);
+  throwIfAborted();
+  if (dead) return handle;
   // time: video frames, fractional, inside; seconds from the match start for the host
   const fps = D.fps, tStart = D.f0, tEnd = D.f1;
   const ev = D.events || {};
@@ -744,18 +753,27 @@ export async function mount(rootEl, opts = {}) {
   sun.shadow.normalBias = 0.02;
   scene.add(sun, sun.target);
 
-  const { root: fieldRoot, refs } = (is25 ? buildField2025 : buildField)(geo, { small });
+  const { root: fieldRoot, refs, useCad } = (is25 ? buildField2025 : buildField)(geo, { small });
   scene.add(fieldRoot);
+  // a model at hand is used at once, one still on its way when it comes
+  const whenModel = (k, use) => {
+    if (cad[k]) use(cad[k]);
+    else if (coming[k]) coming[k].then((x) => { if (x && !dead) { use(x); redraw(); } });
+  };
+  whenModel("field", useCad);
 
   // ------------------------------------------------------------------ robots
   // fine: rounder parts and more small ones; left out in a phone-size view, where they are not seen
   const fine = Math.min(rect0.width || 800, rect0.height || 600) >= 340, netMap = netTexture();
   const robots = {}, motion = {}, path = {};
   const pieces = is25 ? buildPieces(D, scene) : null;
+  // where each robot's carried balls lie in its hopper: a loose heap of its own, the same all match
+  const heapOf = (s) => hopperSlots(D.robots[s].type, SLOTS.indexOf(s), undefined, robots[s].hopper), heaps = {};
   if (pieces) computeHeadings(D, pieces.aims);            // robots turn to what they score on
   for (const s of SLOTS) {
     const r = D.robots[s];
     robots[s] = buildRobot(s, r.team, r.alliance, r.type, { fine, netMap, event: D.eventKey, game: m.game });
+    heaps[s] = heapOf(s);
     path[s] = drawnPath(D.tracks[s]);
     if (!absent[s]) motion[s] = bodyMotion(D.tracks[s], D.shoot[s], fps, D.f0);
     robots[s].root.visible = !absent[s];
@@ -763,11 +781,10 @@ export async function mount(rootEl, opts = {}) {
     if (dnp[s]) for (const o of [robots[s].label, robots[s].ring, robots[s].flash]) o.visible = false;
     scene.add(robots[s].root);
   }
+  for (const s of SLOTS) whenModel(s, (x) => { robots[s].useCad(x); heaps[s] = heapOf(s); });
   cleanups.push(() => netMap.dispose());                    // not on any robot when none has a net
   // the label textures of the name states not on a sprite at the end (the ones on a sprite go with the scene)
   cleanups.push(() => { for (const s of SLOTS) robots[s].disposeLabels(); });
-  // where each robot's carried balls lie in its hopper: a loose heap of its own, the same all match
-  const heaps = Object.fromEntries(SLOTS.map((s, i) => [s, hopperSlots(D.robots[s].type, i)]));
 
   // ------------------------------------------------------------------ fuel (instanced)
   function fuelBatch(flying) {
