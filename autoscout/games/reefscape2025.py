@@ -68,8 +68,8 @@ ALGAE_GOALS = {("red", "net"): ((8.55, 0.25, 1.95), (9.0, 3.9, 2.45)),
                ("blue", "net"): ((8.55, 4.15, 1.95), (9.0, 7.8, 2.45)),
                ("red", "processor"): ((11.3, 7.95, 0.25), (11.8, 8.7, 0.75)),
                ("blue", "processor"): ((5.75, -0.65, 0.25), (6.25, 0.1, 0.75))}
-# ...and the floor in front of each, where a robot sends them from ((x0, y0), (x1, y1))
-ALGAE_SPOTS = {("red", "net"): ((9.05, 0.15), (10.55, 4.0)), ("blue", "net"): ((7.0, 4.05), (8.5, 7.9)),
+# ...and the floor in front of each, where a robot sends them from ((x0, y0), (x1, y1)). A NET: from either side
+ALGAE_SPOTS = {("red", "net"): ((7.0, 0.15), (10.55, 4.0)), ("blue", "net"): ((7.0, 4.05), (10.55, 7.9)),
                ("red", "processor"): ((10.75, 7.2), (12.35, 8.2)), ("blue", "processor"): ((5.2, -0.15), (6.8, 0.85))}
 ALGAE_STATIONS = {"red": ((6.6, -1.8, 0.2), (8.5, -0.4, 2.4)), "blue": ((9.05, 8.45, 0.2), (10.95, 9.9, 2.4))}
 FED_WINDOW = (1.5, 2.5)  # s before / after (while it is still there) an algae shows up in the PROCESSOR in which

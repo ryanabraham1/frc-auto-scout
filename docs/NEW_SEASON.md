@@ -203,3 +203,10 @@ the 2025 plugin grew them late, on top of older logic that did worse.
   casj robot NET counts vs scouts: absolute error 50 (proximity) -> 46 (releases) -> 19 (and human
   player). Read the manual for non-robot scorers (human players, auto-dispensed pieces) before
   splitting any official count among robots.
+- **Follow a big piece to its goal; do not ask who was near when the score posted.** Scores post 1-14 s late.
+  `vision/piece_paths.py` knows nothing of 2025: give it the goals and human player places as 3D boxes and it
+  says which pieces went in and who had each. What mattered: split touching pieces into discs (a pile in a goal
+  is one blob), count how steadily a piece stays above a robot's floor spot (one flying past does not), let a
+  path that rests in a goal never go on as another, and pair a score only with a piece that went in before it.
+- **Hand-check scores before looking at your own credit**, freeze the code, and look at the held-out half once.
+  Scout sheets were too few and too rough to tell 90% from 95%.
