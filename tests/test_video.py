@@ -126,3 +126,9 @@ def test_iter_at_gives_the_frames_a_full_read_gives(tmp_path):
     assert [t for t, _ in got] == want
     assert all(np.array_equal(f, full[ts[k]]) for (_, f), k in zip(got, (7, 8, 31, 80)))
     assert list(Video(path).iter_at([])) == []
+
+
+def test_a_start_before_the_video_does_not_shift_its_clock(video):
+    early, whole = list(video.iter_frames(-0.4, 0.5)), list(video.iter_frames(0, 0.5))
+    assert [t for t, _ in early] == [t for t, _ in whole]
+    assert all(np.array_equal(a, b) for (_, a), (_, b) in zip(early, whole))
