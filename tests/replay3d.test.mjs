@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { toReplay, toMatch, broadcastView, FPS, PRE_S } from "../autoscout/web/static/replay3d/replay-data.js";
 import { LOOKS_2025, LOOKS_2026, LOOK_2025 } from "../autoscout/web/static/replay3d/ourlooks.js";
 import { makeGeo, decode, simulate, lookRow, modelOf, shooterOf } from "../autoscout/web/static/replay3d/sim.js";
+import { ballAt } from "../autoscout/web/static/replay3d/physics.js";
 import { FIELD_2026 } from "../autoscout/web/static/replay3d/field2026-data.js";
 import { readFileSync, readdirSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
@@ -74,15 +75,21 @@ test("2026 fuel: launches, counts by robot, and all 504 pieces accounted for at 
   assert.deepEqual([stats.totalMin, stats.totalMax], [504, 504]);
 });
 
-test("2026 fuel the camera saw lies where it saw it, and one that vanishes beside a robot is in it", () => {
+test("2026 fuel on the carpet rolls to where the camera saw it, and none blinks", () => {
   const nx = 67, rows = Array.from({ length: 33 }, () => "1".repeat(nx));       // the whole carpet in sight
-  const fuel = { hz: 5, open: { cell: 0.25, nx, rows }, balls: [[0, 700, 600, 200, 700, 600], [5, 350, 300, 15, 350, 300], [20, 900, 200, 25, 1000, 200]] };
-  const D = decode(toMatch(toReplay(match(2026, [], { replay: { fuel } }))), makeGeo(FIELD_2026)), S = simulate(D);
-  const lying = (t) => S.lives.filter((l) => l.t0 <= at(t) && l.t1 > at(t)), i = (t) => at(t) - D.f0;
-  assert.equal(lying(3).length, 1 + 1); assert.equal(lying(20).length, 1);      // nothing made up where the camera looks
-  assert.equal(S.hop.R1[i(3.5)] - S.hop.R1[i(3)], 1);                          // robot 254 drove over the second at 3 s
-  const near = S.lives.find((l) => l.x === 10);
-  assert.deepEqual([near.seen, near.end], [1, 6]);                             // the third rolled off and nobody was there
+  // one lies still by the block, one is seen beside it in five short sightings, one rolls 1 m in a second
+  const balls = [[0, 700, 600, 200, 700, 600], ...Array.from({ length: 5 }, (_, k) => [20 * k, 760, 500, 20 * k + 12, 760, 500]), [50, 900, 200, 55, 1000, 200, 90, 1000, 200]];
+  const fuel = { hz: 5, open: { cell: 0.25, nx, rows }, balls: balls.sort((p, q) => p[0] - q[0]) };
+  const S = simulate(decode(toMatch(toReplay(match(2026, [], { replay: { fuel } }))), makeGeo(FIELD_2026))), p = [0, 0, 0];
+  const near = (x, y, t) => S.lives.filter((l) => l.t0 <= at(t) && l.t1 > at(t)).map((l) => (ballAt(l, at(t), p), Math.hypot(p[0] - x, p[1] - y))).sort((a, b) => a - b)[0];
+  for (const t of [6, 15, 30]) assert.ok(near(7, 6, t) < 0.15, `still ball at ${t}: ${near(7, 6, t)}`);
+  for (const t of [6, 11, 15]) assert.ok(near(7.6, 5, t) < 0.15, `ball seen now and then at ${t}: ${near(7.6, 5, t)}`);
+  assert.ok(near(10, 2, 16) < 0.15, `rolled: ${near(10, 2, 16)}`);
+  for (const l of S.lives) for (let k = 4, q = l.kf; k < q.length; k += 4) {    // no ball ever jumps
+    const v = Math.hypot(q[k + 1] - q[k - 3], q[k + 2] - q[k - 2]) / Math.max(1, q[k] - q[k - 4]);
+    if (q[k] - q[k - 4] <= 1.01) assert.ok(v < 0.4, `ball ${l.id} went ${v} m in a frame`);
+  }
+  assert.ok(S.stats.guide.born <= 3);
 });
 
 test("a robot is low unless the video measured it high and it never drove under a trench", () => {
