@@ -1368,10 +1368,10 @@ export function simulateInParts(D, start, send) {
     send(part);
   }
 
-  const S = simulate(D, (f, S, [onFloor, inHubs, inSight]) => {
+  const S = simulate(D, (f, S, [onFloor, inHubs]) => {
     if (f < next || f >= N - 1) return;
     next = f + PART_EVERY_S * fps;
-    give(f + 1, S, onFloor.concat(inHubs, inSight));
+    give(f + 1, S, onFloor.concat(inHubs));
   });
   give(N, S, S.lives, { stats: S.stats, mem: S.mem, ms: performance.now() - t0 });
   return S;

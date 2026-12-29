@@ -52,6 +52,7 @@ h.setLabels(job.labels);
 const frame = () => new Promise((ok) => requestAnimationFrame(ok)), canvas = [...document.querySelectorAll("#r, #r *")].map((e) => (e.shadowRoot || e).querySelector("canvas")).find(Boolean);
 const at = (list, t) => { const f = Math.floor((t + PRE_S) * FPS + 1e-6); let v = null; for (const [k, x] of list) { if (k > f) break; v = x; } return v; };
 const wait = h.whenBalls(Infinity); if (wait) await wait;
+if (h.status.balls !== "done") throw new Error("no balls: " + JSON.stringify(h.status));
 for (let i = 0; i < 20; i++) { h.seek(job.times[0] + i / 1000); await frame(); }     // shaders and textures
 const send = (k, body, tries = 3) => fetch(`/frame?k=${k}`, { method: "POST", body }).catch((e) => { if (!tries) throw e; return send(k, body, tries - 1); });
 let busy = [];
